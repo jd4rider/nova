@@ -194,7 +194,9 @@ expect_brighter 590 290 700 350 "scene-grid-line"
 # the scene, blue plastic on the Player cube.
 expect_pixel 1000 900 102 102 96 "metal-stone-ground"
 expect_pixel 1300 1000 100 100 93 "metal-stone-ground-far"
-expect_pixel 1280 680 30 87 144 "metal-player-material"
+# The Player is a blocky person now: pale head over a blue torso.
+expect_pixel 1280 680 114 117 119 "metal-player-head"
+expect_pixel 1300 700 30 87 144 "metal-player-torso"
 expect_pixel 2600 1100 37 37 38 "inspector-panel"
 expect_pixel 1000 1700 51 51 51 "drawer"
 
