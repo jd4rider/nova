@@ -65,6 +65,11 @@ fn tm_i_abase() -> Int { return tm_i_mlen() }
 
 fn tm_register_count() -> Int { return 33 }
 fn tm_param_slots() -> Int { return 16 }
+// A pty read can be cut anywhere, so a partial OSC/DCS is held until the next
+// read. Both the held bytes and the payload a string may store are bounded: a
+// malformed or hostile stream must not grow the parser without limit.
+fn tm_pending_cap() -> Int { return 65536 }
+fn tm_osc_cap() -> Int { return 4096 }
 
 // String registers: title, OSC payload, private marker, final byte.
 fn tm_s_title() -> Int { return 0 }
@@ -1219,14 +1224,20 @@ fn tm_dispatch_csi(t: Term) {
 
 // ---------- OSC ----------
 
+// Joins a char range by its raw bytes. chars() keeps invalid bytes as
+// one-byte strings, so the result is byte-identical to the input, and building
+// a byte list keeps the join linear: the pending register can hold 64 KB and
+// per-character concatenation would be quadratic on every read.
 fn tm_slice_join(chars: List<String>, start: Int, stop: Int) -> String {
-    var out = ""
+    var out: List<Int> = []
     var i = start
     while i < stop && i < chars.len() {
-        out = out + chars[i]
+        for byte in chars[i].bytes() {
+            out.push(byte)
+        }
         i = i + 1
     }
-    return out
+    return out.utf8()
 }
 
 fn tm_finish_osc(t: Term) {
@@ -1293,15 +1304,16 @@ fn tm_utf8_need(byte: Int) -> Int {
     return 0
 }
 
-fn tm_utf8_tail(chars: List<String>) -> Int {
+// Returns how many trailing bytes start an incomplete UTF-8 sequence, or 0.
+// This has to look at the raw bytes: chars() decodes a sequence truncated
+// after its lead byte plus one continuation as a single replacement glyph, so
+// a char-level check would let those bytes be painted instead of held.
+fn tm_utf8_tail(value: String) -> Int {
+    let bytes = value.bytes()
     var count = 0
-    var i = chars.len() - 1
+    var i = bytes.len() - 1
     while i >= 0 && count < 4 {
-        let bytes = chars[i].bytes()
-        if bytes.len() != 1 {
-            return 0
-        }
-        let byte = bytes[0]
+        let byte = bytes[i]
         if byte < 128 {
             return 0
         }
@@ -1316,6 +1328,21 @@ fn tm_utf8_tail(chars: List<String>) -> Int {
         i = i - 1
     }
     return 0
+}
+
+// Converts a byte offset that starts inside chars into a char index, so the
+// parser can hold the incomplete trailing bytes and keep everything before it.
+fn tm_char_index_at_byte(chars: List<String>, offset: Int) -> Int {
+    var total = 0
+    var i = 0
+    while i < chars.len() {
+        if total >= offset {
+            return i
+        }
+        total = total + chars[i].len()
+        i = i + 1
+    }
+    return chars.len()
 }
 
 // Returns the index where an escape sequence that has not finished yet starts,
@@ -1339,6 +1366,8 @@ fn tm_partial_start(chars: List<String>) -> Int {
                 state = 2
             } else if ch == "]" {
                 state = 3
+            } else if ch == "P" || ch == "X" || ch == "^" || ch == "_" {
+                state = 6
             } else if ch == "(" || ch == ")" || ch == "#" {
                 state = 5
             } else {
@@ -1361,6 +1390,14 @@ fn tm_partial_start(chars: List<String>) -> Int {
             state = 0
         } else if state == 5 {
             state = 0
+        } else if state == 6 {
+            if code == 7 {
+                state = 0
+            } else if code == 27 {
+                state = 7
+            }
+        } else if state == 7 {
+            state = 0
         }
         i = i + 1
     }
@@ -1374,16 +1411,29 @@ fn tm_partial_start(chars: List<String>) -> Int {
 // value is the same Term so callers can chain.
 fn tm_feed(term: Term, chunk: String) -> Term {
     var pending = tm_str_reg(term, tm_s_pending())
-    /* A malformed stream can leave a partial OSC open forever. Holding it
-     * across reads is correct; holding megabytes of it is not. */
-    if pending.len() > 65536 {
-        pending = ""
+    /* A malformed stream can leave an OSC or DCS string open forever. Holding
+     * it across reads is correct; holding megabytes of it is not. Keep the
+     * two-byte introducer so the payload keeps being discarded as a string
+     * instead of being painted as text. */
+    if pending.len() + chunk.len() > tm_pending_cap() {
+        let head = pending.chars()
+        var introducer = ""
+        if head.len() >= 2 && tm_code_of(head[0]) == 27 {
+            if head[1] == "]" || head[1] == "P" || head[1] == "X" || head[1] == "^" || head[1] == "_" {
+                introducer = head[0] + head[1]
+            }
+        }
+        pending = introducer
     }
     let data = pending + chunk
     let all = data.chars()
-    var keep = all.len() - tm_utf8_tail(all)
+    var keep = all.len()
+    let tail = tm_utf8_tail(data)
+    if tail > 0 {
+        keep = tm_char_index_at_byte(all, data.len() - tail)
+    }
     let partial = tm_partial_start(all)
-    if partial < all.len() {
+    if partial < keep {
         keep = partial
     }
     tm_set_str(term, tm_s_pending(), tm_slice_join(all, keep, all.len()))
@@ -1450,6 +1500,8 @@ fn tm_feed(term: Term, chunk: String) -> Term {
             } else if ch == "]" {
                 tm_set_reg(term, tm_i_state(), 3)
                 tm_set_str(term, tm_s_osc(), "")
+            } else if ch == "P" || ch == "X" || ch == "^" || ch == "_" {
+                tm_set_reg(term, tm_i_state(), 6)
             } else if ch == "7" {
                 tm_set_reg(term, tm_i_sx(), tm_reg(term, tm_i_cx()))
                 tm_set_reg(term, tm_i_sy(), tm_reg(term, tm_i_cy()))
@@ -1478,7 +1530,10 @@ fn tm_feed(term: Term, chunk: String) -> Term {
             } else if code == 27 {
                 tm_set_reg(term, tm_i_state(), 4)
             } else {
-                tm_set_str(term, tm_s_osc(), tm_str_reg(term, tm_s_osc()) + ch)
+                let osc = tm_str_reg(term, tm_s_osc())
+                if osc.len() < tm_osc_cap() {
+                    tm_set_str(term, tm_s_osc(), osc + ch)
+                }
             }
         } else if state == 4 {
             if ch == "\\" {
@@ -1486,6 +1541,15 @@ fn tm_feed(term: Term, chunk: String) -> Term {
             }
             tm_set_reg(term, tm_i_state(), 0)
         } else if state == 5 {
+            tm_set_reg(term, tm_i_state(), 0)
+        } else if state == 6 {
+            /* DCS/SOS/PM/APC payload: consumed, never painted. */
+            if code == 7 {
+                tm_set_reg(term, tm_i_state(), 0)
+            } else if code == 27 {
+                tm_set_reg(term, tm_i_state(), 7)
+            }
+        } else if state == 7 {
             tm_set_reg(term, tm_i_state(), 0)
         }
         i = i + 1

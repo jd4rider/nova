@@ -1,0 +1,411 @@
+// Chunk-invariance and malformed-input fixtures for the nova-term parser.
+//
+// The host feeds whatever read() returned, so a control sequence or a UTF-8
+// scalar can be cut at any byte. `run` parses a corpus in one feed, then again
+// with a split at every byte boundary (and at every pair of boundaries for the
+// short entries), and compares the whole screen: cells, colours, attributes,
+// cursor, modes, title, backlog, input encoding and queued replies.
+//
+// It also pins recovery from oversized OSC payloads, from an OSC that is never
+// terminated, and from DCS/APC/PM/SOS strings, none of which may be painted.
+
+import std.io { println }
+import "../../../libraries/nova-term/src/term.nova" as vt
+
+fn run_corpus() -> Int {
+    var fails = 0
+    let corpus = corpus_texts()
+    var i = 0
+    while i < corpus.len() {
+        let bytes = corpus[i].bytes()
+        let whole = whole_term(bytes)
+        let replies = drain_replies(whole)
+        let name = "entry " + i.to_string()
+        fails = fails + check_singles(name, bytes, whole, replies)
+        if bytes.len() <= 28 {
+            fails = fails + check_pairs(name, bytes, whole, replies)
+        }
+        i = i + 1
+    }
+    fails = fails + check_oversized_osc()
+    fails = fails + check_unterminated_osc()
+    fails = fails + check_string_payloads()
+    fails = fails + check_malformed()
+    return fails
+}
+
+// ---------- corpus ----------
+
+fn corpus_texts() -> List<String> {
+    let esc = vt.tm_escape()
+    let bel = vt.tm_bell()
+    let st = esc + "\\"
+    var out: List<String> = []
+    out.push(esc + "[31mred" + esc + "[0m plain")
+    out.push(esc + "[2J" + esc + "[3;5Hxy" + esc + "[1;1Hzz")
+    out.push(esc + "[?1049hALT" + esc + "[?1049l")
+    out.push(esc + "]0;chunk-title" + bel + "after")
+    out.push(esc + "]2;st-title" + st + "tail")
+    out.push(bytes_text([104, 195, 169, 108, 108, 111, 32, 226, 152, 133]))
+    out.push(bytes_text([240, 159, 154, 128, 32, 114, 111, 99, 107, 101, 116]))
+    out.push(esc + "[6n" + esc + "[c" + esc + "[>c" + esc + "[18t")
+    out.push(esc + "[?1000h" + esc + "[?1006h" + esc + "[?25l")
+    out.push(esc + "[2;4r" + esc + "[3;1Hscroll" + esc + "[3;1H" + "\n" + "\n")
+    out.push(esc + "[38;5;196mX" + esc + "[48;2;10;20;30mY" + esc + "[1;4mZ")
+    out.push(esc + "[>1u" + esc + "[<u")
+    out.push(esc + "[?2004h pasted " + esc + "[?2004l")
+    out.push(esc + "[?1049h" + esc + "]0;alt-title" + bel + "alt" + esc + "[?1049l done")
+    out.push(esc + "Pq#0;2;0;0;0" + st + "dcs-done")
+    out.push(esc + "_Gf=100;foo" + st + "apc-done")
+    out.push(esc + "^secret" + bel + "pm-done")
+    out.push(esc + "Xjunk" + st + "sos-done")
+    return out
+}
+
+// ---------- terms ----------
+
+fn whole_term(bytes: List<Int>) -> vt.Term {
+    var t = vt.tm_new(24, 6)
+    t = vt.tm_feed(t, bytes_text(bytes))
+    return t
+}
+
+fn split_term(bytes: List<Int>, first: Int, second: Int) -> vt.Term {
+    var t = vt.tm_new(24, 6)
+    t = vt.tm_feed(t, byte_slice(bytes, 0, first))
+    t = vt.tm_feed(t, byte_slice(bytes, first, second))
+    t = vt.tm_feed(t, byte_slice(bytes, second, bytes.len()))
+    return t
+}
+
+// ---------- comparison ----------
+
+fn quote(value: String) -> String {
+    var out = "\""
+    for ch in value.chars() {
+        let code = char_code(ch)
+        if code >= 32 && code < 127 {
+            out = out + ch
+        } else {
+            out = out + "{" + code.to_string() + "}"
+        }
+    }
+    return out + "\""
+}
+
+fn screen_has(t: vt.Term, needle: String) -> Bool {
+    var r = 0
+    while r < vt.tm_rows(t) {
+        var c = 0
+        while c < vt.tm_cols(t) {
+            if vt.tm_cell_at(t, r, c).ch == needle {
+                return true
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return false
+}
+
+fn different_bool(a: Bool, b: Bool) -> Bool {
+    if a && !b {
+        return true
+    }
+    if !a && b {
+        return true
+    }
+    return false
+}
+
+fn cells_diff(a: vt.Term, b: vt.Term) -> String {
+    var r = 0
+    while r < vt.tm_rows(a) {
+        var c = 0
+        while c < vt.tm_cols(a) {
+            let x = vt.tm_cell_at(a, r, c)
+            let y = vt.tm_cell_at(b, r, c)
+            let at = "cell " + r.to_string() + "," + c.to_string()
+            if x.ch != y.ch {
+                return at + " text " + quote(x.ch) + " != " + quote(y.ch)
+            }
+            if x.fg != y.fg {
+                return at + " fg " + x.fg.to_string() + " != " + y.fg.to_string()
+            }
+            if x.bg != y.bg {
+                return at + " bg " + x.bg.to_string() + " != " + y.bg.to_string()
+            }
+            if x.flags != y.flags {
+                return at + " flags " + x.flags.to_string() + " != " + y.flags.to_string()
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return ""
+}
+
+fn drain_replies(t: vt.Term) -> String {
+    var out = ""
+    var runs = 0
+    var running = true
+    while running && runs < 32 {
+        let reply = vt.tm_take_reply(t)
+        if reply.len() == 0 {
+            running = false
+        } else {
+            out = out + reply + "|"
+            runs = runs + 1
+        }
+    }
+    return out
+}
+
+fn state_diff(a: vt.Term, b: vt.Term, replies: String) -> String {
+    let cells = cells_diff(a, b)
+    if cells.len() > 0 {
+        return cells
+    }
+    if vt.tm_cursor_x(a) != vt.tm_cursor_x(b) {
+        return "cursor x " + vt.tm_cursor_x(a).to_string() + " != " + vt.tm_cursor_x(b).to_string()
+    }
+    if vt.tm_cursor_y(a) != vt.tm_cursor_y(b) {
+        return "cursor y " + vt.tm_cursor_y(a).to_string() + " != " + vt.tm_cursor_y(b).to_string()
+    }
+    if different_bool(vt.tm_alt_on(a), vt.tm_alt_on(b)) {
+        return "alternate screen differs"
+    }
+    if vt.tm_view(a) != vt.tm_view(b) {
+        return "scroll view differs"
+    }
+    if vt.tm_title(a) != vt.tm_title(b) {
+        return "title " + quote(vt.tm_title(a)) + " != " + quote(vt.tm_title(b))
+    }
+    if vt.tm_backlog(a) != vt.tm_backlog(b) {
+        return "backlog " + vt.tm_backlog(a).to_string() + " != " + vt.tm_backlog(b).to_string()
+    }
+    if vt.tm_mouse_mode(a) != vt.tm_mouse_mode(b) {
+        return "mouse mode " + vt.tm_mouse_mode(a).to_string() + " != " + vt.tm_mouse_mode(b).to_string()
+    }
+    if different_bool(vt.tm_mouse_sgr_on(a), vt.tm_mouse_sgr_on(b)) {
+        return "mouse SGR encoding differs"
+    }
+    if different_bool(vt.tm_kitty_on(a), vt.tm_kitty_on(b)) {
+        return "kitty keyboard stack differs"
+    }
+    if different_bool(vt.tm_modify_other_on(a), vt.tm_modify_other_on(b)) {
+        return "modifyOtherKeys state differs"
+    }
+    if vt.tm_key_text(a, 13, 2) != vt.tm_key_text(b, 13, 2) {
+        return "shift+enter bytes " + quote(vt.tm_key_text(a, 13, 2)) + " != " + quote(vt.tm_key_text(b, 13, 2))
+    }
+    let got = drain_replies(b)
+    if got != replies {
+        return "replies " + quote(replies) + " != " + quote(got)
+    }
+    return ""
+}
+
+fn report(name: String, fails: Int, note: String) -> Int {
+    if fails == 0 {
+        println("PASS chunks " + name + " " + note)
+        return 0
+    }
+    println("FAIL chunks " + name + " (" + fails.to_string() + " failed) " + note)
+    return fails
+}
+
+// ---------- split sweeps ----------
+
+fn check_singles(name: String, bytes: List<Int>, whole: vt.Term, replies: String) -> Int {
+    let total = bytes.len() - 1
+    var fails = 0
+    var detail = ""
+    var n = 1
+    while n < bytes.len() {
+        let got = split_term(bytes, n, bytes.len())
+        let diff = state_diff(whole, got, replies)
+        if diff.len() > 0 {
+            fails = fails + 1
+            if detail.len() == 0 {
+                detail = " first at split " + n.to_string() + ": " + diff
+            }
+        }
+        n = n + 1
+    }
+    if fails == 0 {
+        println("PASS chunks " + name + " single splits " + total.to_string())
+        return 0
+    }
+    println("FAIL chunks " + name + " single splits " + fails.to_string() + " of " + total.to_string() + detail)
+    return fails
+}
+
+fn check_pairs(name: String, bytes: List<Int>, whole: vt.Term, replies: String) -> Int {
+    var fails = 0
+    var detail = ""
+    var count = 0
+    var i = 1
+    while i < bytes.len() {
+        var j = i + 1
+        while j < bytes.len() {
+            let got = split_term(bytes, i, j)
+            let diff = state_diff(whole, got, replies)
+            count = count + 1
+            if diff.len() > 0 {
+                fails = fails + 1
+                if detail.len() == 0 {
+                    detail = " first at split " + i.to_string() + "," + j.to_string() + ": " + diff
+                }
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    if fails == 0 {
+        println("PASS chunks " + name + " double splits " + count.to_string())
+        return 0
+    }
+    println("FAIL chunks " + name + " double splits " + fails.to_string() + " of " + count.to_string() + detail)
+    return fails
+}
+
+// ---------- oversized and malformed input ----------
+
+fn check_oversized_osc() -> Int {
+    let esc = vt.tm_escape()
+    let payload = fill(100000, 120)
+    var t = vt.tm_new(24, 6)
+    t = vt.tm_feed(t, esc + "]0;" + payload + vt.tm_bell() + "OK")
+    var fails = 0
+    if vt.tm_cell_at(t, 0, 0).ch != "O" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 0, 1).ch != "K" {
+        fails = fails + 1
+    }
+    if screen_has(t, "x") {
+        fails = fails + 1
+    }
+    if vt.tm_title(t).len() > 4096 {
+        fails = fails + 1
+    }
+    if vt.tm_title(t).len() == 0 {
+        fails = fails + 1
+    }
+    return report("oversized-osc", fails, "100000-byte title is captured to the cap and never painted")
+}
+
+fn check_unterminated_osc() -> Int {
+    let esc = vt.tm_escape()
+    var t = vt.tm_new(24, 6)
+    t = vt.tm_feed(t, esc + "]0;")
+    var fed = 0
+    while fed < 200000 {
+        t = vt.tm_feed(t, fill(20000, 121))
+        fed = fed + 20000
+    }
+    var fails = 0
+    if screen_has(t, "y") {
+        fails = fails + 1
+    }
+    t = vt.tm_feed(t, vt.tm_bell() + "OK")
+    if vt.tm_cell_at(t, 0, 0).ch != "O" {
+        fails = fails + 1
+    }
+    if screen_has(t, "y") {
+        fails = fails + 1
+    }
+    return report("unterminated-osc", fails, "200000-byte payload stays unpainted and the terminator recovers")
+}
+
+fn payload_case(name: String, stream: String) -> Int {
+    var t = vt.tm_new(24, 6)
+    t = vt.tm_feed(t, stream)
+    var fails = 0
+    if vt.tm_cell_at(t, 0, 0).ch != "o" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 0, 1).ch != "k" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 0, 2).ch != " " {
+        fails = fails + 1
+    }
+    return report(name + "-payload", fails, "control string is ignored and following text lands at column 0")
+}
+
+fn check_string_payloads() -> Int {
+    let esc = vt.tm_escape()
+    let bel = vt.tm_bell()
+    let st = esc + "\\"
+    var fails = 0
+    fails = fails + payload_case("dcs", esc + "Pq#0;2;0;0;0" + st + "ok")
+    fails = fails + payload_case("apc", esc + "_Gf=100;foo" + st + "ok")
+    fails = fails + payload_case("pm", esc + "^secret" + bel + "ok")
+    fails = fails + payload_case("sos", esc + "Xjunk" + st + "ok")
+    fails = fails + payload_case("dcs-oversized", esc + "P" + fill(100000, 122) + st + "ok")
+    return fails
+}
+
+fn check_malformed() -> Int {
+    let esc = vt.tm_escape()
+    var fails = 0
+    var t = vt.tm_new(24, 6)
+    t = vt.tm_feed(t, esc + "[99;99;99z")
+    t = vt.tm_feed(t, "ok")
+    if vt.tm_cell_at(t, 0, 0).ch != "o" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 0, 1).ch != "k" {
+        fails = fails + 1
+    }
+    // ESC followed by an ordinary letter is a two-byte sequence: the letter is
+    // consumed, not painted.
+    t = vt.tm_feed(t, esc + "c" + "raw")
+    if vt.tm_cell_at(t, 0, 2).ch != "r" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 0, 4).ch != "w" {
+        fails = fails + 1
+    }
+    // A malformed private CSI split across feeds still holds, takes its final
+    // byte from the next read and returns to ground state.
+    var u = vt.tm_new(24, 6)
+    u = vt.tm_feed(u, esc + "[??")
+    u = vt.tm_feed(u, "?" + "tail")
+    if vt.tm_cell_at(u, 0, 0).ch != "a" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(u, 0, 2).ch != "l" {
+        fails = fails + 1
+    }
+    return report("malformed", fails, "unknown CSI and two-byte escapes recover to ground state")
+}
+
+// ---------- helpers ----------
+
+fn byte_slice(bytes: List<Int>, start: Int, stop: Int) -> String {
+    var out: List<Int> = []
+    var i = start
+    while i < stop && i < bytes.len() {
+        out.push(bytes[i])
+        i = i + 1
+    }
+    return bytes_text(out)
+}
+
+fn bytes_text(bytes: List<Int>) -> String {
+    return bytes.utf8()
+}
+
+// Builds a byte string without quadratic concatenation.
+fn fill(count: Int, byte: Int) -> String {
+    var out: List<Int> = []
+    var i = 0
+    while i < count {
+        out.push(byte)
+        i = i + 1
+    }
+    return bytes_text(out)
+}

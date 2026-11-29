@@ -299,6 +299,14 @@ assert_has 50000
 SCRIPT
 run_case stream "$WORK/stream.txt"
 
+# A pty read can be cut at any byte. The parser must reach the same screen
+# whichever boundary the kernel chose; `chunks` sweeps every split point of a
+# corpus and also pins oversized/malformed OSC and DCS recovery.
+cat > "$WORK/chunks.txt" <<'SCRIPT'
+chunks
+SCRIPT
+run_case chunks "$WORK/chunks.txt"
+
 cat > "$WORK/home.txt" <<'SCRIPT'
 assert_home
 SCRIPT

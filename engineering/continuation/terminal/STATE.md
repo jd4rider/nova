@@ -2,13 +2,54 @@
 
 Updated: 2026-11-29
 Repository / branch: `nova` / `main`
-Active milestone: TERM-05 input / TERM-08 sessions / TERM-10 navigation
-Active task: TERM-02.001 chunk-invariance fixtures (partial UTF-8/CSI/OSC
-buffering landed; the full byte-split corpus remains)
-Status: IN_PROGRESS — TERM-00 is VERIFIED; the app now has a collapsible
+Active milestone: TERM-02 streaming parser
+Active task: TERM-07 interactive probes (vim/less/top/tmux/SSH)
+Status: IN_PROGRESS — TERM-00 is VERIFIED; TERM-02.001–.003 are VERIFIED with
+a byte-split corpus and bounded OSC/DCS handling. The app has a collapsible
 session sidebar, extended key reporting (Shift+Enter), inline history
-suggestions, and pty slot generation so a closed session cannot corrupt a
-reused slot. `term-ui.sh` 68/0.
+suggestions and pty slot generations. `term-ui.sh` 112/0.
+
+## 2026-11-29 session — chunk invariance, bounded strings
+
+- `examples/nova-term/tests/parser_chunks.nova` (new, imported by the app's
+  scripted harness as the `chunks` command)
+  - Eighteen corpus entries cover SGR and colour, cursor addressing, clear,
+    alternate screen, BEL- and ST-terminated OSC titles, UTF-8 and emoji,
+    DSR/DA/text-area queries, mouse and cursor modes, scroll regions and
+    linefeeds, kitty push/pop, bracketed paste, and DCS/APC/PM/SOS strings.
+  - Each entry is parsed whole and again with a split at every byte boundary;
+    entries of 28 bytes or less also get every pair of boundaries. The compare
+    covers every cell (text, fg, bg, flags), cursor, alternate screen, scroll
+    view, title, backlog, mouse mode/SGR, kitty and modifyOtherKeys state,
+    Shift+Enter bytes and the drained reply queue.
+  - Oversized/malformed cases: a 100 KB OSC title, a 200 KB unterminated OSC,
+    100 KB DCS payload, APC/PM/SOS payloads, unknown private CSI split across
+    reads, and a two-byte escape.
+- `libraries/nova-term/src/term.nova`
+  - **Fixed a glyph loss the sweep found:** a UTF-8 scalar cut after its lead
+    byte plus one continuation is decoded by `chars()` as a single replacement
+    glyph (two bytes), so the old char-level tail check saw `bytes.len() != 1`
+    and held nothing; those bytes were painted as U+FFFD. `tm_utf8_tail` now
+    scans the raw bytes of the buffer and `tm_char_index_at_byte` maps the
+    held byte count back to a char index. Split 2+1 now produces the original
+    glyph, matching the 1+2 case that already passed.
+  - `tm_slice_join` joins raw bytes into a `List<Int>` and calls `.utf8()`
+    instead of concatenating one char at a time; building the pending register
+    from a 64 KB read is now linear instead of quadratic.
+  - Pending partial input is capped at 64 KB *before* the next chunk is added,
+    and the two-byte introducer (`ESC ]`, `ESC P`, `ESC X`, `ESC ^`, `ESC _`)
+    is kept when a string never terminates, so recovery discards payload rather
+    than switching to painting it as text.
+  - OSC payload storage is capped at 4 KB; the terminator still closes it.
+  - ESC `P`/`X`/`^`/`_` now enter a string state (payload consumed, BEL or
+    `ESC \\` ends it) instead of falling back to ground state and painting the
+    payload. States are mirrored in `tm_partial_start`, so a split inside a DCS
+    holds it across reads.
+- `examples/nova-term/src/main.nova`
+  - Imports the test module and adds the `chunks` script command; the module
+    prints one PASS/FAIL line per corpus entry and per malformed case.
+- `examples/nova-term/tests/term-ui.sh`
+  - New `chunks` case. Suite is now `passed 112, failed 0` (was 69).
 
 ## 2026-11-29 session — pty safety, Shift+Enter, sidebar, suggestions
 
@@ -170,6 +211,11 @@ reused slot. `term-ui.sh` 68/0.
 
 ## Last verified behavior
 
+- `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool build)`
+  → `built …/target/nova/nova-term` after the chunk/OSC/DCS changes.
+- `sh examples/nova-term/tests/term-ui.sh` → `passed 112, failed 0`; the
+  `chunks` case covers 2,761 split parses and all malformed cases.
+
 - `(cd examples/nova-tool && ../../bootstrap/nova build)` → built the current
   compiler tool.
 - `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool build)`
@@ -226,6 +272,10 @@ reused slot. `term-ui.sh` 68/0.
   `❯`, `#`); without shell integration a prompt in another shape offers no
   suggestion, and command history comes from this session, not the shell's
   history file.
+- DCS/SOS/PM/APC payloads are consumed, not interpreted: sixel and similar
+  DCS content is ignored. An unterminated OSC/DCS string loses its payload
+  (title included) once it exceeds the 64 KB pending cap; only the introducer
+  survives so the parser stays in the string state.
 - Shift+Enter is verified byte-for-byte through the parser and the encoder, but
   no live FreeBuff/opencode session was driven to confirm its own keybinding;
   the LF fallback is the compatibility claim that was checked.
@@ -240,15 +290,12 @@ reused slot. `term-ui.sh` 68/0.
 
 ## Next exact action
 
-1. Add `tests/parser-chunks.sh` (or extend the scripted harness) that feeds a
-   representative DEC/CSI/OSC corpus at every byte split, compares the
-   resulting cells/attributes/cursor with whole-buffer parsing, then add
-   malformed and oversized OSC fixtures. The pending register now makes the
-   two split regressions pass; the exhaustive corpus is still missing.
-2. Add bounded DCS handling and malformed/oversized OSC fixtures; DSR/DA and
-   text-area-size replies are now in place.
-3. Then run the TERM-07 interactive probes for less, top, tmux and SSH and
-   record exact versions.
+1. Run the TERM-07 interactive probes (less, top, tmux, SSH, vim) through a
+   real pty session and record exact versions and failures.
+2. Add reflow on resize (TERM-04.002) or the find bar over `tm_find`
+   (TERM-10.001) — both are now the largest gaps behind the parser.
+3. Keep the chunk corpus growing when a new sequence is learned; it already
+   catches boundary bugs that the single split fixtures missed.
 
 ## Dependencies
 

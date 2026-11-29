@@ -237,3 +237,46 @@ Not verified: a live FreeBuff/opencode session driven with Shift+Enter (encoder
 bytes are pinned, but the client's own binding was not exercised), a session
 left idle for hours after the pty generation change, and RSS under a sustained
 flood above the 4 MB pending cap.
+
+## 2026-11-29 session — chunk invariance and bounded control strings
+
+| Command | Result |
+|---|---|
+| `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool check)` | PASS: no errors |
+| `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool build)` | PASS: built `target/nova/nova-term` |
+| `sh examples/nova-term/tests/term-ui.sh` | PASS: `passed 112, failed 0` (69 before this session) |
+| `chunks` case | PASS: 18 corpus entries, every single split point and every pair of split points for entries ≤ 28 bytes; 2,761 split parses compared cell-for-cell |
+| split 2+1 of U+E0B0 (before repair) | FAIL: cell held `238,130,` (painted early); split 1+2 passed, which is why the old fixtures missed it |
+| split 2+1 of U+E0B0 (after repair) | PASS: one cell holding `238,130,176`, cursor advanced once |
+| `oversized-osc` case | PASS: 100 KB `ESC ]0;` title stored to the 4 KB cap, no cell painted, following text at 0,0 |
+| `unterminated-osc` case | PASS: 200 KB payload in 20 KB reads, no cell painted, BEL terminator leaves parser in ground state |
+| `dcs`/`apc`/`pm`/`sos` cases | PASS: payload consumed, following text lands at column 0 (`tm_cell_at(0,0).ch == "o"`) |
+| `dcs-oversized` case | PASS: 100 KB DCS payload consumed without painting |
+| `malformed` case | PASS: unknown private CSI split across two reads ends at its final byte; `ESC c` consumes the letter |
+
+### The bug the split sweep found
+
+`libraries/nova-term/src/term.nova`'s tail check was char-based. `chars()` uses
+`nova_utf8_decode`, which for a sequence truncated after a lead byte plus one
+continuation returns one U+FFFD char covering both bytes (`next = len`). The
+check saw a multi-byte char, returned 0, and `tm_feed` painted the incomplete
+bytes; the next read then painted the remaining byte separately. Splitting
+`U+E0B0` as 1+2 happened to leave a one-byte char, so the existing fixture
+passed. `tm_utf8_tail` now scans `data.bytes()` and
+`tm_char_index_at_byte` converts the held byte count back to a char index.
+`tm_slice_join` builds a `List<Int>` and calls `.utf8()`, so rebuilding the
+pending register from a 64 KB buffer is linear instead of quadratic.
+
+### Bounds
+
+- Pending partial input: checked against 64 KB before the next chunk is added;
+  an unterminated `ESC ]`/`ESC P`/`ESC X`/`ESC ^`/`ESC _` keeps only its
+  two-byte introducer when trimmed, so following payload is discarded as a
+  string instead of painted.
+- Stored OSC payload: 4 KB (`tm_osc_cap`), independent of the pending cap.
+- The 100 KB and 200 KB cases above exercise both caps; the `chunks` case runs
+  in under a second (`real 0m0.964s` for the whole app script including parse
+  of every split).
+
+Not verified: DCS content is not interpreted (no sixel), and the OSC/DCS caps
+were exercised through the parser directly, not with a hostile live pty.

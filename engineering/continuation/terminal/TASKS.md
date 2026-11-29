@@ -46,17 +46,27 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 
 ## TERM-02 — Streaming parser
 
-- TERM-02.001 — Chunk-invariance fixtures: **PARTIAL**. `tm_feed` now keeps
-  incomplete UTF-8 scalars and CSI/OSC prefixes in a pending register, and
-  scripted cases cover a split U+E0B0, BEL-terminated OSC and split
-  `ESC[2K`. Feeding every split point of a representative corpus and
-  comparing against whole-buffer parsing remains.
-- TERM-02.002 — Malformed and oversized input recovery: **TODO**. Add bounded
-  OSC/DCS payload tests and unknown-sequence recovery fixtures.
-- TERM-02.003 — DCS and device replies: **PARTIAL**. DSR `5n`/`6n`, primary
-  and secondary DA, and `CSI 18t` text-area size are answered through a reply
-  queue; five fixtures pass. DCS is still swallowed and needs bounded-payload
-  handling.
+- TERM-02.001 — Chunk-invariance fixtures: **VERIFIED**. `tests/parser_chunks.nova`
+  parses an eighteen-entry corpus (SGR, cursor addressing, alternate screen,
+  BEL/ST OSC, UTF-8 and emoji, DSR/DA/size queries, mouse modes, scroll
+  regions, indexed/truecolour, kitty push/pop, bracketed paste, DCS/APC/PM/SOS)
+  whole, then again with a split at every byte boundary and at every pair of
+  boundaries for the short entries. It compares cells, colours, attributes,
+  cursor, alternate screen, view, title, backlog, mouse modes, keyboard
+  protocol state, Shift+Enter bytes and queued replies. The sweep found a real
+  loss: a scalar truncated after two bytes was decoded as one replacement
+  glyph by `chars()`, so the tail check did not hold it; the detector now works
+  on raw bytes.
+- TERM-02.002 — Malformed and oversized input recovery: **VERIFIED**. A 100 KB
+  OSC title is stored only to the 4 KB cap and never painted; a 200 KB
+  unterminated OSC is discarded in bounded reads and its terminator still
+  returns the parser to ground state. DCS, APC, PM and SOS payloads are consumed
+  without painting, and an unknown private CSI split across reads still ends at
+  its final byte. Pending bytes and stored OSC payload are both capped.
+- TERM-02.003 — DCS and device replies: **VERIFIED**. DSR `5n`/`6n`, primary
+  and secondary DA and `CSI 18t` text-area size are answered through a reply
+  queue, and DCS/SOS/PM/APC strings are consumed with a bounded payload instead
+  of being painted. DCS content (sixel and similar) is ignored, not rendered.
 
 ## TERM-03 — Screen state
 
@@ -152,7 +162,8 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 ## TERM-12 — Security
 
 - TERM-12.001 — Bounds: **PARTIAL**. Scrollback, marks, draw runs and parser
-  parameter slots are bounded.
+  parameter slots are bounded, as are the pending partial-sequence register
+  (64 KB) and the stored OSC payload (4 KB).
 - TERM-12.002 — Clipboard/OSC/hyperlink policy and fuzzing: **TODO**.
 
 ## TERM-13..18 — Later gates

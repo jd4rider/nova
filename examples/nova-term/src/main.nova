@@ -1,6 +1,7 @@
 import std.io { println }
 import "../../../libraries/nova-gui/src/gui.nova" as gui
 import "../../../libraries/nova-term/src/term.nova" as vt
+import "../tests/parser_chunks.nova" as chunks
 
 // Nova Terminal — a native terminal emulator written in Nova.
 //
@@ -1629,6 +1630,14 @@ fn run_script(app: App, path: String) -> App {
                         hex = hex + hex2(b)
                     }
                     println(truth(hex == words[3]) + " " + trimmed)
+                }
+            }
+            if cmd == "chunks" {
+                let failures = chunks.run_corpus()
+                if failures == 0 {
+                    println("PASS chunks summary")
+                } else {
+                    println("FAIL chunks summary " + failures.to_string() + " failing checks")
                 }
             }
             if cmd == "assert_view" && words.len() >= 2 {
