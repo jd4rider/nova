@@ -488,3 +488,25 @@ Grow NovaScript with functions, arrays, strings, `break`/`continue` and trig,
 followed by signal-style hooks beyond the tick. Prefabs and prefab references,
 then tile painting, remain the next content slices. Free panel docking and
 draggable/reorderable scene tabs remain later editor work.
+
+## Open — requested, scoped, not started
+
+- **ENG-07.001 — 3D asset importer.** OPEN. Scope: a deterministic `nova-mesh 1`
+  text asset (positions, normals, triangle indices, Q16.16 bounds) and a
+  Wavefront OBJ parser (v/vn/f, negative indices, quads and n-gons triangulated,
+  all-or-nothing diagnostics). Studio: Assets > Import 3D Asset reads the OBJ,
+  writes a `nova-mesh 1` file and a `scenes/<name>.nova` whose entities carry a
+  mesh column, and the branch opens through the existing scene tab. Engine: a
+  mesh column in `World`, `world_set_mesh`/`world_mesh`, and a Metal mesh draw
+  list that keeps the Int-handle ABI. Acceptance: parser tests for OBJ/asset,
+  bounds preserved through save/reopen, and a captured imported frame. Not
+  started; no mesh rendering exists yet.
+- **ENG-08.001 — Menu designer in the 2D scene.** OPEN. Scope: 2D UI components
+  (panel, label, button) as World component columns with rects in Q16.16, a
+  `menu` scene kind whose template is a NovaScript menu controller, a designer
+  overlay that draws and drags the rects in the 2D workspace, and Game-view
+  pointer events that reach the component under the cursor. Save/load through
+  the existing `nova-scene` writer, with a `menu` block only if the rects cannot
+  ride the entity columns. Acceptance: draw/drag/resize through the real hit
+  test, a saved/reopened menu, and a click in Game switching the selected item.
+  Not started; there is no UI component or pointer-routing model yet.

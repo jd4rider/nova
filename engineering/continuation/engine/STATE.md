@@ -110,7 +110,11 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
 1. Grow NovaScript with functions, arrays, strings, `break`/`continue` and
    trig, then add signal-style hooks (area entered, timer) beyond the tick.
 2. Add prefabs and prefab references, then tile painting.
-3. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
+3. 3D asset import (ENG-07.001): `nova-mesh 1`, an OBJ parser, a mesh column and
+   a Metal mesh draw list, then Assets > Import 3D Asset.
+4. 2D menu designer (ENG-08.001): panel/label/button component columns, a menu
+   scene kind and Game-view pointer routing.
+5. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
    should cross the ABI.
 
 ## Limits
