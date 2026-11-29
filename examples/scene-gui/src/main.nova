@@ -359,6 +359,9 @@ struct ToolState {
     ctx_entity: EntityId,
     ctx_x: Int,
     ctx_y: Int,
+    // A drag that started in the Script text area, so the pointer extends the
+    // selection instead of moving an entity or a panel.
+    script_drag: Bool,
 }
 
 fn default_camera_2d() -> CameraState {
@@ -400,6 +403,7 @@ fn default_tool() -> ToolState {
         ctx_entity: entity_none(),
         ctx_x: 0,
         ctx_y: 0,
+        script_drag: false,
     }
 }
 
@@ -1502,6 +1506,28 @@ fn app_script_click(app: App, x: Int, y: Int, extend: Bool) -> App {
         anchor = slot.anchor
     }
     return app_script_select(app, begin + col, anchor)
+}
+
+// A press anchors the selection and arms the drag; each move re-runs the same
+// hit test with `extend`, so the highlight follows the pointer exactly.
+fn app_script_drag_begin(app: App, x: Int, y: Int, extend: Bool) -> App {
+    var next = app_script_click(app, x, y, extend)
+    var tool = next.tool
+    tool.script_drag = true
+    return app_set_tool(next, tool)
+}
+
+fn app_script_drag_to(app: App, x: Int, y: Int) -> App {
+    return app_script_click(app, x, y, true)
+}
+
+fn app_script_drag_finish(app: App) -> App {
+    if !app.tool.script_drag {
+        return app
+    }
+    var tool = app.tool
+    tool.script_drag = false
+    return app_set_tool(app, tool)
 }
 
 // ---------- syntax highlighting ----------
@@ -6972,9 +6998,12 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int, cl
     if x >= script_tab_x(app.panels) && x < script_tab_x(app.panels) + 76 && y >= body_y() && y < body_y() + tabs_h() {
         return app_set_tab(app, 2)
     }
-    // Inside the Script view the pointer places the caret; shift extends the
-    // existing selection from its anchor.
+    // Inside the Script view the pointer places the caret and a left drag
+    // extends the selection; shift extends from the existing anchor.
     if app.tab == 2 && script_text_hit(app, x, y) {
+        if button == 1 {
+            return app_script_drag_begin(app, x, y, (mods / 2) % 2 == 1)
+        }
         return app_script_click(app, x, y, (mods / 2) % 2 == 1)
     }
     if x >= play_x(app.panels) && x < play_x(app.panels) + 30 && y >= tool_button_y() && y < tool_button_y() + 24 {
@@ -7095,6 +7124,9 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int, cl
 }
 
 fn handle_drag(app: App, x: Int, y: Int) -> App {
+    if app.tool.script_drag {
+        return app_script_drag_to(app, x, y)
+    }
     if app.tool.cam_drag != 0 {
         return camera_update_drag(app, x, y)
     }
@@ -7105,6 +7137,9 @@ fn handle_drag(app: App, x: Int, y: Int) -> App {
 }
 
 fn handle_mouse_up(app: App, x: Int, y: Int) -> App {
+    if app.tool.script_drag {
+        return app_script_drag_finish(app)
+    }
     if app.tool.cam_drag != 0 {
         return camera_finish_drag(app)
     }
@@ -7214,9 +7249,39 @@ fn script_keys_test(app: App, spec: String) -> App {
             app = handle_key(app, gui.key_tab(), mods)
         } else if name == "selectall" {
             app = handle_key(app, 97, gui.mod_command())
+        } else if name == "undo" {
+            app = handle_key(app, 122, gui.mod_command())
+        } else if name == "redo" {
+            app = handle_key(app, 122, gui.mod_command() + gui.mod_shift())
         }
     }
     return app
+}
+
+// "from_col,from_line,to_col,to_line" runs a real press, drag and release in
+// the Script text area, so the selection has to come from the pointer path.
+fn script_drag_test(app: App, spec: String) -> App {
+    let parts = spec.split(",")
+    if parts.len() < 4 {
+        return app
+    }
+    let from_col = parse_int(parts[0].trim())
+    let from_line = parse_int(parts[1].trim())
+    let to_col = parse_int(parts[2].trim())
+    let to_line = parse_int(parts[3].trim())
+    var scroll = 0
+    let at = app_script_index(app, app.selected)
+    if at >= 0 {
+        scroll = app.scene.scripts[at].scroll
+    }
+    let cell = script_cell_w()
+    let x0 = centre_x(app.panels) + 54 + from_col * cell + cell / 2
+    let y0 = script_first_line_y() + (from_line - scroll) * script_line_h() + 8
+    let x1 = centre_x(app.panels) + 54 + to_col * cell + cell / 2
+    let y1 = script_first_line_y() + (to_line - scroll) * script_line_h() + 8
+    var next = handle_mouse_down(app, x0, y0)
+    next = handle_drag(next, x1, y1)
+    return handle_mouse_up(next, x1, y1)
 }
 
 // "col,line" clicks the text area through the real mouse hit test, so a click
@@ -7368,6 +7433,10 @@ fn main() {
         if click_script.len() > 0 {
             app = script_click_test(app, click_script)
         }
+        let drag_script = gui.env("NOVA_SCENE_SCRIPT_DRAG")
+        if drag_script.len() > 0 {
+            app = script_drag_test(app, drag_script)
+        }
         let typed_script = gui.env("NOVA_SCENE_SCRIPT")
         if typed_script.len() > 0 {
             app = handle_text(app, typed_script)
@@ -7383,6 +7452,10 @@ fn main() {
         let typed_after = gui.env("NOVA_SCENE_SCRIPT_TYPE")
         if typed_after.len() > 0 {
             app = handle_text(app, typed_after)
+        }
+        let keys_after = gui.env("NOVA_SCENE_SCRIPT_KEYS_AFTER")
+        if keys_after.len() > 0 {
+            app = script_keys_test(app, keys_after)
         }
         let script_wheel = parse_int(gui.env("NOVA_SCENE_SCRIPT_WHEEL"))
         if script_wheel != 0 {

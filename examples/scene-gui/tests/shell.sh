@@ -752,7 +752,26 @@ echo "$SCRIPT_WHEEL" | grep -q "script_caret=0 script_anchor=0"
 echo "$SCRIPT_WHEEL" | grep -q "script_scroll=6 script_lines=77"
 crop_view target/script-wheel.png target/script-wheel-crop
 if cmp -s target/script-top-crop.bmp target/script-wheel-crop.bmp; then echo "shell: the wheel did not scroll the Script view" >&2; exit 1; fi
-echo "shell: Script view caret, selection and scrolling behaved"
+# A press-drag-release in the text area selects from the press to the release
+# through the same handlers a live window uses.
+SCRIPT_DRAG=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT_DRAG="2,2,10,4" NOVA_SCENE_SHOT=target/script-drag.png ./target/nova/scene-gui)
+echo "$SCRIPT_DRAG"
+echo "$SCRIPT_DRAG" | grep -q "script_caret=141 script_anchor=111 script_selected=30"
+echo "$SCRIPT_DRAG" | grep -q "script_line=4 script_col=10"
+echo "$SCRIPT_DRAG" | grep -q "script_ok=1"
+crop_view target/script-drag.png target/script-drag-crop
+if cmp -s target/script-nosel-crop.bmp target/script-drag-crop.bmp; then echo "shell: a pointer drag drew no selection" >&2; exit 1; fi
+# Script undo is the script's own history, not the scene's: ⌘Z restores the
+# text that was there before the edit, and saving proves the buffer changed
+# back rather than only the caret moving.
+SCRIPT_UNDO_FILE=target/script-undo.nova
+rm -f "$SCRIPT_UNDO_FILE"
+SCRIPT_UNDO=$(NOVA_SCENE_FILE="$SCRIPT_UNDO_FILE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT_KEYS="selectall,left,right,right,right" NOVA_SCENE_SCRIPT_TYPE="Z" NOVA_SCENE_SCRIPT_KEYS_AFTER="undo" NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/script-undo.png ./target/nova/scene-gui)
+echo "$SCRIPT_UNDO"
+echo "$SCRIPT_UNDO" | grep -q "script_caret=4 script_anchor=4 script_selected=0"
+grep -q "^# 3D component script:" "$SCRIPT_UNDO_FILE" || { echo "shell: script undo did not restore the source" >&2; exit 1; }
+if grep -q "^# 3ZD" "$SCRIPT_UNDO_FILE"; then echo "shell: script undo left the typed edit in place" >&2; exit 1; fi
+echo "shell: Script view caret, selection, drag and undo behaved"
 
 # Syntax highlighting, completion and Vim mode (ENG-06.003). The same source is
 # captured with colouring off and on, `se` shows a completion list that Tab
