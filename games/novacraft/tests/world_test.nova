@@ -1,5 +1,8 @@
 import "../../../libraries/nova-voxel/src/voxel.nova"
 import "../../../libraries/nova-voxel/src/world.nova"
+import "../../../libraries/nova-voxel/src/worldgen.nova"
+import "../../../libraries/nova-voxel/src/player.nova"
+import "../../../libraries/nova-voxel/src/interaction.nova"
 
 // NC-10 acceptance: a world manifest round-trips edited chunks, the player and
 // the inventory, and malformed files are rejected instead of half-loaded.
@@ -243,4 +246,29 @@ fn trim_keeps_only_nearby_chunks() {
         panic("expected at most 9 chunks, got ${after}")
     }
     is_true(after >= 4)
+}
+
+// Click-to-place used to test the wrong button number, so nothing ever
+// happened. This walks the same place/break path the mouse drives, with the
+// ray aimed straight along -z (yaw 0, pitch 0) at a block two cells ahead.
+@test
+fn place_and_break_along_the_look_ray() {
+    var world = world_new("place", 3, 1)
+    let p = player_with_look(world.player, 0, 0)
+    let px = fx_floor_int(p.x)
+    let py = fx_floor_int(p.y)
+    let pz = fx_floor_int(p.z)
+    // A wall at eye height, two cells in front of the player.
+    world = world_set_block(world, px, py + 1, pz - 2, block_stone())
+    let inv = inv_starter()
+    let placed = place_block(world, p, inv, false)
+    is_true(placed.changed)
+    same(world_block(placed.world, px, py + 1, pz - 1), block_planks())
+    same(inv_count(placed.inventory, block_planks()), 31)
+
+    let hit = target_block(placed.world.store, p)
+    is_true(hit.hit)
+    let broke = break_block(placed.world, p, placed.inventory, hit, false)
+    is_true(broke.changed)
+    same(world_block(broke.world, hit.x, hit.y, hit.z), block_air())
 }

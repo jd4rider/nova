@@ -122,3 +122,62 @@ novacraft: autowalk end x=-12 z=-33 chunks=44 meshed=44 ticks=101
 4.3 blocks/s on flat ground, matching the 281805 Q16.16 speed at 20 Hz. The
 same run on normal terrain crossed into water and stalled on the sea floor,
 which is why swimming and shore spawn are on the task list.
+
+## Session 3 — "none of the menu buttons work" and "just grey"
+
+Two host/game contract bugs, both reproduced and then fixed.
+
+### Clicks never registered
+
+`runtime/gui.m` emits `NOVA_GUI_MOUSE_DOWN` with the button number in `delta`
+(1 left, 2 right, 3 middle). The game tested `delta == 0` for a left click and
+`delta == 1` for a right click, so no click was ever a left click: menus were
+inert and right-click placed on left-click presses. The handler now uses 1/2/3
+and `mouse_up` 1 to release.
+
+Proof, driving the real dispatch from `NOVACRAFT_AUTOCLICK` (title → New World →
+Create):
+
+```
+$ NOVACRAFT_AUTOCLICK="640,422;520,558" NOVACRAFT_FRAMES=420 … ./target/nova/novacraft
+novacraft: autoclick 640,422
+novacraft: screen=1 (was 0)          # create screen
+novacraft: autoclick 520,558
+novacraft: play ready chunks=25 vertices=465900 seed=932954
+novacraft: screen=3 (was 1)          # play
+novacraft: quit saved=true frames=420 ticks=130
+```
+
+Same path for Continue (`640,356`) and Settings (`640,488` → `screen=2`).
+
+Mining through that path, with `NOVACRAFT_AUTOHOLD` pressing the button for 220
+frames:
+
+```
+novacraft: mine tick=20 hit=-12,63,-13 leaves progress=72 left=true
+novacraft: broke -12,63,-13 leaves
+novacraft: mine tick=60 hit=-12,63,-14 leaves progress=24 left=true
+```
+
+### A created world rendered grey
+
+`nova_metal_mesh_reset` also clears `nova_mesh_texture`, and the create path
+called `mesh_reset` without rebinding the atlas, so every face sampled the
+default white texture: terrain, trees and water showed as grey shapes. Captures
+in the headless path looked fine because that path binds the texture after
+building. `reset_arena` now resets, rebinds the atlas and restores the light
+direction; both call sites (new world, quit to title) use it. The inspected
+capture of a freshly created world now shows grass, snow, water and trees.
+
+### New coverage
+
+`place_and_break_along_the_look_ray` drives `place_block`/`break_block` with the
+ray aimed along -Z at a wall two cells ahead. To make that testable the mine and
+place rules moved from `main.nova` into
+`libraries/nova-voxel/src/interaction.nova`; the app imports it unchanged.
+
+```
+$ ../../examples/nova-tool/target/nova/nova-tool test
+21 passed, 0 failed
+```
+

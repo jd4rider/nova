@@ -34,3 +34,18 @@ flows to editors and games see held keys.
 - Blender UI could not be driven from this session; no `.blend`/`.glb` is
   tracked. The asset spec and placeholders are in `games/novacraft/assets/blender/`.
 - Real lighting propagation, swimming, mipmaps, creatures, server, multiplayer.
+
+## Follow-up: "None of the menu buttons actually work" / "it's just grey"
+
+- Root cause 1: the host puts the button number in `delta` (1 left, 2 right);
+  the game tested for 0, so no click was a left click. Menus were dead and
+  right-click placed blocks on left presses. Fixed, plus scripted
+  `NOVACRAFT_AUTOCLICK`/`AUTOHOLD`/`SHOT` hooks that drive the real dispatch.
+- Root cause 2: `mesh_reset` also clears the bound atlas, so a world created
+  from the menu rendered untextured grey. `reset_arena` rebinds texture and
+  light; verified in a capture of a newly created world.
+- Continue now loads the saved world at startup instead of only after a click.
+- Mine/place rules moved to `libraries/nova-voxel/src/interaction.nova`; new
+  test `place_and_break_along_the_look_ray` (21 tests total).
+- Reinstalled `/Applications/NovaCraft.app` 0.3.0.
+

@@ -60,3 +60,15 @@ Format: `ID — scope — status — acceptance — evidence`.
 Survival loop, creatures, fluids, farming, creative palette, structures,
 menus/settings, audio, automation, server, multiplayer, benchmarks/soak,
 release docs and licences.
+
+## Session 3 — VERIFIED
+
+- **NC-01.02.01** Title/Create/Settings buttons dispatch on a real click
+  (button 1), proven by scripted clicks reaching `screen=1/2/3`.
+- **NC-01.03.01** Continue loads the last world at startup, so the title shows
+  and resumes it.
+- **NC-06.02.01** Hold-to-mine completes through the click path (leaves broken
+  at -12,63,-13) and `place_and_break_along_the_look_ray` covers place/break.
+- **NC-04.04.01** A newly created world is textured: arena reset rebinds the
+  atlas (`reset_arena`).
+

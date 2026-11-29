@@ -50,3 +50,14 @@
 - **D17 — Two-block step assist.** `player_step_up` tries a one-block lift, then
   two. Voxel terrain is block-high stairs; without the assist a gentle hill
   stops a walking player dead.
+
+- **D18 — Mouse button numbers live in `delta`.** The host emits
+  `NOVA_GUI_MOUSE_DOWN`/`UP` with `delta` = 1 left, 2 right, 3 middle, and
+  nothing interprets 0 as a button. Both the menus and the world interaction
+  read the same three numbers, and `NOVACRAFT_AUTOCLICK`/`AUTOHOLD` drive that
+  exact path so the mapping stays testable without a hand on the trackpad.
+- **D19 — Clearing the mesh arena rebinds the atlas.** `nova_metal_mesh_reset`
+  drops the texture and light along with the vertices, so the app never calls
+  it directly between worlds; `reset_arena` resets, rebinds the atlas and
+  restores the light. This is what made a freshly created world render grey.
+

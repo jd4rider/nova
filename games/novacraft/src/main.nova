@@ -8,6 +8,7 @@ import "../../../libraries/nova-voxel/src/worldgen.nova"
 import "../../../libraries/nova-voxel/src/mesh.nova"
 import "../../../libraries/nova-voxel/src/player.nova"
 import "../../../libraries/nova-voxel/src/world.nova"
+import "../../../libraries/nova-voxel/src/interaction.nova"
 
 // NovaCraft — first-person voxel sandbox, written in Nova.
 //
@@ -320,88 +321,6 @@ fn settings_save(settings: Settings) {
 
 // ---------- interaction ----------
 
-struct ActionResult {
-    world: GameWorld,
-    inventory: Inventory,
-    player: Player,
-    changed: Bool,
-    x: Int,
-    z: Int,
-}
-
-fn action_none(world: GameWorld, inventory: Inventory, player: Player) -> ActionResult {
-    return ActionResult {
-        world: world,
-        inventory: inventory,
-        player: player,
-        changed: false,
-        x: 0,
-        z: 0,
-    }
-}
-
-fn target_block(store: Store, p: Player) -> RayHit {
-    let eye = player_eye(p)
-    let direction = player_forward(p)
-    return raycast(store, eye.x, eye.y, eye.z, direction.x, direction.y, direction.z, fx(5))
-}
-
-fn place_block(world: GameWorld, p: Player, inv: Inventory, creative: Bool) -> ActionResult {
-    let hit = target_block(world.store, p)
-    if !hit.hit {
-        return action_none(world, inv, p)
-    }
-    let tx = hit.x + hit.nx
-    let ty = hit.y + hit.ny
-    let tz = hit.z + hit.nz
-    if !vox_in_bounds(ty) {
-        return action_none(world, inv, p)
-    }
-    let id = inv_selected_id(inv)
-    if id == 0 || (!creative && inv_count(inv, id) < 1) {
-        return action_none(world, inv, p)
-    }
-    if !block_replaceable(world_block(world, tx, ty, tz)) {
-        return action_none(world, inv, p)
-    }
-    if block_solid(id) && player_overlaps_block(p, tx, ty, tz) {
-        return action_none(world, inv, p)
-    }
-    var next = world_set_block(world, tx, ty, tz, id)
-    var next_inv = inv
-    if !creative {
-        next_inv = inv_remove(inv, id, 1)
-    }
-    return ActionResult {
-        world: next,
-        inventory: next_inv,
-        player: p,
-        changed: true,
-        x: tx,
-        z: tz,
-    }
-}
-
-fn break_block(world: GameWorld, p: Player, inv: Inventory, hit: RayHit, creative: Bool) -> ActionResult {
-    if !hit.hit || hit.block == block_bedrock() || block_fluid(hit.block) {
-        return action_none(world, inv, p)
-    }
-    let next = world_set_block(world, hit.x, hit.y, hit.z, block_air())
-    var next_inv = inv
-    let drop = block_drop(hit.block)
-    if !creative && drop > 0 {
-        next_inv = inv_add(inv, drop, 1)
-    }
-    return ActionResult {
-        world: next,
-        inventory: next_inv,
-        player: p,
-        changed: true,
-        x: hit.x,
-        z: hit.z,
-    }
-}
-
 fn drop_selected(inv: Inventory) -> Inventory {
     if inv.selected < 0 || inv.selected >= inv.slots.len() {
         return inv
@@ -576,6 +495,14 @@ fn upload_chunk(handle: Int, store: Store, cx: Int, cz: Int) -> Int {
     }
     mesh_chunk_end(handle)
     return chunk_mesh.verts.len()
+}
+
+// mesh_reset also drops the bound texture and the light direction, so anything
+// that clears the arena between worlds goes through here and rebinds both.
+fn reset_arena(handle: Int, atlas: String) {
+    mesh_reset(handle)
+    mesh_texture(handle, atlas)
+    metal_light(handle, 1, fx_ratio(9, 20), fx_ratio(17, 20), fx_ratio(11, 20))
 }
 
 fn rebuild_meshes(handle: Int, world: GameWorld, radius: Int) -> Int {
@@ -1203,7 +1130,7 @@ fn draw_inventory(width: Int, height: Int, inv: Inventory, held: Stack, world: G
 fn main() {
     let capture = gui.env("NOVACRAFT_CAPTURE")
     let headless = capture.len() > 0
-    var version = "0.3.0"
+    var version = "0.3.1"
     var settings = settings_load()
     var world = empty_world()
     var player = world.player
@@ -1287,6 +1214,21 @@ fn main() {
     var mesh_chunks = 0
     var meshed: List<Int> = []
     var verts = 0
+    if !headless && auto_walk == 0 {
+        // Load the last world up front so the title offers a real Continue.
+        var last = settings.last_world
+        if last.len() == 0 {
+            last = default_world_path()
+        }
+        if gui.exists(last) {
+            world = load_world(last)
+            player = world.player
+            inventory = world.inventory
+            start_world_path = last
+            has_world = true
+            println("novacraft: continue available name=${world.name} seed=${world.seed}")
+        }
+    }
     if auto_walk > 0 && !headless {
         start_world_path = default_world_path()
         world = load_world(start_world_path)
@@ -1390,6 +1332,19 @@ fn main() {
     }
 
     let frame_limit = vox_parse_int(gui.env("NOVACRAFT_FRAMES")).unwrap_or(0)
+    // Verification hook: NOVACRAFT_AUTOCLICK="x,y;x,y" clicks those points on
+    // successive frames, through the same dispatch a real click uses.
+    let autockick_env = gui.env("NOVACRAFT_AUTOCLICK")
+    var autoclicks: List<String> = []
+    if autockick_env.len() > 0 {
+        autoclicks = autockick_env.split(";")
+    }
+    var autoclick_index = 0
+    var last_screen = screen
+    // NOVACRAFT_AUTOHOLD=<frames>: press and hold the left button after the
+    // scripted clicks, so mining is testable without a human hand.
+    let auto_hold = vox_parse_int(gui.env("NOVACRAFT_AUTOHOLD")).unwrap_or(0)
+    let auto_place = vox_parse_int(gui.env("NOVACRAFT_AUTOPLACE")).unwrap_or(0)
     while running && gui.is_open() {
         if frame_limit > 0 && frames >= frame_limit {
             running = false
@@ -1480,7 +1435,9 @@ fn main() {
             if event.kind == gui.event_mouse_down() {
                 mouse_x = event.x
                 mouse_y = event.y
-                if event.delta == 0 {
+                // The host puts the button number in `delta`: 1 left, 2 right,
+                // 3 middle. Testing for 0 here silently dropped every click.
+                if event.delta == 1 {
                     if screen == screen_play() && gui.mouse_captured() {
                         left_down = true
                     } else {
@@ -1488,12 +1445,12 @@ fn main() {
                         click_y = event.y
                     }
                 }
-                if event.delta == 1 && screen == screen_play() && gui.mouse_captured() {
+                if event.delta == 2 && screen == screen_play() && gui.mouse_captured() {
                     right_click = true
                 }
             }
             if event.kind == gui.event_mouse_up() {
-                if event.delta == 0 {
+                if event.delta == 1 {
                     left_down = false
                     mining_progress = 0
                     mining_active = false
@@ -1580,6 +1537,31 @@ fn main() {
             }
         }
 
+        if auto_hold > 0 && screen == screen_play() && gui.mouse_captured() && frames >= 60 + autoclick_index * 8 && frames < 60 + auto_hold + autoclick_index * 8 {
+            if !left_down {
+                // Aim at the ground so the test always has a target.
+                player = player_with_look(player, player.yaw, radians(0 - 55))
+            }
+            left_down = true
+        }
+        if auto_place > 0 && screen == screen_play() && gui.mouse_captured() && frames == auto_place - 1 {
+            player = player_with_look(player, player.yaw, radians(0 - 55))
+        }
+        if auto_place > 0 && screen == screen_play() && gui.mouse_captured() && frames == auto_place {
+            right_click = true
+        }
+        if autoclick_index < autoclicks.len() && frames >= 20 + autoclick_index * 8 {
+            let pair = autoclicks[autoclick_index].split(",")
+            if pair.len() == 2 {
+                click_x = vox_parse_int(pair[0].trim()).unwrap_or(0)
+                click_y = vox_parse_int(pair[1].trim()).unwrap_or(0)
+                mouse_x = click_x
+                mouse_y = click_y
+                println("novacraft: autoclick ${click_x},${click_y}")
+            }
+            autoclick_index = autoclick_index + 1
+        }
+
         // ---- click handling per screen ----
         if click_x >= 0 {
             if screen == screen_title() {
@@ -1588,9 +1570,12 @@ fn main() {
                     let r = title_button(i, width, height)
                     if rect_hit(r, click_x, click_y) {
                         if i == 0 && has_world {
-                            start_world_path = settings.last_world
+                            if start_world_path.len() == 0 {
+                                start_world_path = default_world_path()
+                            }
                             start_new_world = false
                             screen = screen_play()
+                            gui.set_mouse_captured(true)
                         }
                         if i == 1 {
                             let stamp = now_ms()
@@ -1730,7 +1715,7 @@ fn main() {
                             save_world(world, start_world_path)
                             settings_save(settings)
                             has_world = gui.exists(start_world_path)
-                            mesh_reset(handle)
+                            reset_arena(handle, atlas)
                             meshed = []
                             screen = screen_title()
                         }
@@ -1797,6 +1782,11 @@ fn main() {
             }
         }
 
+        if screen != last_screen {
+            println("novacraft: screen=${screen} (was ${last_screen})")
+            last_screen = screen
+        }
+
         // ---- start a world from the menu ----
         if start_new_world && screen == screen_create() {
             let seed = noise_seed_from_text(create_seed)
@@ -1823,7 +1813,7 @@ fn main() {
             has_world = true
             start_new_world = false
             screen = screen_play()
-            mesh_reset(handle)
+            reset_arena(handle, atlas)
             meshed = []
             gui.set_mouse_captured(true)
         }
@@ -1902,6 +1892,7 @@ fn main() {
                         mining_progress = 0
                         mining_active = false
                         swing_until = now_ms() + 220
+                        println("novacraft: broke ${hit.x},${hit.y},${hit.z} ${block_name(hit.block)}")
                         if !remesh_edit(handle, world, hit.x, hit.z) {
                             mesh_chunks = rebuild_meshes(handle, world, settings.distance)
                         }
@@ -1913,12 +1904,17 @@ fn main() {
                 }
                 if right_click {
                     let action = place_block(world, player, inventory, creative)
+                    if !action.changed {
+                        let hit2 = target_block(world.store, player)
+                        println("novacraft: place refused id=${inv_selected_id(inventory)} creative=${creative} hit=${hit2.hit} block=${block_name(hit2.block)} n=${hit2.nx},${hit2.ny},${hit2.nz}")
+                    }
                     if action.changed {
                         world = action.world
                         inventory = action.inventory
                         player = action.player
                         dirty = true
                         swing_until = now_ms() + 220
+                        println("novacraft: placed ${action.x},${action.z}")
                         if !remesh_edit(handle, world, action.x, action.z) {
                             mesh_chunks = rebuild_meshes(handle, world, settings.distance)
                         }
@@ -2078,6 +2074,14 @@ fn main() {
             }
         }
 
+        let shot = gui.env("NOVACRAFT_SHOT")
+        if shot.len() > 0 {
+            let shot_frame = vox_parse_int(gui.env("NOVACRAFT_SHOT_FRAME")).unwrap_or(240)
+            if frames == shot_frame {
+                let ok = gui.save_png(shot)
+                println("novacraft: shot=${ok} frame=${frames} screen=${screen} chunks=${mesh_chunks} verts=${verts}")
+            }
+        }
         gui.present()
         frames = frames + 1
         fps_frames = fps_frames + 1

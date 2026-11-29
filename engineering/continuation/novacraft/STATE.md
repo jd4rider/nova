@@ -1,9 +1,10 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-29 (menus, captured mouse, world types, lighting v1)
+Updated: 2026-11-29 (menu clicks and the grey world fixed)
 Branch: `main`
-Working tree: NovaCraft files are new and uncommitted; unrelated website,
-browser and supabase changes were present before this work and were not touched.
+Working tree: session 2 shipped as `7a054ec`; this session's input fixes are
+staged for their own commit. Unrelated website, browser and supabase changes
+were present before this work and were not touched.
 
 Active milestone: **NC-04 streaming** (eviction added) and **NC-08 lighting**
 (v1 in the mesher), with NC-01 menus and NC-11 inventory done.
@@ -17,17 +18,21 @@ propagation); NC-07 (Blender) is READY and unstarted.
 
 | Check | Command (from `games/novacraft`) | Result |
 |---|---|---|
-| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `20 passed, 0 failed` |
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `21 passed, 0 failed` |
 | Build | `../../examples/nova-tool/target/nova/nova-tool build` | produces `target/nova/novacraft` |
 | Headless render | `NOVACRAFT_CAPTURE=/tmp/novacraft.png NOVACRAFT_WORLD=/tmp/w.world ./target/nova/novacraft` | `atlas=assets/blocks.png texture=1 light=1 scale=2`, `ready chunks=25 vertices=470892`, `headless=done seed=1059657057` |
 | Frame-limited play loop | `NOVACRAFT_FRAMES=90 NOVACRAFT_WORLD=/tmp/novacraft-smoke.world ./target/nova/novacraft` | `first-frame composited=true render=1`, `quit saved=true frames=90 ticks=30 chunks=30 seed=1059657057` |
 | Save round-trip | rerun with the same `NOVACRAFT_WORLD` | reloads the same seed and player, no error line |
-| Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.1.0)` |
+| Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.3.0)` |
 | Installed bundle runs | `NOVACRAFT_FRAMES=60 /Applications/NovaCraft.app/Contents/MacOS/NovaCraft` | `atlas=…/Application Support/NovaCraft/worlds/blocks.png texture=1 light=1 scale=2`, `chunks=25 vertices=470892`, `quit saved=true` |
 | Atlas tool | `./tools/atlas/target/nova/novacraft-atlas` | `size=512x512 bytes=1049236 ok=1` |
 | Menu screens | `NOVACRAFT_CAPTURE=… NOVACRAFT_CAPTURE_SCREEN=title\|create\|settings\|inventory` | each writes a PNG; title/create/settings/inventory inspected, layout fixed after two passes |
 | Flat world | `NOVACRAFT_AUTOPLAY=flat-test NOVACRAFT_PRESET=1` | `ready chunks=25 vertices=209280`, capture is a flat grass plane, surface y=50 in tests |
 | Scripted walk (movement) | `NOVACRAFT_AUTOWALK=300 NOVACRAFT_PRESET=1` | flat: `x=-12 z=-33` in 101 ticks (21 blocks, 4.3 m/s), `chunks=44 meshed=44` |
+| Menu clicks | `NOVACRAFT_AUTOCLICK="640,422;520,558"` | `autoclick 640,422` → `screen=1`, `autoclick 520,558` → `play ready chunks=25` and `screen=3` | 
+| Continue from the title | relaunch, `NOVACRAFT_AUTOCLICK="640,356"` | `continue available name=World_135`, click → `screen=3`, `chunks=25 verts=557208` |
+| Created world is textured | same run, `NOVACRAFT_SHOT=/tmp/nc-play.png` | capture inspected: grass, snow, water, trees, flowers (the pre-fix capture was uniform grey) |
+| Hold-to-mine through the click path | `NOVACRAFT_AUTOHOLD=220` after Create | `mine tick=20 hit=-12,63,-13 leaves progress=72`, `broke -12,63,-13 leaves` |
 | Chunk eviction | `world_trim` test + autowalk | `trim_keeps_only_nearby_chunks` passes; walking leaves at most (2·r+1)² resident |
 | Visual check | capture `/tmp/novacraft-fp.png` (2560×1600, 2x) | terraced hillside, ocean, grass/dirt/sand/stone tiles, flowers, hotbar and debug overlay all legible |
 
@@ -41,6 +46,8 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 - `runtime/metal.m` (mesh arena + sky host code)
 - `runtime/gui.m`, `libraries/nova-gui/src/gui.nova` (raw key events, pointer
   capture and look deltas, fullscreen, stroke_rect)
+- `libraries/nova-voxel/src/interaction.nova` (mine/place rules, so tests drive
+  the same code the mouse drives)
 - `games/novacraft/{src/main.nova,tests/*.nova,tools/atlas/*,assets/*,install-macos.sh,VERSION}`
 - `apps/website/` (project carousel, NovaCraft docs page, screenshot)
 - `engineering/continuation/novacraft/*`
@@ -63,4 +70,7 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
   farming, multiplayer or dedicated server yet.
 - Only modified chunks are persisted; untouched chunks regenerate from the seed
   and the manifest carries a generator version.
-- Mouse capture is window-level; look is drag-based, not locked-cursor.
+- Pointer capture is window-level; the cursor is hidden while playing and Esc
+  releases it. Menus use ordinary clicks.
+- Movement in water is still weak: a spawn over the sea sinks to the floor, so
+  swimming and shore-safe spawn are the next gameplay fix.

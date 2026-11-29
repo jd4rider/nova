@@ -1,0 +1,92 @@
+// NovaCraft block interaction: what the right and left mouse buttons do to the
+// world, expressed as pure functions over (world, player, inventory) so the
+// same rules run in the app and in tests.
+//
+// A left click mines the block under the crosshair; a right click places the
+// selected stack against the face that was hit. Ranges are in Q16.16.
+
+import "voxel.nova"
+import "world.nova"
+import "player.nova"
+
+struct ActionResult {
+    world: GameWorld,
+    inventory: Inventory,
+    player: Player,
+    changed: Bool,
+    x: Int,
+    z: Int,
+}
+
+fn action_none(world: GameWorld, inventory: Inventory, player: Player) -> ActionResult {
+    return ActionResult {
+        world: world,
+        inventory: inventory,
+        player: player,
+        changed: false,
+        x: 0,
+        z: 0,
+    }
+}
+
+fn target_block(store: Store, p: Player) -> RayHit {
+    let eye = player_eye(p)
+    let direction = player_forward(p)
+    return raycast(store, eye.x, eye.y, eye.z, direction.x, direction.y, direction.z, fx(5))
+}
+
+fn place_block(world: GameWorld, p: Player, inv: Inventory, creative: Bool) -> ActionResult {
+    let hit = target_block(world.store, p)
+    if !hit.hit {
+        return action_none(world, inv, p)
+    }
+    let tx = hit.x + hit.nx
+    let ty = hit.y + hit.ny
+    let tz = hit.z + hit.nz
+    if !vox_in_bounds(ty) {
+        return action_none(world, inv, p)
+    }
+    let id = inv_selected_id(inv)
+    if id == 0 || (!creative && inv_count(inv, id) < 1) {
+        return action_none(world, inv, p)
+    }
+    if !block_replaceable(world_block(world, tx, ty, tz)) {
+        return action_none(world, inv, p)
+    }
+    if block_solid(id) && player_overlaps_block(p, tx, ty, tz) {
+        return action_none(world, inv, p)
+    }
+    var next = world_set_block(world, tx, ty, tz, id)
+    var next_inv = inv
+    if !creative {
+        next_inv = inv_remove(inv, id, 1)
+    }
+    return ActionResult {
+        world: next,
+        inventory: next_inv,
+        player: p,
+        changed: true,
+        x: tx,
+        z: tz,
+    }
+}
+
+fn break_block(world: GameWorld, p: Player, inv: Inventory, hit: RayHit, creative: Bool) -> ActionResult {
+    if !hit.hit || hit.block == block_bedrock() || block_fluid(hit.block) {
+        return action_none(world, inv, p)
+    }
+    let next = world_set_block(world, hit.x, hit.y, hit.z, block_air())
+    var next_inv = inv
+    let drop = block_drop(hit.block)
+    if !creative && drop > 0 {
+        next_inv = inv_add(inv, drop, 1)
+    }
+    return ActionResult {
+        world: next,
+        inventory: next_inv,
+        player: p,
+        changed: true,
+        x: hit.x,
+        z: hit.z,
+    }
+}
