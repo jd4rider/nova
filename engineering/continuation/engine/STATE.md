@@ -1,6 +1,6 @@
 # Nova Engine checkpoint
 
-Updated: 2026-11-29 (NovaScript v2 and Script drag-select)
+Updated: 2026-11-29 (signals, scene-owned Script view, materials and Studio authoring)
 Branch: `main`
 Master directive: owner-supplied 2026-11-26; tracked by `ROADMAP.md`.
 Working tree: uncommitted. Unrelated browser/GUI changes were present before
@@ -41,7 +41,14 @@ instances as its own scene); **ENG-06.004 DONE** (NovaScript values are tagged
 numbers/strings/arrays, with `fn` parameters, locals, returns and recursion,
 array literals and indexed writes, `len`/`push`, string concat/equality/`str`,
 `break`/`continue` and sqrt/abs/min/max/sin/cos/tan/floor/round; the Script
-view selects by pointer drag and ⌘Z is accepted end to end).
+view selects by pointer drag and ⌘Z is accepted end to end); **ENG-06.005
+DONE** (`on timer(seconds)` and `on contact` sections, fixed-step timers, a
+host-seeded `other` for contacts); **ENG-04.012 DONE** (the Script view edits a
+per-document active script with switchable pills, not the selected entity);
+**ENG-11.005 DONE** (host material cells replace the debug checker, axis
+handles end in chevrons, rotate mode draws draggable rings); **ENG-04.013 DONE**
+(right-hand object explorer, 2D tile painting, and Update Prefabs refreshing
+untouched columns of instanced scenes).
 Studio 0.17.0.
 
 ## Verified this session
@@ -53,6 +60,7 @@ Studio 0.17.0.
 | Physics/scene suite | `sh examples/physics-lab/tests/physics.sh` | 22 passed, 0 failed |
 | Studio acceptance | `sh examples/scene-gui/tests/shell.sh` | exit 0: every earlier group plus `docs=3 active=2` (8 entities, 2D) vs `docs=3 active=0` (7 entities, 3D) for two tabs, Cancel/Discard on a dirty tab, `scene_kind=1`/`2` templates, `script=attached script_ok=1`, 60 script ticks moving the Player to `1.97`, a typed compile error (`script_ok=0 script_error=unknown statement`), Remove Script, and a `nova-scene 5` script block reopened as an attached component |
 | Viewport navigation | `sh examples/scene-gui/tests/shell.sh` | exit 0: `rmb:80,-20` through `handle()` reaches the same `camera=8.90, 2.99, 5.19` as the direct orbit, `mmb:40,10` reaches the same `target=0.18, 0.45, -0.11` as the shift+right-drag pan with a byte-identical crop, and Game ignores both |
+| Studio scene authoring | `sh examples/scene-gui/tests/shell.sh` | exit 0: explorer row 1 selects `1:1`, two painted cells give `entities=10 colliders=10 sprites=10`, a branch+instance+rewrite+refresh gives `entities=8 scale=2.00, 1.70, 0.80`, `on timer(0.25)` moves the Player to `4.00, 1.40, 1.00`, and the Script view keeps a two-script scene at `script_at=1` after selecting another entity |
 | Script editor | `sh examples/scene-gui/tests/shell.sh` | exit 0: a click at line 3 column 3 lands at `script_line=2 script_col=2`; `down,down,end` reaches `3:12`; a ⇧ selection (`caret=4 anchor=2 selected=2`) changes the viewport crop at the identical caret; typing at caret 4 writes `# 3ZD component script:` into the saved scene; backspacing a one-character selection writes `# 3 component script:`; a 77-line buffer scrolls to `script_line=76` with a visible scrollbar, and ⌘A (`scroll=0`), PageDown and the wheel (`scroll=6`) move the top line; a press-drag-release from `2,2` to `10,4` gives `script_caret=141 script_anchor=111 script_selected=30` at `4:10` with a changed crop, and ⌘Z after typing restores `# 3D component script:` into a saved scene with no `# 3ZD` left |
 | Script highlighting, completion, Vim | `sh examples/scene-gui/tests/shell.sh` | exit 0: coloured and plain captures differ; `se` reports `script_suggest=se` and Tab plus `speed = 1` compiles at `script_line=16 script_col=13`; Vim NORMAL reaches `0:0` with `g,g`, `x` deletes `#` (`script_ok=0`, `undo=1/1`), `u` restores (`script_ok=1`, `undo=0/1`), `dd` leaves 16 lines and `i Z Esc` returns to NORMAL |
 | Scenes of anything | `sh examples/scene-gui/tests/shell.sh` | exit 0: double-click and right-click > Open Scene on `Player`/`Crate 1` open `docs=2 active=1` at `scenes/Player.nova` with 1 entity; Save Branch as Scene writes a `nova-scene 5` file with an `entity` line; Instance Scene adds one entity (`entities=8`) through both the env hook and the context-menu hit test |
@@ -139,11 +147,21 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   The editor has syntax colouring, completion, Vim mode and drag selection,
   but no multi-caret or horizontal scrolling for very long lines.
 - Scene-of-anything opens one entity per tab. There is no parent/child
-  hierarchy, prefab override tracking or live link back to the source scene
-  after Instance Scene copies it; 3D mesh/asset import and a 2D menu designer
-  are not implemented yet. Bindings are
+  hierarchy, and Instance Scene's link back to the source scene lives only in
+  the open document: Update Prefabs refreshes the transform columns that still
+  match the import snapshot, but the provenance is not saved with the scene,
+  only transforms refresh (not components or scripts), and the override path
+  has no acceptance test yet. 3D mesh/asset import and a 2D menu designer are
+  not implemented. Bindings are
   position/velocity/scale plus read-only `time`, `step`, `dt`/`delta` and
   `gravity`; there is no rotation, tag or component write.
+- Tile painting places one 1 m collider tile per click on the 2D grid as an
+  ordinary entity; there is no erase, palette, flood fill or layer model, and
+  the brush does not paint into tilemap assets.
+- The 3D pass samples eight host-built material cells picked from the sprite
+  slot or the tag; there is no material asset, per-object colour picker,
+  texture assignment or imported mesh. The Script view's pills do not scroll
+  when a scene has more scripts than fit the header.
 - The script editor has no save-as-asset and no horizontal scrolling for very
   long lines. Scripts run only while Play is on; there is no per-script enable
   flag, and a script edit replaces the history's top entry rather than merging

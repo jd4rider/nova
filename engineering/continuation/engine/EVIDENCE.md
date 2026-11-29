@@ -1284,3 +1284,41 @@ Studio 0.17.0 was reinstalled from the same tree. The language lives in
 `libraries/nova-engine/src/script.nova` and the Studio only supplies source,
 so the Play path needs no Studio change; the two editor rows drive the real
 `handle_mouse_down`/`handle_drag`/`handle_mouse_up` and `handle_key` paths.
+
+## ENG-06.005 / ENG-04.012 / ENG-11.005 / ENG-04.013 — Signals, scene-owned scripts, materials and authoring (2026-11-29)
+
+```
+$ ../../examples/nova-tool/target/nova/nova-tool test novascript
+7 passed, 0 failed
+$ ../../examples/nova-tool/target/nova/nova-tool test
+58 passed, 0 failed
+$ sh tests/shell.sh
+...
+shell: the Script view belonged to the scene and ran a timer signal
+shell: the rotate ring turned the entity about its axis
+shell: 3D objects drew their materials, not the checker
+shell: a prefab file edit reached its instance
+shell: the object explorer selected by row
+shell: painted 2D cells became collider tiles
+$ echo $?
+0
+```
+
+| Case | Required |
+|---|---|
+| `on timer(0.25)` / `on tick` sections | interval 16384; timer body moves only on its section |
+| `on contact`, `other` seeded `"Wall"` | `self.x = 4` from `len(other)` |
+| undeclared section | ok, empty run, no fallthrough |
+| `on timer(soon)` | compile error naming the interval |
+| attach to Player and Crate 1, select Player | `script_at=1 script_pills=2`, 17-line editor |
+| pick pill 0, replace with `on timer(0.25)`, 60 steps | Player `position=4.00, 1.40, 1.00`, `script_at=0` |
+| 3D scene, default materials | stone ground `102,102,96`, Player face `30,87,144` |
+| `NOVA_SCENE_MATERIALS=0` | scene crop differs |
+| `NOVA_SCENE_ACTION=rotate` + `ringy:0,60` | `history=1/1`, `rotation=0.87, 0.00, 0.50, 0.00` |
+| explorer row 1 | `selected=1:1` |
+| paint `0,0;1,0` in the 2D scene | `entities=10 colliders=10 sprites=10`, `dim=2d` |
+| branch Player, instance, rewrite saved sx to 131072, refresh | `entities=8`, instance `scale=2.00, 1.70, 0.80` |
+
+Limits recorded in STATE: contact dispatch has no Studio acceptance, prefab
+provenance is not saved and only transform columns refresh, and painting has
+no erase or palette.

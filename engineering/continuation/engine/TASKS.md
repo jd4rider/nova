@@ -361,6 +361,52 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   outside a function, unterminated string, a string pushed into an array, a
   string stored into a binding, out-of-range index and indexing a number).
   Studio 0.17.0 runs the same VM unchanged.
+- **ENG-06.005 — `on timer` and `on contact` sections.** DONE. Sections are
+  addressed by an explicit start table (1 start, 2 tick, 3 timer, 4 contact),
+  and a run stops at the next section's start, so bodies never fall into each
+  other and may appear in any order. `on timer(0.25)` parses a Q16.16 interval
+  (one second by default); Play accumulates fixed steps and fires when the
+  interval's rounded step count passes, so 0.25 s fires at steps 15/30/45/60
+  without Q16.16 drift. `on contact` runs once per overlapping collider pair
+  using the same box math as the sweep, and the host seeds the `other` static
+  with the other entity's name through `script_bind_text`. An undeclared
+  section is a valid empty run, not a fallthrough. Acceptance: engine
+  `58 passed, 0 failed`, including `::novascript_timer_and_contact_sections`
+  (interval 16384, tick and timer bodies separate, default one second, seeded
+  `other`, missing section a no-op, malformed interval rejected); Studio
+  `sh tests/shell.sh` runs `on timer(0.25)` on the Player for 60 steps and
+  requires `position=4.00, 1.40, 1.00`. Contact dispatch is engine-tested
+  only: no acceptance drives a real contact.
+- **ENG-04.012 — The Script view belongs to the open scene.** DONE. The editor
+  tracks a per-document `script_at` instead of the hierarchy selection: header
+  pills list every script in the scene (red dot on a compile error), a pill or
+  Attach Script switches the edited file, and selecting another entity no
+  longer replaces it. Acceptance attaches scripts to Player and Crate 1, then
+  selects Player and requires `script_at=1 script_pills=2` with a 17-line
+  editor, and a picked `on timer` script proves the edited file is the Player's.
+- **ENG-11.005 — Materials, axis arrows and rotate rings.** DONE. The host
+  builds an eight-cell material sheet (steel, wood, stone, gold, red, green
+  and blue plastic, pale emissive) with grain and a lit top edge, bound as the
+  3D scene texture; each entity samples a cell from its sprite slot or a
+  per-tag default, so the debug checker no longer colours every object. Axis
+  handles end in a chevron, and Rotate mode draws a ring per axis whose screen
+  tangent starts a constrained rotation. Acceptance requires the stone ground
+  (`102,102,96`), the blue Player face (`30,87,144`), `NOVA_SCENE_MATERIALS=0`
+  to change the viewport, `ringy:0,60` to give `history=1/1` and
+  `rotation=0.87, 0.00, 0.50, 0.00`, and rotate mode to change the crop.
+- **ENG-04.013 — Object explorer, tile painting and refreshing prefabs.**
+  DONE. The viewport carries a right-hand OBJECT EXPLORER card (name, tag,
+  selection highlight) whose rows select entities before the scene pick.
+  `B` arms a 2D paint brush: a click maps the orthographic plane back through
+  two reference points and snaps to the cell, spawning a 1 m collider tile
+  with the atlas brick. Instance Scene records the path, copied uids and each
+  copy's transform; Update Prefabs re-reads the file and refreshes only the
+  columns that still match the snapshot, which keeps per-instance edits.
+  Acceptance: explorer row 1 selects `1:1`; two painted cells reach
+  `entities=10 colliders=10 sprites=10` in the 2D workspace; branch, instance,
+  a rewritten scale-x and a refresh give `entities=8` with
+  `scale=2.00, 1.70, 0.80` on the instance. Prefab provenance is per document
+  and not saved, and the override path has no acceptance yet.
 - **ENG-04.011 — Scenes of anything: open, save and instance any entity.**
   DONE. Every hierarchy row is a scene document: double-clicking it, or
   right-click > Open Scene, opens a tab containing that entity with every
