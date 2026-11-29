@@ -160,6 +160,46 @@ fn inv_count(inv: Inventory, id: Int) -> Int {
     return total
 }
 
+// One click on an inventory slot, with the stack the cursor is carrying. This
+// is the transaction the inventory screen uses: take, place, merge or swap,
+// never duplicating and never dropping an item on the floor.
+struct StackMove {
+    inv: Inventory,
+    held: Stack,
+}
+
+fn inv_click(inv: Inventory, slot: Int, held: Stack) -> StackMove {
+    if slot < 0 || slot >= inv.slots.len() {
+        return StackMove { inv: inv, held: held }
+    }
+    var slots = inv.slots
+    let target = slots[slot]
+    // Empty hand: pick the stack up.
+    if held.count <= 0 || held.id <= 0 {
+        slots[slot] = stack_empty()
+        return StackMove { inv: Inventory { slots: slots, selected: inv.selected }, held: target }
+    }
+    // Empty slot: put the held stack down.
+    if target.count <= 0 || target.id <= 0 {
+        slots[slot] = held
+        return StackMove { inv: Inventory { slots: slots, selected: inv.selected }, held: stack_empty() }
+    }
+    if target.id == held.id {
+        let total = target.count + held.count
+        if total <= 64 {
+            slots[slot] = Stack { id: target.id, count: total }
+            return StackMove { inv: Inventory { slots: slots, selected: inv.selected }, held: stack_empty() }
+        }
+        slots[slot] = Stack { id: target.id, count: 64 }
+        return StackMove {
+            inv: Inventory { slots: slots, selected: inv.selected },
+            held: Stack { id: target.id, count: total - 64 },
+        }
+    }
+    slots[slot] = held
+    return StackMove { inv: Inventory { slots: slots, selected: inv.selected }, held: target }
+}
+
 fn inv_swap(inv: Inventory, a: Int, b: Int) -> Inventory {
     if a < 0 || b < 0 || a >= inv.slots.len() || b >= inv.slots.len() || a == b {
         return inv
@@ -240,7 +280,18 @@ fn world_save_version() -> Int {
     return 1
 }
 
-fn world_new(name: String, seed: Int) -> GameWorld {
+// Preset 0 normal terrain, 1 superflat. The preset rides in the generator field
+// (version + preset * 1000), so the manifest keeps its shape and an old save
+// reads as preset 0.
+fn world_preset(world: GameWorld) -> Int {
+    return world.generator / 1000
+}
+
+fn world_generator_version(world: GameWorld) -> Int {
+    return world.generator % 1000
+}
+
+fn world_new(name: String, seed: Int, preset: Int) -> GameWorld {
     var world = GameWorld {
         name: name,
         seed: seed,
@@ -249,7 +300,7 @@ fn world_new(name: String, seed: Int) -> GameWorld {
         inventory: inv_starter(),
         time: 0,
         mode: 0,
-        generator: worldgen_version(),
+        generator: worldgen_version() + preset * 1000,
     }
     // Generate the spawn neighbourhood before placing the player, so the first
     // frame has ground under it.
@@ -340,7 +391,10 @@ fn world_generate(world: GameWorld, cx: Int, cz: Int) -> GameWorld {
     if store_has_chunk(world.store, cx, cz) {
         return world
     }
-    let chunk = worldgen_chunk(world.seed, cx, cz)
+    var chunk = worldgen_chunk(world.seed, cx, cz)
+    if world_preset(world) == 1 {
+        chunk = worldgen_chunk_flat(world.seed, cx, cz)
+    }
     return GameWorld {
         name: world.name,
         seed: world.seed,
@@ -383,6 +437,56 @@ fn world_set_player(world: GameWorld, player: Player) -> GameWorld {
         inventory: world.inventory,
         time: world.time,
         mode: world.mode,
+        generator: world.generator,
+    }
+}
+
+// Drops chunks outside the radius around the player. The caller saves first:
+// a modified chunk that is evicted is regenerated from its seed, so walking
+// away without saving would forget the edit.
+fn world_trim(world: GameWorld, radius: Int) -> GameWorld {
+    let pcx = vox_chunk_of(fx_floor_int(world.player.x))
+    let pcz = vox_chunk_of(fx_floor_int(world.player.z))
+    var store = store_new()
+    var i = 0
+    while i < world.store.chunks.len() {
+        let chunk = world.store.chunks[i]
+        var dx = chunk.cx - pcx
+        var dz = chunk.cz - pcz
+        if dx < 0 {
+            dx = 0 - dx
+        }
+        if dz < 0 {
+            dz = 0 - dz
+        }
+        if dx <= radius && dz <= radius {
+            store = store_put(store, chunk)
+        }
+        i = i + 1
+    }
+    return GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: store,
+        player: world.player,
+        inventory: world.inventory,
+        time: world.time,
+        mode: world.mode,
+        generator: world.generator,
+    }
+}
+
+// Mode 0 survival, 1 creative. Stored with the world so a creative build
+// reopens as creative.
+fn world_set_mode(world: GameWorld, mode: Int) -> GameWorld {
+    return GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: world.store,
+        player: world.player,
+        inventory: world.inventory,
+        time: world.time,
+        mode: mode,
         generator: world.generator,
     }
 }
@@ -573,7 +677,7 @@ struct WorldLoad {
 }
 
 fn world_load_failed(error: String) -> WorldLoad {
-    return WorldLoad { ok: false, error: error, world: world_new("world", 0) }
+    return WorldLoad { ok: false, error: error, world: world_new("world", 0, 0) }
 }
 
 fn world_parse(text: String) -> WorldLoad {
@@ -611,7 +715,7 @@ fn world_parse(text: String) -> WorldLoad {
         }
         if !header {
             if line != "novacraft-world 1" {
-                return WorldLoad { ok: false, error: "missing novacraft-world 1 header", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "missing novacraft-world 1 header", world: world_new(name, seed, 0) }
             }
             header = true
             continue
@@ -629,7 +733,7 @@ fn world_parse(text: String) -> WorldLoad {
         if kind == "seed" {
             let parsed = vox_parse_int(parts[1])
             if parsed.is_none() {
-                return WorldLoad { ok: false, error: "bad seed", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "bad seed", world: world_new(name, seed, 0) }
             }
             seed = parsed.unwrap_or(0)
             continue
@@ -637,7 +741,7 @@ fn world_parse(text: String) -> WorldLoad {
         if kind == "generator" {
             let parsed = vox_parse_int(parts[1])
             if parsed.is_none() {
-                return WorldLoad { ok: false, error: "bad generator", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "bad generator", world: world_new(name, seed, 0) }
             }
             generator = parsed.unwrap_or(1)
             continue
@@ -652,7 +756,7 @@ fn world_parse(text: String) -> WorldLoad {
         }
         if kind == "player" {
             if parts.len() < 9 {
-                return WorldLoad { ok: false, error: "short player line", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "short player line", world: world_new(name, seed, 0) }
             }
             px = vox_parse_int(parts[1]).unwrap_or(0)
             py = vox_parse_int(parts[2]).unwrap_or(0)
@@ -666,13 +770,13 @@ fn world_parse(text: String) -> WorldLoad {
         }
         if kind == "slot" {
             if parts.len() < 4 {
-                return WorldLoad { ok: false, error: "short slot line", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "short slot line", world: world_new(name, seed, 0) }
             }
             let slot = vox_parse_int(parts[1]).unwrap_or(0 - 1)
             let id = vox_parse_int(parts[2]).unwrap_or(0)
             let count = vox_parse_int(parts[3]).unwrap_or(0)
             if slot < 0 || slot >= inv_size() {
-                return WorldLoad { ok: false, error: "bad inventory slot", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "bad inventory slot", world: world_new(name, seed, 0) }
             }
             var slots = inv.slots
             slots[slot] = Stack { id: id, count: count }
@@ -703,7 +807,7 @@ fn world_parse(text: String) -> WorldLoad {
                 })
             }
             if parts.len() < 3 {
-                return WorldLoad { ok: false, error: "short chunk line", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "short chunk line", world: world_new(name, seed, 0) }
             }
             pending_chunk_cx = vox_parse_int(parts[1]).unwrap_or(0)
             pending_chunk_cz = vox_parse_int(parts[2]).unwrap_or(0)
@@ -714,11 +818,11 @@ fn world_parse(text: String) -> WorldLoad {
         }
         if kind == "section" {
             if !pending || parts.len() < 3 {
-                return WorldLoad { ok: false, error: "section outside a chunk", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "section outside a chunk", world: world_new(name, seed, 0) }
             }
             let sy = vox_parse_int(parts[1]).unwrap_or(0 - 1)
             if sy < 0 || sy >= vox_sections() {
-                return WorldLoad { ok: false, error: "bad section index", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "bad section index", world: world_new(name, seed, 0) }
             }
             // The run list is the rest of the line, spaces included.
             var runs = ""
@@ -732,7 +836,7 @@ fn world_parse(text: String) -> WorldLoad {
             }
             let parsed = world_section_from_runs(runs)
             if parsed.is_none() {
-                return WorldLoad { ok: false, error: "bad section runs", world: world_new(name, seed) }
+                return WorldLoad { ok: false, error: "bad section runs", world: world_new(name, seed, 0) }
             }
             // Store the section with its index in `uniform` temporarily: this
             // list is only ever consumed by the chunk flush above.
@@ -740,14 +844,14 @@ fn world_parse(text: String) -> WorldLoad {
             pending_indices.push(sy)
             continue
         }
-        return WorldLoad { ok: false, error: "unknown line '${kind}'", world: world_new(name, seed) }
+        return WorldLoad { ok: false, error: "unknown line '${kind}'", world: world_new(name, seed, 0) }
     }
 
     if !header {
-        return WorldLoad { ok: false, error: "empty world file", world: world_new(name, seed) }
+        return WorldLoad { ok: false, error: "empty world file", world: world_new(name, seed, 0) }
     }
     if !saw_end {
-        return WorldLoad { ok: false, error: "missing end marker", world: world_new(name, seed) }
+        return WorldLoad { ok: false, error: "missing end marker", world: world_new(name, seed, 0) }
     }
     if pending {
         var sections = chunk_new(pending_chunk_cx, pending_chunk_cz).sections

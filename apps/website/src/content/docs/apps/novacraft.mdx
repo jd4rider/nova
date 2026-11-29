@@ -1,21 +1,34 @@
 ---
 title: NovaCraft
-description: The first 3D game written in pure Nova — a voxel sandbox with seeded terrain, palette-compressed chunks, culled meshing, a Nova PNG atlas generator and a playable first-person slice.
+description: The first 3D game written in pure Nova — a voxel sandbox with a title menu, procedural worlds (including superflat), captured-mouse look, mining and building, first-person arms and persistent saves.
 ---
 
-**Status: first playable vertical slice, macOS arm64.** NovaCraft is a first-person voxel sandbox written in Nova. World generation, the chunk store, the block registry, the mesher, player physics, mining and building, the save format and the test suite are all Nova source. The only non-Nova code is the existing Nova Engine Metal host that draws the vertex arena it is handed.
+**Status: playable vertical slice, macOS arm64.** NovaCraft is a first-person voxel sandbox written in Nova. World generation, the chunk store, the block registry, the mesher, lighting, player physics, mining and building, the menu layer, the inventory, the save format and the test suite are all Nova source. The only non-Nova code is the existing Nova Engine Metal host that draws the vertex arena it is handed.
 
-![NovaCraft first-person view over a terraced hillside with the ocean behind it](../../../assets/novacraft.jpg)
+![NovaCraft first-person view with the hotbar, health, arms and the block held in hand](../../../assets/novacraft.jpg)
 
-## What is real today
+## What you can do
+
+- **Start from a menu.** Continue the last world, create a new one, open settings or quit. Create World takes a name, a seed (text or number), a **Random** seed button and a **world type**: `Normal` terrain or `Flat` (grass at y=50, no hills, water or caves). Every seed builds a different world.
+- **Click to play.** Clicking the world captures the pointer: the cursor disappears and moving the mouse turns the camera, with no dragging and no pointer escaping the window. `Esc` releases it and opens the pause menu.
+- **Mine and build.** Left mouse mines (hold to keep going, progress bar under the crosshair), right mouse places the selected hotbar block, `1`–`9` or the wheel select, `E` opens the inventory.
+- **Inventory and crafting.** A 36-slot inventory with click-to-move stacks, a crafting list that unlocks 3×3 recipes when a workbench is within four blocks, and a creative palette of every block when creative is on.
+- **Settings.** Look sensitivity, invert vertical look, field of view, render distance, fullscreen (real macOS fullscreen, the viewport rebuilds at the new size), and creative-by-default. Settings persist across launches.
+- **First-person arms.** A blocky arm and off hand are drawn in view and swing on every mine and place, with the held block visible in hand.
+
+## Under the surface
 
 - **Seeded terrain.** A text or numeric seed drives a hash-based value/gradient noise stack: continent, hills, mountain ridges, temperature and moisture pick a biome, then surface materials, caves, ore veins, trees and plants are placed. The same seed produces the same world on every run.
-- **Palette-compressed chunks.** 16×16×16 sections store either one uniform block id or a palette with two indices packed per integer. Chunks live in an open-addressed hash map because Nova cannot iterate a `Map`; every lookup is data.
-- **Culled meshing.** Only faces that touch a non-opaque neighbour are emitted. A 5×5 chunk area meshes to roughly 470,000 vertices and is uploaded as one host-side arena per frame; there is no scene object per block.
-- **A generated atlas.** `tools/atlas` draws 36 block tiles with a pure-Nova PNG writer (CRC32, adler32, stored deflate) into `assets/blocks.png` at 512×512. No downloaded textures.
-- **Movement and building.** Q16.16 fixed-point physics with an AABB body, step-up, jump, gravity and fall damage. A voxel DDA raycast selects the block under the crosshair; breaking and placing remesh the touched chunk and its neighbours.
-- **Persistence.** Edited chunks, player position and inventory are written to a versioned text manifest and reloaded on the next launch; untouched chunks regenerate from the seed.
-- **Tests.** Sixteen acceptance tests cover coordinates, palette packing, raycasts, meshing, world generation, recipes and save round-trips.
+- **Palette-compressed chunks.** 16×16×16 sections store either one uniform block id or a palette with two indices packed per integer. Chunks live in an open-addressed hash map because Nova cannot iterate a `Map`.
+- **Culled meshing.** Only faces that touch a non-opaque neighbour are emitted. A 5×5 chunk view meshes to roughly 450,000 vertices in one host arena; there is no scene object per block.
+- **Streaming with eviction.** A 20 Hz simulation requests nearby chunks, uploads meshes with a per-tick budget and evicts chunks the player has walked away from, releasing their meshes so the arena stays bounded.
+- **Lighting v1.** A face whose neighbour cell is below the column surface (a cave, a tunnel, under an overhang) is darkened, and torch or lava blocks light their own faces and the cells touching them. Full sky/block propagation is the next milestone, so there is no smooth torch falloff yet.
+- **Generated atlas.** `tools/atlas` draws 36 block tiles with a pure-Nova PNG writer (CRC32, adler32, stored deflate) into `assets/blocks.png` at 512×512. No downloaded textures.
+- **Persistence.** Edited chunks, the player, the inventory, the mode and the generator preset are written to a versioned text manifest through a temp-file rename, and reloaded on the next launch.
+
+## Controls
+
+`WASD` move · mouse look (captured) · `Space` jump · `Shift` sprint · `Ctrl` crouch · left click mine · right click place · `1`–`9`/wheel hotbar · `E` inventory and crafting · `C` creative · `F` flight · `F3` debug overlay · `Esc` pause / release pointer.
 
 ## Run it
 
@@ -30,23 +43,22 @@ games/novacraft/target/nova/novacraft
 games/novacraft/install-macos.sh   # -> /Applications/NovaCraft.app
 ```
 
-Tests and a reproducible screenshot:
+Tests, screenshots and a scripted walk:
 
 ```sh
-(cd games/novacraft && ../../examples/nova-tool/target/nova/nova-tool test)
+(cd games/novacraft && ../../examples/nova-tool/target/nova/nova-tool test)   # 20 tests
 NOVACRAFT_CAPTURE=/tmp/novacraft.png games/novacraft/target/nova/novacraft
+NOVACRAFT_CAPTURE=/tmp/menu.png NOVACRAFT_CAPTURE_SCREEN=title games/novacraft/target/nova/novacraft
+NOVACRAFT_AUTOWALK=300 games/novacraft/target/nova/novacraft
 ```
-
-## Controls
-
-`WASD` move · mouse look (drag) · `Space` jump · `Shift` sprint · `Ctrl` crouch · left click break · right click place · `1`–`9` hotbar · `F` toggle flight · `Esc` pause · `F3` debug overlay.
 
 ## Honest limits
 
-- Render radius is 2 chunks (32 blocks) so every vertex fits the current host arena; greedy meshing waits on a texture-array sampling decision.
-- Skylight and block light are baked as face shading, not propagated. Torches, day/night and caves need the lighting pass before NC-08 is claimed.
-- Water is a static surface; fluids, creatures, crafting UI, farming and multiplayer are not implemented yet.
-- Only modified chunks are saved. A world edited across generator versions is protected by the manifest version, not migrated.
-- The atlas uses linear sampling with no mipmaps yet, so distant blocks soften slightly.
+- Render radius is 2 chunks (32 blocks) by default and the host arena tops out around 800,000 vertices, so greedy meshing and longer view distances wait on a texture-array sampling decision.
+- Lighting is the v1 described above: sky occlusion plus emissive blocks, no propagation, no ambient occlusion, no day/night sky gradient beyond the clear colour, no shadows.
+- Water is a static surface with slow swimming; there is no flow, no lava behaviour, no falling blocks.
+- Creatures, combat, farming, furnaces, automation, multiplayer and the dedicated server are not implemented.
+- The atlas uses linear sampling without mipmaps, so distant flat ground shows a moiré pattern.
+- The first-person arms are Nova-drawn quads, not a Blender export: the Blender sources and the `nova-mesh 1` importer are tracked as the next asset milestone (see `games/novacraft/assets/blender/README.md`).
 
 The milestone ledger for this work lives in `engineering/continuation/novacraft/`.

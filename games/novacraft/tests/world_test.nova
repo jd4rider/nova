@@ -172,3 +172,75 @@ fn recipes_transform_without_duplicating() {
     inv = recipe_craft(inv, planks)
     same(inv_count(inv, block_planks()), before)
 }
+
+@test
+fn flat_preset_generates_a_plane() {
+    let world = world_new("flat test", 4242, 1)
+    let surface = store_surface_y(world.store, 0, 0)
+    same(surface, 50)
+    same(store_surface_y(world.store, 7, -3), 50)
+    same(store_block(world.store, 0, 51, 0), block_air())
+    same(store_block(world.store, 0, 50, 0), block_grass())
+    same(store_block(world.store, 0, 49, 0), block_dirt())
+    same(store_block(world.store, 0, 40, 0), block_stone())
+    same(world_preset(world), 1)
+}
+
+@test
+fn preset_survives_a_save_round_trip() {
+    let world = world_new("flat save", 99, 1)
+    let text = world_serialize(world)
+    let loaded = world_parse(text)
+    is_true(loaded.ok)
+    same(world_preset(loaded.world), 1)
+    same(world_generator_version(loaded.world), worldgen_version())
+    let normal = world_new("normal save", 5, 0)
+    let normal_loaded = world_parse(world_serialize(normal))
+    is_true(normal_loaded.ok)
+    same(world_preset(normal_loaded.world), 0)
+}
+
+@test
+fn inventory_click_takes_places_and_merges() {
+    var inv = inv_new()
+    inv = inv_add(inv, block_stone(), 10)
+    // Pick the stack up.
+    var move = inv_click(inv, 0, stack_empty())
+    same(move.held.id, block_stone())
+    same(move.held.count, 10)
+    same(move.inv.slots[0].count, 0)
+    // Put it into another slot.
+    move = inv_click(move.inv, 5, move.held)
+    same(move.held.count, 0)
+    same(move.inv.slots[5].count, 10)
+    // Merge into the same id, capped at 64.
+    var big = inv_new()
+    big = inv_add(big, block_stone(), 60)
+    var merged = inv_click(big, 0, Stack { id: block_stone(), count: 10 })
+    same(merged.inv.slots[0].count, 64)
+    same(merged.held.count, 6)
+}
+
+@test
+fn trim_keeps_only_nearby_chunks() {
+    var world = world_new("trim", 7, 1)
+    var cx = 0 - 3
+    while cx <= 3 {
+        var cz = 0 - 3
+        while cz <= 3 {
+            world = world_generate(world, cx, cz)
+            cz = cz + 1
+        }
+        cx = cx + 1
+    }
+    let before = store_used(world.store)
+    if before < 20 {
+        panic("expected a populated store, got ${before}")
+    }
+    let trimmed = world_trim(world, 1)
+    let after = store_used(trimmed.store)
+    if after > 9 {
+        panic("expected at most 9 chunks, got ${after}")
+    }
+    is_true(after >= 4)
+}

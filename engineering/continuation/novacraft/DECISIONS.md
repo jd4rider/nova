@@ -35,3 +35,18 @@
 - **D12 — Bundled atlas is unpacked at startup.** `gui.resource` returns bytes,
   not a path, so the PNG is written to `~/Library/Application Support/
   NovaCraft/worlds/blocks.png` and loaded from there.
+- **D13 — Raw key events are opt-in.** `gui.set_key_events(true)` makes the host
+  emit a key for printable keys in addition to their text. Editors keep the
+  text-only behaviour, and a game finally sees a held `w`.
+- **D14 — Pointer capture in the host, look in the game.** The host hides and
+  dissociates the cursor and emits `NOVA_GUI_MOUSE_LOOK` with relative deltas;
+  the game applies sensitivity and inversion. Esc releases capture and pauses.
+- **D15 — World type rides in the generator field.** `generator = version +
+  preset * 1000` (0 normal, 1 flat). The manifest keeps its shape, old saves
+  read as preset 0, and `world_preset`/`world_generator_version` decode it.
+- **D16 — Eviction inside the radius.** `world_trim` rebuilds the store with
+  chunks inside `distance + 2`, and the app releases meshes outside
+  `distance`, so a long walk keeps both memory and the vertex arena bounded.
+- **D17 — Two-block step assist.** `player_step_up` tries a one-block lift, then
+  two. Voxel terrain is block-high stairs; without the assist a gentle hill
+  stops a walking player dead.

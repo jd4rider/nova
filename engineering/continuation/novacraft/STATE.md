@@ -1,23 +1,23 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-29
+Updated: 2026-11-29 (menus, captured mouse, world types, lighting v1)
 Branch: `main`
 Working tree: NovaCraft files are new and uncommitted; unrelated website,
 browser and supabase changes were present before this work and were not touched.
 
-Active milestone: **NC-03 terrain vertical slice** (verified) moving into
-**NC-04 streaming** and **NC-07 Blender pipeline**.
-Status: NC-00 audit done; NC-01 launch/input done; NC-02 voxel core done;
-NC-03 visible seeded chunks done; NC-05 partial (physics, no crouch/sprint
-tuning yet); NC-06 partial (break/place works, no cracks/feedback);
-NC-10 partial (edited world + inventory round-trip).
-Everything else: TODO.
+Active milestone: **NC-04 streaming** (eviction added) and **NC-08 lighting**
+(v1 in the mesher), with NC-01 menus and NC-11 inventory done.
+Status: NC-00, NC-01 (menus, capture, fullscreen, settings), NC-02, NC-03,
+NC-04 (generate/mesh/evict, scripted walk), NC-05 (step-up to two blocks),
+NC-06 (mine/place, hold-to-mine), NC-10, NC-11 (inventory, crafting list,
+creative palette) are working; NC-08 is PARTIAL (sky occlusion + emissive, no
+propagation); NC-07 (Blender) is READY and unstarted.
 
 ## Verified this session
 
 | Check | Command (from `games/novacraft`) | Result |
 |---|---|---|
-| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `16 passed, 0 failed` |
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `20 passed, 0 failed` |
 | Build | `../../examples/nova-tool/target/nova/nova-tool build` | produces `target/nova/novacraft` |
 | Headless render | `NOVACRAFT_CAPTURE=/tmp/novacraft.png NOVACRAFT_WORLD=/tmp/w.world ./target/nova/novacraft` | `atlas=assets/blocks.png texture=1 light=1 scale=2`, `ready chunks=25 vertices=470892`, `headless=done seed=1059657057` |
 | Frame-limited play loop | `NOVACRAFT_FRAMES=90 NOVACRAFT_WORLD=/tmp/novacraft-smoke.world ./target/nova/novacraft` | `first-frame composited=true render=1`, `quit saved=true frames=90 ticks=30 chunks=30 seed=1059657057` |
@@ -25,6 +25,10 @@ Everything else: TODO.
 | Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.1.0)` |
 | Installed bundle runs | `NOVACRAFT_FRAMES=60 /Applications/NovaCraft.app/Contents/MacOS/NovaCraft` | `atlas=…/Application Support/NovaCraft/worlds/blocks.png texture=1 light=1 scale=2`, `chunks=25 vertices=470892`, `quit saved=true` |
 | Atlas tool | `./tools/atlas/target/nova/novacraft-atlas` | `size=512x512 bytes=1049236 ok=1` |
+| Menu screens | `NOVACRAFT_CAPTURE=… NOVACRAFT_CAPTURE_SCREEN=title\|create\|settings\|inventory` | each writes a PNG; title/create/settings/inventory inspected, layout fixed after two passes |
+| Flat world | `NOVACRAFT_AUTOPLAY=flat-test NOVACRAFT_PRESET=1` | `ready chunks=25 vertices=209280`, capture is a flat grass plane, surface y=50 in tests |
+| Scripted walk (movement) | `NOVACRAFT_AUTOWALK=300 NOVACRAFT_PRESET=1` | flat: `x=-12 z=-33` in 101 ticks (21 blocks, 4.3 m/s), `chunks=44 meshed=44` |
+| Chunk eviction | `world_trim` test + autowalk | `trim_keeps_only_nearby_chunks` passes; walking leaves at most (2·r+1)² resident |
 | Visual check | capture `/tmp/novacraft-fp.png` (2560×1600, 2x) | terraced hillside, ocean, grass/dirt/sand/stone tiles, flowers, hotbar and debug overlay all legible |
 
 The screenshot used on the website (`apps/website/public/images/novacraft.jpg`,
@@ -35,24 +39,26 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 - `libraries/nova-voxel/src/{voxel,noise,worldgen,mesh,player,world,png}.nova`
 - `libraries/nova-render/src/metal.nova` (mesh arena, sky, texture FFI)
 - `runtime/metal.m` (mesh arena + sky host code)
+- `runtime/gui.m`, `libraries/nova-gui/src/gui.nova` (raw key events, pointer
+  capture and look deltas, fullscreen, stroke_rect)
 - `games/novacraft/{src/main.nova,tests/*.nova,tools/atlas/*,assets/*,install-macos.sh,VERSION}`
 - `apps/website/` (project carousel, NovaCraft docs page, screenshot)
 - `engineering/continuation/novacraft/*`
 
 ## Exact next action
 
-1. NC-04: walk across chunk borders and verify unload/reload keeps edits; add a
-   `NOVACRAFT_SCRIPT` replay hook so traversal is testable headlessly.
-2. NC-08: propagate skylight plus block light in the mesher (torch, cave
-   darkness), then day/night sky colour and fog.
-3. NC-07: author one Blender tool and one rigged creature, export GLB, and add a
-   `nova-mesh 1` importer plus a Metal mesh draw so it renders in game.
+1. NC-08: real propagation (BFS over a chunk-local light volume) so torches
+   have falloff and caves are lit by placed light, then day/night sky colour.
+2. NC-07: author `hand_arm_right.blend` plus one rigged creature in Blender,
+   export GLB, and add the `nova-mesh 1` reader and Metal mesh draw.
+3. NC-12: hunger drain, food items, respawn on death.
 
 ## Known limits
 
 - Render radius 2 chunks; one host arena of 800k vertices; greedy meshing
   deferred pending a texture-array sampling decision.
-- No lighting propagation: faces are shaded by orientation only; no AO.
+- Lighting is v1: sky occlusion (faces below their column surface are 46%)
+  plus emissive blocks; no propagation, no AO, no shadows.
 - Water is a static surface, no flow; no entities, creatures, crafting UI,
   farming, multiplayer or dedicated server yet.
 - Only modified chunks are persisted; untouched chunks regenerate from the seed

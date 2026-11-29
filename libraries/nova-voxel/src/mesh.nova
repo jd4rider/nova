@@ -217,6 +217,30 @@ fn mesh_neighbor(chunk: Chunk, store: Store, x: Int, y: Int, z: Int, face: Int) 
     )
 }
 
+// Light v1: sky occlusion plus emissive blocks. A face whose neighbour cell is
+// below the column surface (a cave, a tunnel, under an overhang) is darkened;
+// a torch or lava block and the cells touching it are brightened. Full
+// multi-source propagation (NC-08) replaces this later.
+fn mesh_light_at(store: Store, chunk: Chunk, x: Int, y: Int, z: Int, id: Int) -> Int {
+    let surface = store_surface_y(store, x, z)
+    var light = 100
+    if y <= surface {
+        light = 46
+    }
+    if block_light(id) > 0 {
+        return 130
+    }
+    var face = 0
+    while face < 6 {
+        let neighbour = mesh_neighbor(chunk, store, x - chunk.cx * 16, y, z - chunk.cz * 16, face)
+        if neighbour != 0 && block_light(neighbour) > 0 {
+            return 118
+        }
+        face = face + 1
+    }
+    return light
+}
+
 fn mesh_chunk(store: Store, cx: Int, cz: Int) -> Mesh {
     let chunk = store_chunk(store, cx, cz)
     var verts: List<MeshVertex> = []
@@ -251,7 +275,11 @@ fn mesh_chunk(store: Store, cx: Int, cz: Int) -> Mesh {
                             let neighbor = mesh_neighbor(chunk, store, lx, wy, lz, face)
                             if mesh_face_visible(id, neighbor) {
                                 let cell = block_tile(id, face)
-                                let shade = vox_face_shade(face)
+                                let light_y = wy + vox_face_dy(face)
+                                let light_x = wx + vox_face_dx(face)
+                                let light_z = wz + vox_face_dz(face)
+                                let light = mesh_light_at(store, chunk, light_x, light_y, light_z, id)
+                                let shade = vox_face_shade(face) * light / 100
                                 let x0 = wx * 65536
                                 let y0 = wy * 65536
                                 let z0 = wz * 65536

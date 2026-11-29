@@ -22,8 +22,8 @@ export const projects: Project[] = [
     name: 'NovaCraft',
     kicker: 'First 3D game in pure Nova',
     blurb:
-      'A voxel sandbox with seeded biomes, palette-compressed chunks, culled meshing and its own PNG atlas generator. The whole simulation, world format and mesher are Nova; the Metal host only draws the vertex arena it is handed.',
-    meta: '25 chunks · 470k vertices · 16 tests · installed as NovaCraft.app',
+      'A voxel sandbox with a title menu, procedural and flat worlds, captured-mouse look, mining and building, first-person arms and crafting. The simulation, world format, menu layer and mesher are Nova; the Metal host only draws the vertex arena it is handed.',
+    meta: '25 chunks · 450k vertices · 20 tests · installed as NovaCraft.app',
     href: 'apps/novacraft/',
     image: 'images/novacraft.jpg',
     alt: 'NovaCraft first-person view over a terraced hillside, ocean and sky with the hotbar and debug overlay',

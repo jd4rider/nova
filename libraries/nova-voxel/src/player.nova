@@ -307,15 +307,13 @@ fn player_sweep(store: Store, p: Player, dx: Int, dy: Int, dz: Int) -> Player {
     return work
 }
 
-// Step-up: a one-block ledge does not stop a walking player. The check is only
-// attempted while grounded and only when the horizontal move was blocked.
-fn player_step_up(store: Store, p: Player, dx: Int, dz: Int) -> Player {
-    if p.flying {
-        return p
-    }
+// Step-up: a walking player climbs a small ledge instead of stopping dead. One
+// block is a normal step; two is the "auto jump" a voxel world needs because
+// its staircases are block-high. Anything taller needs an explicit jump.
+fn player_step_try(store: Store, p: Player, dx: Int, dz: Int, blocks: Int) -> Player {
     let start_x = p.x
     let start_z = p.z
-    let lifted = player_move_axis(store, p, fx(1), 1)
+    let lifted = player_move_axis(store, p, fx(blocks), 1)
     if lifted.y == p.y {
         return p
     }
@@ -324,17 +322,32 @@ fn player_step_up(store: Store, p: Player, dx: Int, dz: Int) -> Player {
     if work.x == start_x && work.z == start_z {
         return p
     }
-    // Settle back down onto the ledge. A drop of more than one block means the
-    // step was not a step, so the original position is kept.
+    // Settle back down onto the ledge. A drop larger than the lift means this
+    // was a cliff edge, not a step, so the original position is kept.
     var settled = work
     var fall = 0
-    while fall < 4 {
+    while fall < blocks + 2 {
         let down = player_move_axis(store, settled, fx(0) - 16384, 1)
         if down.grounded {
             return down
         }
         settled = down
         fall = fall + 1
+    }
+    return p
+}
+
+fn player_step_up(store: Store, p: Player, dx: Int, dz: Int) -> Player {
+    if p.flying {
+        return p
+    }
+    var blocks = 1
+    while blocks <= 2 {
+        let stepped = player_step_try(store, p, dx, dz, blocks)
+        if stepped.x != p.x || stepped.z != p.z {
+            return stepped
+        }
+        blocks = blocks + 1
     }
     return p
 }

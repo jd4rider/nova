@@ -87,6 +87,8 @@ __attribute__((weak)) int64_t nova_metal_frame_view(NovaMetalFrameView *out) {
 #define NOVA_GUI_REPAINT 9
 #define NOVA_GUI_KEY_UP 10
 #define NOVA_GUI_TEXT 11
+/* Captured mouse look: x and y carry relative motion in points. */
+#define NOVA_GUI_MOUSE_LOOK 12
 
 #define NOVA_KEY_ENTER 13
 #define NOVA_KEY_TAB 9
@@ -145,6 +147,12 @@ static int64_t nova_cursor_kind = 0;
 /* Apps that hit-test their own chrome set this and start window drags through
  * nova_gui_begin_window_drag(), so the host does not grab their title strip. */
 static int64_t nova_manual_drag = 0;
+/* Games ask for raw key events so a held W reaches the app as a key, not only
+ * as composed text. Editors keep the old behaviour (text only). */
+static int64_t nova_all_key_events = 0;
+/* Pointer capture: the cursor is hidden and dissociated from the pointer, so
+ * motion arrives as relative deltas and the pointer cannot leave the window. */
+static int64_t nova_mouse_captured = 0;
 
 static NSCursor *nova_gui_cursor(int64_t kind) {
     switch (kind) {
@@ -471,6 +479,10 @@ static int64_t nova_gui_key_code(NSEvent *event, int64_t mods) {
          * candidate window. AppKit answers with insertText: for committed
          * text or doCommandBySelector: for the editing keys we translate
          * back into the Nova key vocabulary. */
+        if (nova_all_key_events) {
+            int64_t key = nova_gui_key_code(event, mods);
+            if (key >= 32 && key != 127) nova_gui_emit(NOVA_GUI_KEY, key, 0, 0, mods, 0);
+        }
         [self interpretKeyEvents:@[event]];
         return;
     }
@@ -662,11 +674,21 @@ nova_str nova_gui_marked_text(void) {
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    if (nova_mouse_captured) {
+        nova_gui_emit(NOVA_GUI_MOUSE_LOOK, 0, (int64_t)lround(event.deltaX),
+                      (int64_t)lround(event.deltaY), nova_gui_modifiers(event.modifierFlags), 0);
+        return;
+    }
     NSPoint point = [self nova_point:event];
     nova_gui_emit(NOVA_GUI_MOUSE_MOVE, 0, (int64_t)point.x, (int64_t)point.y, nova_gui_modifiers(event.modifierFlags), 0);
 }
 
 - (void)mouseDragged:(NSEvent *)event {
+    if (nova_mouse_captured) {
+        nova_gui_emit(NOVA_GUI_MOUSE_LOOK, 0, (int64_t)lround(event.deltaX),
+                      (int64_t)lround(event.deltaY), nova_gui_modifiers(event.modifierFlags), 0);
+        return;
+    }
     NSPoint point = [self nova_point:event];
     nova_gui_emit(NOVA_GUI_DRAG, 0, (int64_t)point.x, (int64_t)point.y, nova_gui_modifiers(event.modifierFlags), 1);
 }
@@ -1456,6 +1478,46 @@ void nova_gui_set_appearance(int64_t light) {
 
 /* The app decides the pointer shape from what its own hit test found. Called
  * every pass, but only a change touches AppKit, so steady frames cost nothing. */
+/* Opt in to raw key events for printable keys. Text events keep flowing. */
+void nova_gui_set_key_events(int64_t on) {
+    nova_all_key_events = on ? 1 : 0;
+}
+
+/* Capture or release the pointer. While captured the app owns look control and
+ * receives NOVA_GUI_MOUSE_LOOK deltas instead of absolute positions. */
+int64_t nova_gui_set_mouse_captured(int64_t on) {
+    on = on ? 1 : 0;
+    if (on == nova_mouse_captured) return nova_mouse_captured;
+    nova_mouse_captured = on;
+    if (on) {
+        CGDisplayHideCursor(kCGNullDirectDisplay);
+        CGAssociateMouseAndMouseCursorPosition(false);
+        [NSCursor hide];
+    } else {
+        [NSCursor unhide];
+        CGAssociateMouseAndMouseCursorPosition(true);
+        CGDisplayShowCursor(kCGNullDirectDisplay);
+    }
+    nova_gui_trace("mouse captured=%lld", (long long)nova_mouse_captured);
+    return nova_mouse_captured;
+}
+
+int64_t nova_gui_mouse_captured(void) {
+    return nova_mouse_captured;
+}
+
+int64_t nova_gui_is_fullscreen(void) {
+    if (!nova_window) return 0;
+    return (nova_window.styleMask & NSWindowStyleMaskFullScreen) ? 1 : 0;
+}
+
+/* Returns the state the window is heading into; the animation lands there. */
+int64_t nova_gui_toggle_fullscreen(void) {
+    if (!nova_window) return 0;
+    [nova_window toggleFullScreen:nil];
+    return (nova_window.styleMask & NSWindowStyleMaskFullScreen) ? 0 : 1;
+}
+
 void nova_gui_set_cursor(int64_t kind) {
     if (!nova_view) return;
     if (kind < 0 || kind > 2) kind = 0;

@@ -51,11 +51,11 @@ fn worldgen_height(seed: Int, x: Int, z: Int) -> Int {
     let continent = worldgen_continent(seed, x, z)
     let hills = noise_fbm2(seed + 2001, fx_div(fx(x), fx(44)), fx_div(fx(z), fx(44)), 4)
     let ridge_raw = noise_fbm2(seed + 3001, fx_div(fx(x), fx(120)), fx_div(fx(z), fx(120)), 3)
-    var height = 44 + fx_round_int(fx_mul(continent, fx(26))) + fx_round_int(fx_mul(hills, fx(6)))
+    var height = 46 + fx_round_int(fx_mul(continent, fx(14))) + fx_round_int(fx_mul(hills, fx(4)))
     if continent > fx_ratio(3, 10) {
         let ridge = 65536 - fx_abs(ridge_raw)
         let rise = fx_mul(continent - fx_ratio(3, 10), fx(3))
-        height = height + fx_round_int(fx_mul(fx_mul(ridge, rise), fx(46)))
+        height = height + fx_round_int(fx_mul(fx_mul(ridge, rise), fx(20)))
     }
     if height < vox_min_y() + 4 {
         height = vox_min_y() + 4
@@ -365,4 +365,43 @@ fn worldgen_chunk(seed: Int, cx: Int, cz: Int) -> Chunk {
 // player eye height.
 fn worldgen_surface_at(seed: Int, x: Int, z: Int) -> Int {
     return worldgen_height(seed, x, z)
+}
+
+// Superflat preset: grass at y=50 over dirt and stone, no water, caves or
+// plants. Same seed plumbing, so save/load and meshing need no special case.
+fn worldgen_flat_surface_y() -> Int {
+    return 50
+}
+
+fn worldgen_chunk_flat(seed: Int, cx: Int, cz: Int) -> Chunk {
+    var values: List<Int> = []
+    var i = 0
+    while i < vox_sections() * 4096 {
+        values.push(0)
+        i = i + 1
+    }
+    let surface_y = worldgen_flat_surface_y()
+    var lz = 0
+    while lz < 16 {
+        var lx = 0
+        while lx < 16 {
+            var y = vox_min_y()
+            while y <= surface_y {
+                var id = block_stone()
+                if y == vox_min_y() {
+                    id = block_bedrock()
+                } else if y > surface_y - 3 && y < surface_y {
+                    id = block_dirt()
+                } else if y == surface_y {
+                    id = block_grass()
+                }
+                let index = vox_section_of(y) * 4096 + vox_local_y(y) * 256 + lz * 16 + lx
+                values[index] = id
+                y = y + 1
+            }
+            lx = lx + 1
+        }
+        lz = lz + 1
+    }
+    return chunk_from_values(cx, cz, values)
 }

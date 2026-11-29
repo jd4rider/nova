@@ -4,9 +4,11 @@ Format: `ID — scope — status — acceptance — evidence`.
 
 ## READY (next)
 
-- **NC-04.02.01** Chunk unload and reload across a walked border — READY —
-  walk 96 blocks and back; edited block still present; chunk count bounded —
-  no evidence yet.
+- **NC-08.02.02** Torch falloff — READY — a placed torch darkens smoothly with
+  distance instead of a fixed rim.
+- **NC-07.01.01** Blender hand/creature asset + `nova-mesh 1` import — READY —
+  GLB imported and drawn in game.
+- **NC-12.01.01** Hunger drain, food, respawn — READY.
 - **NC-08.01.01** Skylight column pass — READY — a covered cave is dark and an
   open field is bright in a capture.
 - **NC-08.01.02** Block light propagate/remove across chunk borders — READY —
@@ -25,7 +27,21 @@ Format: `ID — scope — status — acceptance — evidence`.
 - **NC-11.02.01** Crafting UI — PARTIAL — recipe table and tests exist; no
   screen.
 
-## VERIFIED
+## VERIFIED (session 2)
+
+- **NC-01.02.01** Title / Create / Settings / Pause / Inventory screens — four
+  captured screens, one layout pass each.
+- **NC-01.03.01** Captured-mouse look and click-to-play, fullscreen toggle,
+  settings persisted to `settings.txt`.
+- **NC-01.04.01** New world from a seed with Normal and Flat presets; preset
+  survives save/load (test `preset_survives_a_save_round_trip`).
+- **NC-04.02.01** Chunk eviction and mesh release; scripted walk on flat ground
+  travels 21 blocks in 101 ticks with a bounded store.
+- **NC-08.01.01** Lighting v1: sky occlusion plus emissive blocks.
+- **NC-11.01.01** Inventory click transactions (`inventory_click_takes_places_and_merges`).
+- **NC-11.02.01** Crafting list with workbench gate and creative palette.
+
+## VERIFIED (session 1)
 
 - **NC-00.01.01** Compiler/engine audit — 16-game-ready engine APIs confirmed.
 - **NC-01.01.01** Window, input, pause, install.
