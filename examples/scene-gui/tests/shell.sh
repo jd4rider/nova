@@ -190,8 +190,11 @@ expect_pixel 100 1100 37 37 38 "hierarchy-panel"
 expect_pixel 300 420 4 57 94 "selected-row"
 expect_pixel 700 350 13 15 20 "metal-scene-background"
 expect_brighter 590 290 700 350 "scene-grid-line"
-expect_pixel 1000 900 138 0 0 "metal-red-texture"
-expect_pixel 1300 1000 0 138 0 "metal-green-texture"
+# The 3D pass now draws materials instead of the debug checker: stone under
+# the scene, blue plastic on the Player cube.
+expect_pixel 1000 900 102 102 96 "metal-stone-ground"
+expect_pixel 1300 1000 100 100 93 "metal-stone-ground-far"
+expect_pixel 1280 680 30 87 144 "metal-player-material"
 expect_pixel 2600 1100 37 37 38 "inspector-panel"
 expect_pixel 1000 1700 51 51 51 "drawer"
 
@@ -414,6 +417,29 @@ echo "$LOCAL_OUT" | grep -q "space=local"
 echo "$LOCAL_OUT" | grep -q "history=2/2"
 echo "$LOCAL_OUT" | grep -q "position=-0.04, 1.40, -3.54"
 if echo "$LOCAL_OUT" | grep -q "position=0.00, 1.40, 1.00"; then echo "shell: local X handle did not follow the rotation" >&2; exit 1; fi
+# Rotate rings: the ring is the handle, and a drag on its tangent turns the
+# entity about that axis (60 degrees -> quaternion w .87, y .50).
+RING_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_ACTION=rotate NOVA_SCENE_GIZMO="ringy:0,60" NOVA_SCENE_SHOT=target/editor-ring.png ./target/nova/scene-gui)
+echo "$RING_OUT"
+echo "$RING_OUT" | grep -q "tool=ROTATE"
+echo "$RING_OUT" | grep -q "history=1/1"
+echo "$RING_OUT" | grep -q "rotation=0.87, 0.00, 0.50, 0.00"
+RING_CROP=target/editor-ring-crop
+crop_view target/editor-ring.png "$RING_CROP"
+SELECT_CROP=target/editor-select-crop
+SELECT_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_SHOT=target/editor-select.png ./target/nova/scene-gui)
+echo "$SELECT_OUT"
+crop_view target/editor-select.png "$SELECT_CROP"
+if cmp -s "$SELECT_CROP.bmp" "$RING_CROP.bmp"; then echo "shell: rotate mode drew no rings" >&2; exit 1; fi
+echo "shell: the rotate ring turned the entity about its axis"
+
+# Materials: the 3D pass samples the host's material sheet instead of the debug
+# checker, so turning materials off must change the viewport.
+MAT_OFF_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_MATERIALS=0 NOVA_SCENE_SHOT=target/editor-mat-off.png ./target/nova/scene-gui)
+echo "$MAT_OFF_OUT"
+crop_view target/editor-mat-off.png target/editor-mat-off-crop
+if cmp -s "$SELECT_CROP.bmp" target/editor-mat-off-crop.bmp; then echo "shell: the material pass changed nothing" >&2; exit 1; fi
+echo "shell: 3D objects drew their materials, not the checker"
 echo "shell: local-space X handle moved along the rotated axis"
 
 # Multi-select and grouped undo. Shift-click row 4 through the hierarchy hit

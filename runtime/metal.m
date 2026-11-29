@@ -590,6 +590,91 @@ int64_t nova_metal_texture_checker(int64_t handle) {
     return 1;
 }
 
+/* Eight material cells built into the host, so the 3D workspace draws objects
+ * with surfaces instead of the debug checker. 4x2 cells of 64 px: steel, wood,
+ * stone, gold, red, green and blue plastic, and a pale emissive. Each cell has
+ * grain and a lit top edge, which reads as a material under the lit cube pass. */
+static id<MTLTexture> nova_material_texture = nil;
+
+static uint32_t nova_material_shade(uint32_t base, NSUInteger x, NSUInteger y, NSUInteger cell_y) {
+    int r = (int)((base >> 16) & 0xFFu);
+    int g = (int)((base >> 8) & 0xFFu);
+    int b = (int)(base & 0xFFu);
+    int grain = (int)(((x * 7 + y * 13) % 17)) - 8;
+    int edge = cell_y < 3 ? 24 : 0;
+    r = (r * (255 + grain)) / 255 + edge;
+    g = (g * (255 + grain)) / 255 + edge;
+    b = (b * (255 + grain)) / 255 + edge;
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+static id<MTLTexture> nova_material_sheet(void) {
+    if (nova_material_texture) return nova_material_texture;
+    const NSUInteger width = 256;
+    const NSUInteger height = 128;
+    const NSUInteger cell = 64;
+    static uint32_t pixels[256 * 128];
+    const uint32_t materials[8] = {
+        0xFFB0B4B8u, /* steel */
+        0xFF8B5A2Bu, /* wood */
+        0xFF7A7A72u, /* stone */
+        0xFFD4AF37u, /* gold */
+        0xFFC0392Bu, /* red plastic */
+        0xFF27AE60u, /* green plastic */
+        0xFF2E86DEu, /* blue plastic */
+        0xFFF2F2F2u, /* pale emissive */
+    };
+    NSUInteger i = 0;
+    while (i < 8) {
+        NSUInteger cx = (i % 4) * cell;
+        NSUInteger cy = (i / 4) * cell;
+        NSUInteger y = 0;
+        while (y < cell) {
+            NSUInteger x = 0;
+            while (x < cell) {
+                pixels[(cy + y) * width + cx + x] = nova_material_shade(materials[i], x, y, y);
+                x++;
+            }
+            y++;
+        }
+        i++;
+    }
+    MTLTextureDescriptor *descriptor =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                           width:width
+                                                          height:height
+                                                       mipmapped:NO];
+    descriptor.usage = MTLTextureUsageShaderRead;
+    descriptor.storageMode = MTLStorageModeShared;
+    id<MTLTexture> texture = [nova_device newTextureWithDescriptor:descriptor];
+    if (!texture) {
+        nova_metal_fail(@"could not create the material texture");
+        return nil;
+    }
+    [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
+               mipmapLevel:0
+                 withBytes:pixels
+               bytesPerRow:width * 4];
+    nova_material_texture = texture;
+    return texture;
+}
+
+/* Binds the material sheet as the scene texture, so every 3D draw can pick a
+ * cell with nova_scene_add_cell instead of sampling the checker. */
+int64_t nova_metal_scene_texture_materials(int64_t handle) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready || !nova_device) return 0;
+    @autoreleasepool {
+        id<MTLTexture> texture = nova_material_sheet();
+        if (!texture) return 0;
+        nova_scene_texture = texture;
+        nova_scene_texture_key[0] = '\0';
+    }
+    return 1;
+}
+
 /* A four-cell sprite sheet built into the host, so the installed Studio draws
  * real atlas cells without a bundled PNG. It matches `atlas_builtin_text`:
  * 128x32 with 32 px cells ordered paddle, brick, ball, crate. Each cell has a

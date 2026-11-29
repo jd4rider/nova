@@ -26,6 +26,7 @@ extern "C" fn nova_metal_scene_add(handle: Int, m00: Int, m01: Int, m02: Int, m0
 extern "C" fn nova_metal_scene_add_cell(handle: Int, m00: Int, m01: Int, m02: Int, m03: Int, m10: Int, m11: Int, m12: Int, m13: Int, m20: Int, m21: Int, m22: Int, m23: Int, m30: Int, m31: Int, m32: Int, m33: Int, u0: Int, v0: Int, u1: Int, v1: Int) -> Int
 extern "C" fn nova_metal_scene_texture(handle: Int, path: String) -> Int
 extern "C" fn nova_metal_scene_texture_sprites(handle: Int) -> Int
+extern "C" fn nova_metal_scene_texture_materials(handle: Int) -> Int
 extern "C" fn nova_metal_scene_texture_clear(handle: Int) -> Unit
 extern "C" fn nova_metal_render_frame(handle: Int, width: Int, height: Int) -> Int
 extern "C" fn nova_metal_capture(handle: Int, path: String) -> Int
@@ -131,6 +132,13 @@ fn metal_texture(handle: Int, path: String) -> Int {
 // not depend on the launch directory for its lit cube.
 fn metal_texture_checker(handle: Int) -> Int {
     return nova_metal_texture_checker(handle)
+}
+
+// Binds the host's eight material cells for the 3D pass (steel, wood, stone,
+// gold, red/green/blue plastic, pale). Each cell is 1/4 wide and 1/2 tall, so
+// the draw list picks one with nova_metal_scene_add_cell.
+fn metal_scene_texture_materials(handle: Int) -> Int {
+    return nova_metal_scene_texture_materials(handle)
 }
 
 // Selects the built-in quad (0), colour cube (1) or textured lit cube (2);

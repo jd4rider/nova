@@ -3142,11 +3142,96 @@ fn draw_gizmo(app: App, view: View3D, theme: gui.Theme) {
             colour = theme.fg_bright
         }
         gui.line(origin.x, origin.y, end.x, end.y, colour)
-        gui.rect(end.x - 3, end.y - 3, 6, 6, colour)
+        if app.tool.mode == 2 {
+            draw_gizmo_ring(origin, axis, colour)
+        } else {
+            draw_gizmo_arrow(origin, end, colour)
+        }
         gui.text(end.x + 6, end.y - 5, axis_letter(axis), 9, colour)
         axis = axis + 1
     }
     gui.rect(origin.x - 3, origin.y - 3, 6, 6, theme.fg_bright)
+}
+
+fn gizmo_ring_radius() -> Int {
+    return 58
+}
+
+// A chevron at the handle tip, so an axis reads as an arrow to drag along.
+fn draw_gizmo_arrow(origin: Vec3, tip: Vec3, colour: Int) {
+    let dx = tip.x - origin.x
+    let dy = tip.y - origin.y
+    var adx = dx
+    if adx < 0 {
+        adx = 0 - adx
+    }
+    var ady = dy
+    if ady < 0 {
+        ady = 0 - ady
+    }
+    let span = fx_max(adx, ady)
+    if span == 0 {
+        return
+    }
+    let ux = dx * 1024 / span
+    let uy = dy * 1024 / span
+    let back_x = tip.x - ux * 11 / 1024
+    let back_y = tip.y - uy * 11 / 1024
+    let px = (0 - uy) * 6 / 1024
+    let py = ux * 6 / 1024
+    gui.line(tip.x, tip.y, back_x + px, back_y + py, colour)
+    gui.line(tip.x, tip.y, back_x - px, back_y - py, colour)
+}
+
+// Rotate mode draws a ring per axis; the ring is the handle that starts a
+// constrained rotation, like a Godot ring.
+fn draw_gizmo_ring(origin: Vec3, axis: Int, colour: Int) {
+    let radius = gizmo_ring_radius() + axis * 5
+    var i = 0
+    var px = origin.x + radius
+    var py = origin.y
+    while i < 32 {
+        i = i + 1
+        let angle = radians(i * 11)
+        let nx = origin.x + radius * fx_cos(angle) / 65536
+        let ny = origin.y + radius * fx_sin(angle) / 65536
+        gui.line(px, py, nx, ny, colour)
+        px = nx
+        py = ny
+    }
+}
+
+fn gizmo_ring_at(app: App, x: Int, y: Int) -> Int {
+    if app.tab != 0 || app.tool.mode != 2 || !has_selection(app) {
+        return 0 - 1
+    }
+    let view = view_for(app, centre_x(app.panels), view_y(), centre_w(app.panels), view_h(app.panels))
+    if !gui.inside(view.x, view.y, view.w, view.h, x, y) {
+        return 0 - 1
+    }
+    let origin = project(view, gizmo_origin(app))
+    if !project_ok(origin) {
+        return 0 - 1
+    }
+    var best = 0 - 1
+    var best_gap = 9
+    var axis = 0
+    while axis < gizmo_axes(app) {
+        let radius = gizmo_ring_radius() + axis * 5
+        let dx = x - origin.x
+        let dy = y - origin.y
+        var gap = dx * dx + dy * dy - radius * radius
+        if gap < 0 {
+            gap = 0 - gap
+        }
+        gap = gap / (radius * 2)
+        if gap < best_gap {
+            best_gap = gap
+            best = axis
+        }
+        axis = axis + 1
+    }
+    return best
 }
 
 // ---------- viewport drags ----------
@@ -3225,6 +3310,38 @@ fn tool_begin_axis_drag(app: App, x: Int, y: Int, axis: Int) -> App {
     }
     let label = "${axis_letter(axis)} axis · ${tool_mode_name(tool.mode)} · release applies"
     return app_set_notice(app_set_tool(started, tool), label)
+}
+
+// A ring press rotates around that axis: the drag direction is the screen
+// tangent under the pointer, so a circular drag turns the entity the way the
+// ring suggests.
+fn tool_begin_ring_drag(app: App, x: Int, y: Int, axis: Int) -> App {
+    let started = tool_begin_group_drag(app, x, y)
+    if !started.tool.drag {
+        return started
+    }
+    let view = view_for(started, centre_x(started.panels), view_y(), centre_w(started.panels), view_h(started.panels))
+    let origin = project(view, gizmo_origin(started))
+    let dx = x - origin.x
+    let dy = y - origin.y
+    var adx = dx
+    if adx < 0 {
+        adx = 0 - adx
+    }
+    var ady = dy
+    if ady < 0 {
+        ady = 0 - ady
+    }
+    let span = fx_max(adx, ady)
+    var tool = started.tool
+    tool.drag_axis = axis
+    if span > 0 {
+        // Perpendicular to the radius, in the same 1024-scale the drag code
+        // projects onto.
+        tool.drag_dir_x = (0 - dy) * 1024 / span
+        tool.drag_dir_y = dx * 1024 / span
+    }
+    return app_set_notice(app_set_tool(started, tool), "${axis_letter(axis)} ring · rotate · release applies")
 }
 
 fn tool_update_drag(app: App, x: Int, y: Int) -> App {
@@ -4987,10 +5104,59 @@ fn metal_add_cell(handle: Int, mvp: Mat4, uv: AtlasCell) -> Int {
         uv.u0, uv.v0, uv.u1, uv.v1)
 }
 
+// Material cells the built-in sheet offers: steel, wood, stone, gold, red,
+// green and blue plastic, pale emissive. A 3D entity's sprite slot picks one;
+// an entity without a material gets a sensible one from its tag, so a fresh
+// scene reads as objects instead of identical debug boxes.
+fn default_material(tag: Int) -> Int {
+    if tag == 1 {
+        return 2
+    }
+    if tag == 2 {
+        return 1
+    }
+    if tag == 3 {
+        return 6
+    }
+    if tag == 4 {
+        return 8
+    }
+    if tag == 5 {
+        return 3
+    }
+    return 1
+}
+
+// Q16.16 UV rect of one material cell: 4 columns by 2 rows on the host's
+// built-in material sheet, so a 3D entity samples a surface, not the checker.
+fn material_cell(index: Int) -> AtlasCell {
+    var cell = index
+    if cell < 0 || cell > 7 {
+        cell = 0
+    }
+    let col = cell % 4
+    let row = cell / 4
+    return AtlasCell {
+        u0: col * 16384,
+        v0: row * 32768,
+        u1: (col + 1) * 16384,
+        v1: (row + 1) * 32768,
+    }
+}
+
 // The 2D workspace draws atlas cells from the scene's sheet; the 3D workspace
-// clears the scene slot and returns to the lit cube's checker texture.
+// binds the host's material sheet, so every object has a surface.
 fn bind_scene_atlas(app: App, flat: Bool) -> Bool {
-    if !flat || !app.scene.atlas.ok {
+    if !flat {
+        // `NOVA_SCENE_MATERIALS=0` restores the checker, so acceptance can
+        // prove the material pass is what changed the pixels.
+        if gui.env("NOVA_SCENE_MATERIALS") == "0" {
+            metal_scene_texture_clear(app.metal)
+            return true
+        }
+        return metal_scene_texture_materials(app.metal) == 1
+    }
+    if !app.scene.atlas.ok {
         metal_scene_texture_clear(app.metal)
         return true
     }
@@ -5073,6 +5239,16 @@ fn draw_metal_scene(app: App, view: View3D, editor: Bool) -> Bool {
                         cell = 0
                     }
                     if metal_add_cell(app.metal, mvp, atlas_uv(app.scene.atlas, cell)) != 1 {
+                        scene_ok = false
+                    }
+                } else if !flat {
+                    // A 3D entity's sprite slot is its material: 0 means
+                    // "pick one from the tag", 1-8 names a material cell.
+                    var material = world_sprite(app.world, id)
+                    if material <= 0 {
+                        material = default_material(world_tag(app.world, id))
+                    }
+                    if metal_add_cell(app.metal, mvp, material_cell(material)) != 1 {
                         scene_ok = false
                     }
                 } else {
@@ -7088,16 +7264,42 @@ fn gizmo_test(app: App, spec: String) -> App {
         return app
     }
     let name = parts[0].trim()
+    // `ringy:0,60` presses a rotate ring at 3 o'clock and drags 60 px down,
+    // which is the tangent of that point, so it turns the entity 60 degrees.
+    var ring = 0 - 1
+    if name == "ringx" {
+        ring = 0
+    }
+    if name == "ringy" {
+        ring = 1
+    }
+    if name == "ringz" {
+        ring = 2
+    }
+    let args = parts[1].split(",")
+    if args.len() != 2 {
+        return app
+    }
+    if ring >= 0 {
+        let view = view_for(app, centre_x(app.panels), view_y(), centre_w(app.panels), view_h(app.panels))
+        let origin = project(view, gizmo_origin(app))
+        let px = origin.x + gizmo_ring_radius() + ring * 5
+        let py = origin.y
+        var next = handle_mouse_down(app, px, py)
+        if !next.tool.drag {
+            return app_set_notice(next, "Gizmo ring missed")
+        }
+        let drag_x = px + parse_int(args[0])
+        let drag_y = py + parse_int(args[1])
+        next = handle_drag(next, drag_x, drag_y)
+        return handle_mouse_up(next, drag_x, drag_y)
+    }
     var axis = 0
     if name == "y" {
         axis = 1
     }
     if name == "z" {
         axis = 2
-    }
-    let args = parts[1].split(",")
-    if args.len() != 2 {
-        return app
     }
     let view = view_for(app, centre_x(app.panels), view_y(), centre_w(app.panels), view_h(app.panels))
     let end = gizmo_end(app, view, axis)
@@ -7304,6 +7506,10 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int, cl
         }
         // A handle press constrains the drag before picking, so grabbing a
         // handle never changes the selection underneath it.
+        let ring = gizmo_ring_at(app, x, y)
+        if ring >= 0 {
+            return tool_begin_ring_drag(app, x, y, ring)
+        }
         let axis = gizmo_axis_at(app, x, y)
         if axis >= 0 {
             return tool_begin_axis_drag(app, x, y, axis)
