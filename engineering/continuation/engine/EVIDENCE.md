@@ -1183,3 +1183,36 @@ New acceptance, all through `handle()` with a constructed `gui.Event`:
 Both configurations also run through `crop_view`, so a handler that accepted
 the press but never moved the camera fails on the pixels rather than on a log
 line. Studio 0.15.0 installed; `codesign --verify --strict` clean.
+
+## ENG-06.002 — Script view caret, selection and scrolling
+
+```
+$ sh tests/shell.sh
+...
+shell: NovaScript attached, compiled, ran on Play and recompiled on edit
+shell: Script view caret, selection and scrolling behaved
+shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo,
+group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene
+save/open, camera component, scene tabs, NovaScript and script-editor checks
+passed
+$ echo $?
+0
+```
+
+The Script view is driven through the same `handle_key`/`handle_text`/
+`handle_mouse_down`/`handle_scroll` handlers a live window uses; the env hooks
+only supply the spec (`NOVA_SCENE_SCRIPT_KEYS`, `..._SCRIPT_CLICK`,
+`..._SCRIPT_WHEEL`, `..._SAVE_AFTER`). Reported values:
+
+| Case | Required |
+|---|---|
+| click `2,2` | `script_line=2 script_col=2 script_selected=0` |
+| `selectall,left,down,down,end` | `script_line=2 script_col=11` |
+| `selectall,left,right,right,shift-right,shift-right` | `caret=4 anchor=2 selected=2`, compile ok |
+| typing `Z` at caret 4 | saved scene line `# 3ZD component script:` |
+| ⇧-left then ⌫ at caret 4 | saved scene line `# 3 component script:`, `caret=3` |
+| 77-line buffer, caret at end | `script_lines=77 script_line=76 script_col=11`, scroll non-zero |
+| then `selectall,left` | `script_caret=0 script_scroll=0`, crop differs from the scrolled crop |
+| then wheel `-120` | `script_scroll=6`, crop differs |
+
+Studio 0.16.0 installed; `codesign --verify --strict` clean.

@@ -694,6 +694,66 @@ echo "$SCRIPT_OFF"
 echo "$SCRIPT_OFF" | grep -q "script=none"
 echo "shell: NovaScript attached, compiled, ran on Play and recompiled on edit"
 
+# The Script view is a real text editor (ENG-06.002): a click lands on the
+# character under the pointer, arrows/Home/End move a caret with ⇧ selecting,
+# typing inserts at the caret instead of appending, and a long source scrolls.
+SCRIPT_CLICK=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT_CLICK="2,2" NOVA_SCENE_SHOT=target/script-click.png ./target/nova/scene-gui)
+echo "$SCRIPT_CLICK"
+echo "$SCRIPT_CLICK" | grep -q "script_selected=0"
+echo "$SCRIPT_CLICK" | grep -q "script_line=2 script_col=2"
+echo "$SCRIPT_CLICK" | grep -q "script_ok=1"
+SCRIPT_NAV=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT_KEYS="selectall,left,down,down,end" NOVA_SCENE_SHOT=target/script-nav.png ./target/nova/scene-gui)
+echo "$SCRIPT_NAV"
+echo "$SCRIPT_NAV" | grep -q "script_selected=0"
+echo "$SCRIPT_NAV" | grep -q "script_line=2 script_col=11"
+# Same caret position with and without a selection: only the highlight changes.
+SCRIPT_NOSEL=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT_KEYS="selectall,left,right,right,right,right" NOVA_SCENE_SHOT=target/script-nosel.png ./target/nova/scene-gui)
+echo "$SCRIPT_NOSEL"
+echo "$SCRIPT_NOSEL" | grep -q "script_caret=4 script_anchor=4 script_selected=0"
+SCRIPT_SELECT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT_KEYS="selectall,left,right,right,shift-right,shift-right" NOVA_SCENE_SHOT=target/script-select.png ./target/nova/scene-gui)
+echo "$SCRIPT_SELECT"
+echo "$SCRIPT_SELECT" | grep -q "script_caret=4 script_anchor=2 script_selected=2"
+echo "$SCRIPT_SELECT" | grep -q "script_ok=1"
+crop_view target/script-nosel.png target/script-nosel-crop
+crop_view target/script-select.png target/script-select-crop
+if cmp -s target/script-nosel-crop.bmp target/script-select-crop.bmp; then echo "shell: the Script view drew no selection highlight" >&2; exit 1; fi
+# Typing goes in at the caret: save and read the real source back.
+SCRIPT_CARET_FILE=target/script-caret.nova
+rm -f "$SCRIPT_CARET_FILE"
+SCRIPT_INSERT=$(NOVA_SCENE_FILE="$SCRIPT_CARET_FILE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT_KEYS="selectall,left,right,right,right" NOVA_SCENE_SCRIPT_TYPE="Z" NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/script-insert.png ./target/nova/scene-gui)
+echo "$SCRIPT_INSERT"
+echo "$SCRIPT_INSERT" | grep -q "script_caret=4 script_anchor=4 script_selected=0"
+grep -q "^# 3ZD component script:" "$SCRIPT_CARET_FILE" || { echo "shell: typing did not insert at the caret" >&2; exit 1; }
+SCRIPT_DELETE_FILE=target/script-delete.nova
+rm -f "$SCRIPT_DELETE_FILE"
+SCRIPT_DELETED=$(NOVA_SCENE_FILE="$SCRIPT_DELETE_FILE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT_KEYS="selectall,left,right,right,right,right,shift-left,backspace" NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/script-deleted.png ./target/nova/scene-gui)
+echo "$SCRIPT_DELETED"
+echo "$SCRIPT_DELETED" | grep -q "script_caret=3 script_anchor=3 script_selected=0"
+echo "$SCRIPT_DELETED" | grep -q "script_ok=1"
+grep -q "^# 3 component script:" "$SCRIPT_DELETE_FILE" || { echo "shell: backspace did not delete the selection" >&2; exit 1; }
+# A source taller than the window follows the caret, and Home/PageUp, the wheel
+# and ⌘A move the viewport without losing the caret.
+LONG=$(printf 'let n = 0\n'; i=1; while [ $i -le 60 ]; do printf '# filler %d\n' "$i"; i=$((i+1)); done)
+SCRIPT_LONG=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT="$LONG" NOVA_SCENE_SHOT=target/script-long.png ./target/nova/scene-gui)
+echo "$SCRIPT_LONG"
+echo "$SCRIPT_LONG" | grep -q "script_lines=77 script_line=76 script_col=11"
+if echo "$SCRIPT_LONG" | grep -q "script_scroll=0"; then echo "shell: a long script did not scroll to the caret" >&2; exit 1; fi
+SCRIPT_TOP=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT="$LONG" NOVA_SCENE_SCRIPT_KEYS="selectall,left" NOVA_SCENE_SHOT=target/script-top.png ./target/nova/scene-gui)
+echo "$SCRIPT_TOP"
+echo "$SCRIPT_TOP" | grep -q "script_caret=0 script_anchor=0"
+echo "$SCRIPT_TOP" | grep -q "script_scroll=0 script_lines=77"
+echo "$SCRIPT_TOP" | grep -q "script_line=0 script_col=0"
+crop_view target/script-long.png target/script-long-crop
+crop_view target/script-top.png target/script-top-crop
+if cmp -s target/script-long-crop.bmp target/script-top-crop.bmp; then echo "shell: the scrolled Script view drew the same top line" >&2; exit 1; fi
+SCRIPT_WHEEL=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT="$LONG" NOVA_SCENE_SCRIPT_KEYS="selectall,left" NOVA_SCENE_SCRIPT_WHEEL=-120 NOVA_SCENE_SHOT=target/script-wheel.png ./target/nova/scene-gui)
+echo "$SCRIPT_WHEEL"
+echo "$SCRIPT_WHEEL" | grep -q "script_caret=0 script_anchor=0"
+echo "$SCRIPT_WHEEL" | grep -q "script_scroll=6 script_lines=77"
+crop_view target/script-wheel.png target/script-wheel-crop
+if cmp -s target/script-top-crop.bmp target/script-wheel-crop.bmp; then echo "shell: the wheel did not scroll the Script view" >&2; exit 1; fi
+echo "shell: Script view caret, selection and scrolling behaved"
+
 # The script component is scene data: Save writes a version 5 script block and
 # Open rebuilds an attached, compiled component on the same entity.
 SCRIPT_SCENE=target/script-scene.nova
@@ -717,4 +777,4 @@ LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs and NovaScript checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript and script-editor checks passed"

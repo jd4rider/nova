@@ -28,7 +28,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.15.0"
+    return "0.16.0"
 }
 
 fn menu_h() -> Int {
@@ -353,6 +353,12 @@ struct ToolState {
     cam_x: Int,
     cam_y: Int,
     picks: List<EntityId>,
+    // Right-click context menu: 0 is closed, 1 is an entity row, and the
+    // anchor keeps the menu beside the pointer that opened it.
+    ctx: Int,
+    ctx_entity: EntityId,
+    ctx_x: Int,
+    ctx_y: Int,
 }
 
 fn default_camera_2d() -> CameraState {
@@ -390,6 +396,10 @@ fn default_tool() -> ToolState {
         cam_x: 0,
         cam_y: 0,
         picks: [],
+        ctx: 0,
+        ctx_entity: entity_none(),
+        ctx_x: 0,
+        ctx_y: 0,
     }
 }
 
@@ -416,8 +426,10 @@ struct App {
 
 // One entity's NovaScript component. `source` is the authored text, `program`
 // its compiled form, `state` the persistent variables and `note` the last
-// runtime message. The World never stores script text: the script is a scene
-// document component, keyed by the entity's stable id.
+// runtime message. `caret` and `anchor` are character offsets into `source`
+// (anchor != caret is a selection) and `scroll` is the first visible line. The
+// World never stores script text: the script is a scene document component,
+// keyed by the entity's stable id.
 struct ScriptSlot {
     uid: String,
     source: String,
@@ -425,6 +437,16 @@ struct ScriptSlot {
     state: ScriptState,
     started: Bool,
     note: String,
+    caret: Int,
+    anchor: Int,
+    scroll: Int,
+    // `mode` is 0 for a plain editor, 1 for Vim normal and 2 for Vim insert;
+    // `pending` holds a Vim operator waiting for its second key (`d`, `g`) and
+    // `undo`/`undo_at` are the script's own snapshot history.
+    mode: Int,
+    pending: String,
+    undo: List<String>,
+    undo_at: Int,
 }
 
 // The open scene. `path` is where Save writes and Open reads, `name` is the
@@ -962,6 +984,186 @@ fn app_script_source(app: App) -> String {
     return app.scene.scripts[at].source
 }
 
+// ---------- script editor: caret, selection and scroll ----------
+
+// One character cell in the mono font the editor draws with. The caret, the
+// selection highlight and the mouse hit test all use this same width, so a
+// click lands on the character it looks like it landed on.
+fn script_cell_w() -> Int {
+    return gui.text_fmt_width("0", 11, gui.font_mono(), 0)
+}
+
+fn script_line_h() -> Int {
+    return 17
+}
+
+fn script_first_line_y() -> Int {
+    return view_y() + 62
+}
+
+fn script_bottom(app: App) -> Int {
+    return view_y() + view_h(app.panels) - 88
+}
+
+// The text area: below the name row and above the compile/status footer.
+fn script_text_hit(app: App, x: Int, y: Int) -> Bool {
+    if x < centre_x(app.panels) || x >= centre_x(app.panels) + centre_w(app.panels) {
+        return false
+    }
+    return y >= script_first_line_y() - 6 && y < script_bottom(app)
+}
+
+fn script_visible_lines(app: App) -> Int {
+    var n = (script_bottom(app) - script_first_line_y()) / script_line_h()
+    if n < 1 {
+        n = 1
+    }
+    return n
+}
+
+fn script_clamp(value: Int, low: Int, high: Int) -> Int {
+    if value < low {
+        return low
+    }
+    if value > high {
+        return high
+    }
+    return value
+}
+
+// Lines are counted from the source itself rather than from `split`, which
+// keeps the caret arithmetic independent of how an empty buffer splits.
+fn script_text_lines(source: String) -> Int {
+    let chars = source.chars()
+    var n = 1
+    var i = 0
+    while i < chars.len() {
+        if chars[i] == "\n" {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn script_line_index(chars: List<String>, at: Int) -> Int {
+    var line = 0
+    var i = 0
+    while i < at && i < chars.len() {
+        if chars[i] == "\n" {
+            line = line + 1
+        }
+        i = i + 1
+    }
+    return line
+}
+
+fn script_line_begin(chars: List<String>, line: Int) -> Int {
+    if line <= 0 {
+        return 0
+    }
+    var n = 0
+    var i = 0
+    while i < chars.len() {
+        if chars[i] == "\n" {
+            n = n + 1
+            if n == line {
+                return i + 1
+            }
+        }
+        i = i + 1
+    }
+    return chars.len()
+}
+
+fn script_line_len(chars: List<String>, line: Int) -> Int {
+    let begin = script_line_begin(chars, line)
+    var end = begin
+    while end < chars.len() && chars[end] != "\n" {
+        end = end + 1
+    }
+    return end - begin
+}
+
+fn script_line_col(chars: List<String>, at: Int) -> Int {
+    return at - script_line_begin(chars, script_line_index(chars, at))
+}
+
+fn script_sel_low(slot: ScriptSlot) -> Int {
+    if slot.anchor < slot.caret {
+        return slot.anchor
+    }
+    return slot.caret
+}
+
+fn script_sel_high(slot: ScriptSlot) -> Int {
+    if slot.anchor > slot.caret {
+        return slot.anchor
+    }
+    return slot.caret
+}
+
+fn script_sel_size(slot: ScriptSlot) -> Int {
+    return script_sel_high(slot) - script_sel_low(slot)
+}
+
+// 0 when no script is attached or the entity has none.
+fn script_scroll_max(app: App) -> Int {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return 0
+    }
+    let top = script_text_lines(app.scene.scripts[at].source) - script_visible_lines(app)
+    if top < 0 {
+        return 0
+    }
+    return top
+}
+
+// Moves the caret and scrolls the minimum amount that keeps it visible. This
+// is the one place caret, anchor and scroll change together, so a keyboard
+// move, a click and an edit all end in a consistent view.
+fn app_script_select(app: App, caret: Int, anchor: Int) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    var slots = app.scene.scripts
+    var slot = slots[at]
+    let chars = slot.source.chars()
+    let len = chars.len()
+    slot.caret = script_clamp(caret, 0, len)
+    slot.anchor = script_clamp(anchor, 0, len)
+    let line = script_line_index(chars, slot.caret)
+    let vis = script_visible_lines(app)
+    var scroll = slot.scroll
+    if line < scroll {
+        scroll = line
+    }
+    if line >= scroll + vis {
+        scroll = line - vis + 1
+    }
+    slot.scroll = script_clamp(scroll, 0, script_scroll_max(app))
+    slots[at] = slot
+    var scene = app.scene
+    scene.scripts = slots
+    return app_set_scene(app, scene)
+}
+
+fn app_script_scroll(app: App, lines: Int) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 || lines == 0 {
+        return app
+    }
+    var slots = app.scene.scripts
+    var slot = slots[at]
+    slot.scroll = script_clamp(slot.scroll + lines, 0, script_scroll_max(app))
+    slots[at] = slot
+    var scene = app.scene
+    scene.scripts = slots
+    return app_set_scene(app, scene)
+}
+
 // The template follows the scene kind: a tilemap body gets the arena script, a
 // 2D plate the XY wander, anything else the 3D bounce. Same idea as Godot's
 // node-specific script templates.
@@ -999,7 +1201,8 @@ fn app_attach_script(app: App) -> App {
     }
     let source = app_script_template(app)
     let program = script_compile(source)
-    slots.push(ScriptSlot { uid: uid, source: source, program: program, state: script_state_new(program), started: false, note: "" })
+    let caret = source.chars().len()
+    slots.push(ScriptSlot { uid: uid, source: source, program: program, state: script_state_new(program), started: false, note: "", caret: caret, anchor: caret, scroll: 0, mode: script_vim_from_env(), pending: "", undo: [], undo_at: 0 })
     var scene = app.scene
     scene.scripts = slots
     scene.dirty = true
@@ -1032,16 +1235,608 @@ fn app_remove_script(app: App) -> App {
 }
 
 // Rewrites one slot's source and recompiles it. Authoring resets the runtime
-// state, because a recompile invalidates every static and every jump target.
-fn app_script_set(app: App, source: String) -> App {
+// state, because a recompile invalidates every static and every jump target;
+// the caret survives, clamped to the new text, so typing keeps its place.
+fn app_script_set_at(app: App, source: String, caret: Int, anchor: Int) -> App {
     let at = app_script_index(app, app.selected)
     if at < 0 {
         return app
     }
     var slots = app.scene.scripts
     var slot = slots[at]
-    slot.source = source
-    slot.program = script_compile(source)
+    // Every real text change pushes the previous source on the script's undo
+    // stack; a caret-only move never does, so undo steps once per edit.
+    if source != slot.source {
+        var kept: List<String> = []
+        var u = 0
+        while u < slot.undo_at && u < slot.undo.len() {
+            kept.push(slot.undo[u])
+            u = u + 1
+        }
+        kept.push(slot.source)
+        if kept.len() > 100 {
+            var trimmed: List<String> = []
+            var t = kept.len() - 100
+            while t < kept.len() {
+                trimmed.push(kept[t])
+                t = t + 1
+            }
+            kept = trimmed
+        }
+        slot.undo = kept
+        slot.undo_at = kept.len()
+        slot.source = source
+        slot.program = script_compile(source)
+        slot.state = script_state_new(slot.program)
+        slot.started = false
+        slot.note = ""
+    }
+    slot.caret = caret
+    slot.anchor = anchor
+    // Any edit completes a Vim operator (`dd` then `j` is a move, not `dj`).
+    slot.pending = ""
+    slots[at] = slot
+    var scene = app.scene
+    scene.scripts = slots
+    scene.dirty = true
+    return app_script_select(app_set_scene(app, scene), caret, anchor)
+}
+
+fn app_script_set(app: App, source: String) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    return app_script_set_at(app, source, slot.caret, slot.anchor)
+}
+
+// Replaces the selection (or inserts at the caret) and leaves the caret after
+// the inserted text, the way a real text field does.
+fn app_script_insert(app: App, text: String) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 || text.len() == 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    let chars = slot.source.chars()
+    let low = script_sel_low(slot)
+    let high = script_sel_high(slot)
+    var next = ""
+    var i = 0
+    while i < low && i < chars.len() {
+        next = next + chars[i]
+        i = i + 1
+    }
+    next = next + text
+    i = high
+    while i < chars.len() {
+        next = next + chars[i]
+        i = i + 1
+    }
+    let caret = low + text.chars().len()
+    return app_script_set_at(app, next, caret, caret)
+}
+
+fn app_script_type(app: App, text: String) -> App {
+    return app_script_insert(app, text)
+}
+
+// Enter keeps the line's indent and opens one level under a section header or
+// block opener, like Godot's script editor.
+fn app_script_newline(app: App) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    let chars = slot.source.chars()
+    let line = script_line_index(chars, slot.caret)
+    let begin = script_line_begin(chars, line)
+    let len = script_line_len(chars, line)
+    let text = script_slice(chars, begin, begin + len)
+    let tchars = text.chars()
+    var indent = ""
+    var k = 0
+    while k < tchars.len() && (tchars[k] == " " || tchars[k] == "\t") {
+        indent = indent + tchars[k]
+        k = k + 1
+    }
+    let trimmed = text.trim()
+    if trimmed.starts_with("on ") || trimmed.starts_with("if ") || trimmed.starts_with("while ") || trimmed == "else" {
+        indent = indent + "  "
+    }
+    return app_script_insert(app, "\n" + indent)
+}
+
+// Deletes the selection, or one character before (backspace) or after
+// (delete) the caret when there is no selection.
+fn app_script_delete(app: App, back: Bool) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    let chars = slot.source.chars()
+    var low = script_sel_low(slot)
+    var high = script_sel_high(slot)
+    if low == high {
+        if back {
+            if low == 0 {
+                return app
+            }
+            low = low - 1
+        } else {
+            if high >= chars.len() {
+                return app
+            }
+            high = high + 1
+        }
+    }
+    var next = ""
+    var i = 0
+    while i < low && i < chars.len() {
+        next = next + chars[i]
+        i = i + 1
+    }
+    i = high
+    while i < chars.len() {
+        next = next + chars[i]
+        i = i + 1
+    }
+    return app_script_set_at(app, next, low, low)
+}
+
+fn app_script_backspace(app: App) -> App {
+    return app_script_delete(app, true)
+}
+
+// A plain arrow collapses a selection to the edge it is moving towards, then
+// moves one character; ⇧ extends the existing anchor instead.
+fn app_script_move(app: App, delta: Int, extend: Bool) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    var caret = slot.caret
+    if !extend && script_sel_size(slot) > 0 {
+        if delta < 0 {
+            caret = script_sel_low(slot)
+        } else {
+            caret = script_sel_high(slot)
+        }
+    } else {
+        caret = script_clamp(caret + delta, 0, slot.source.chars().len())
+    }
+    var anchor = caret
+    if extend {
+        anchor = slot.anchor
+    }
+    return app_script_select(app, caret, anchor)
+}
+
+// Up/down keep the column where they can, and clamp at the end of a shorter
+// line.
+fn app_script_move_line(app: App, dir: Int, extend: Bool) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    let chars = slot.source.chars()
+    let line = script_line_index(chars, slot.caret)
+    let target = line + dir
+    if target < 0 || target >= script_text_lines(slot.source) {
+        return app
+    }
+    let col = slot.caret - script_line_begin(chars, line)
+    let begin = script_line_begin(chars, target)
+    let len = script_line_len(chars, target)
+    var caret = begin + col
+    if caret > begin + len {
+        caret = begin + len
+    }
+    var anchor = caret
+    if extend {
+        anchor = slot.anchor
+    }
+    return app_script_select(app, caret, anchor)
+}
+
+fn app_script_move_edge(app: App, end: Bool, extend: Bool) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    let chars = slot.source.chars()
+    let line = script_line_index(chars, slot.caret)
+    let begin = script_line_begin(chars, line)
+    var caret = begin
+    if end {
+        caret = begin + script_line_len(chars, line)
+    }
+    var anchor = caret
+    if extend {
+        anchor = slot.anchor
+    }
+    return app_script_select(app, caret, anchor)
+}
+
+fn app_script_select_all(app: App) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let len = app.scene.scripts[at].source.chars().len()
+    return app_script_select(app, len, 0)
+}
+
+// A click maps the pointer to a line and column: the row is measured from the
+// first visible line, the column from the fixed mono cell width.
+fn app_script_click(app: App, x: Int, y: Int, extend: Bool) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    let chars = slot.source.chars()
+    let vis = script_visible_lines(app)
+    var row = 0
+    if y >= script_first_line_y() {
+        row = (y - script_first_line_y()) / script_line_h()
+    }
+    row = script_clamp(row, 0, vis - 1)
+    let line = script_clamp(slot.scroll + row, 0, script_text_lines(slot.source) - 1)
+    let begin = script_line_begin(chars, line)
+    let len = script_line_len(chars, line)
+    let cell = script_cell_w()
+    var col = 0
+    if cell > 0 {
+        col = (x - (centre_x(app.panels) + 54) + cell / 2) / cell
+    }
+    col = script_clamp(col, 0, len)
+    var anchor = begin + col
+    if extend {
+        anchor = slot.anchor
+    }
+    return app_script_select(app, begin + col, anchor)
+}
+
+// ---------- syntax highlighting ----------
+
+fn script_slice(chars: List<String>, from: Int, to: Int) -> String {
+    var text = ""
+    var i = from
+    while i < to && i < chars.len() {
+        text = text + chars[i]
+        i = i + 1
+    }
+    return text
+}
+
+fn script_word_start(ch: String) -> Bool {
+    if script_is_letter(ch.bytes()[0]) {
+        return true
+    }
+    return ch == "_" || ch == "."
+}
+
+fn script_word_char(ch: String) -> Bool {
+    if script_word_start(ch) {
+        return true
+    }
+    return script_is_digit(ch.bytes()[0])
+}
+
+fn script_keyword(word: String) -> Bool {
+    return word == "on" || word == "if" || word == "else" || word == "end" || word == "set" || word == "let" || word == "while" || word == "print"
+}
+
+fn script_binding_word(word: String) -> Bool {
+    return word.starts_with("self.") || word == "time" || word == "step" || word == "dt" || word == "delta" || word == "gravity"
+}
+
+fn script_lifecycle_word(word: String) -> Bool {
+    return word == "_ready" || word == "_process" || word == "_physics_process" || word == "start" || word == "tick"
+}
+
+// Godot's code palette: keyword, lifecycle name, engine binding, number,
+// comment and operator each get their own colour.
+fn script_word_colour(word: String, theme: gui.Theme) -> Int {
+    if script_keyword(word) {
+        return theme.purple
+    }
+    if script_binding_word(word) {
+        return theme.aqua
+    }
+    if script_lifecycle_word(word) {
+        return theme.yellow
+    }
+    return theme.fg
+}
+
+fn script_syntax_enabled() -> Bool {
+    return gui.env("NOVA_SCENE_SYNTAX") != "0"
+}
+
+// Draws one line as coloured runs. The runs advance by the fixed mono cell, so
+// the caret, selection and mouse hit test still land on the right glyph.
+fn script_draw_code(x: Int, y: Int, text: String, theme: gui.Theme) {
+    if !script_syntax_enabled() {
+        gui.mono(x, y, text, 11, theme.fg)
+        return
+    }
+    let chars = text.chars()
+    let cell = script_cell_w()
+    var i = 0
+    var px = x
+    while i < chars.len() {
+        let ch = chars[i]
+        if ch == "#" {
+            gui.mono(px, y, script_slice(chars, i, chars.len()), 11, theme.green)
+            i = chars.len()
+        } else if script_is_digit(ch.bytes()[0]) {
+            var j = i
+            while j < chars.len() && (script_is_digit(chars[j].bytes()[0]) || chars[j] == ".") {
+                j = j + 1
+            }
+            gui.mono(px, y, script_slice(chars, i, j), 11, theme.orange)
+            px = px + (j - i) * cell
+            i = j
+        } else if script_word_start(ch) {
+            var j = i
+            while j < chars.len() && script_word_char(chars[j]) {
+                j = j + 1
+            }
+            gui.mono(px, y, script_slice(chars, i, j), 11, script_word_colour(script_slice(chars, i, j), theme))
+            px = px + (j - i) * cell
+            i = j
+        } else {
+            var j = i
+            while j < chars.len() && !script_word_start(chars[j]) && chars[j] != "#" && !script_is_digit(chars[j].bytes()[0]) {
+                j = j + 1
+            }
+            gui.mono(px, y, script_slice(chars, i, j), 11, theme.muted)
+            px = px + (j - i) * cell
+            i = j
+        }
+    }
+}
+
+// The compiler reports `on line N`; the editor tints that row so a rejected
+// script points at the mistake instead of only saying it exists.
+fn script_error_line(program: ScriptProgram) -> Int {
+    if program.ok {
+        return 0 - 1
+    }
+    let chars = program.error.chars()
+    var i = 0
+    while i + 5 < chars.len() {
+        if chars[i] == "l" && chars[i + 1] == "i" && chars[i + 2] == "n" && chars[i + 3] == "e" && chars[i + 4] == " " {
+            var value = 0
+            var j = i + 5
+            while j < chars.len() && script_is_digit(chars[j].bytes()[0]) {
+                value = value * 10 + (chars[j].bytes()[0] - 48)
+                j = j + 1
+            }
+            if value > 0 {
+                return value - 1
+            }
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+// ---------- completion ----------
+
+fn script_suggest_prefix(slot: ScriptSlot) -> String {
+    let chars = slot.source.chars()
+    var start = slot.caret
+    if start > chars.len() {
+        start = chars.len()
+    }
+    while start > 0 && script_word_char(chars[start - 1]) {
+        start = start - 1
+    }
+    return script_slice(chars, start, slot.caret)
+}
+
+fn script_candidates() -> List<String> {
+    return ["on _ready", "on _physics_process(delta)", "on _process(delta)", "set ", "let ", "if ", "else", "end", "while ", "print ", "self.x", "self.y", "self.z", "self.vx", "self.vy", "self.vz", "self.sx", "self.sy", "self.sz", "time", "step", "dt", "delta", "gravity"]
+}
+
+fn script_suggestions(slot: ScriptSlot) -> List<String> {
+    var out: List<String> = []
+    let prefix = script_suggest_prefix(slot)
+    if prefix.len() == 0 || slot.mode == 1 {
+        return out
+    }
+    for candidate in script_candidates() {
+        if out.len() < 6 && candidate.starts_with(prefix) && candidate != prefix {
+            out.push(candidate)
+        }
+    }
+    return out
+}
+
+fn app_script_accept(app: App) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    let matches = script_suggestions(slot)
+    if matches.len() == 0 {
+        return app
+    }
+    let word = script_suggest_prefix(slot)
+    let chars = slot.source.chars()
+    let start = slot.caret - word.chars().len()
+    let next = script_slice(chars, 0, start) + matches[0] + script_slice(chars, slot.caret, chars.len())
+    let caret = start + matches[0].len()
+    return app_script_set_at(app, next, caret, caret)
+}
+
+fn app_script_tab(app: App) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    if script_suggestions(app.scene.scripts[at]).len() > 0 {
+        return app_script_accept(app)
+    }
+    return app_script_type(app, "  ")
+}
+
+fn draw_script_suggestions(app: App, slot: ScriptSlot, caret_x: Int, caret_y: Int, theme: gui.Theme) {
+    let matches = script_suggestions(slot)
+    if matches.len() == 0 {
+        return
+    }
+    let x = centre_x(app.panels)
+    let w = 232
+    let row = 16
+    let h = matches.len() * row + 8
+    var px = caret_x
+    let max_x = x + centre_w(app.panels) - w - 14
+    if px > max_x {
+        px = max_x
+    }
+    if px < x + 14 {
+        px = x + 14
+    }
+    var py = caret_y + 18
+    if py + h > script_bottom(app) {
+        py = caret_y - h - 2
+    }
+    gui.round_rect(px, py, w, h, 4, theme.elevated)
+    gui.stroke(px, py, w, h, theme.border_strong)
+    var i = 0
+    while i < matches.len() {
+        let row_y = py + 4 + i * row
+        if i == 0 {
+            gui.rect(px + 1, row_y, w - 2, row, theme.selection)
+        }
+        gui.mono(px + 8, row_y + 2, matches[i], 11, if i == 0 { theme.fg_bright } else { theme.fg })
+        i = i + 1
+    }
+    gui.text(px + w - 18, py + h - 14, "⇥", 10, theme.faint)
+}
+
+// ---------- Vim mode ----------
+
+fn script_vim_from_env() -> Int {
+    let mode = gui.env("NOVA_SCENE_VIM")
+    if mode == "1" || mode == "normal" {
+        return 1
+    }
+    if mode == "insert" {
+        return 2
+    }
+    return 0
+}
+
+fn app_script_mode(app: App) -> Int {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return 0
+    }
+    return app.scene.scripts[at].mode
+}
+
+fn app_script_caret(app: App) -> Int {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return 0
+    }
+    return app.scene.scripts[at].caret
+}
+
+fn app_script_length(app: App) -> Int {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return 0
+    }
+    return app.scene.scripts[at].source.chars().len()
+}
+
+fn app_script_set_mode(app: App, mode: Int, caret: Int) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    var slots = app.scene.scripts
+    var slot = slots[at]
+    slot.mode = mode
+    slot.pending = ""
+    slot.caret = script_clamp(caret, 0, slot.source.chars().len())
+    slot.anchor = slot.caret
+    slots[at] = slot
+    var scene = app.scene
+    scene.scripts = slots
+    return app_set_scene(app, scene)
+}
+
+fn app_script_set_mode_at(app: App, mode: Int, source: String, caret: Int) -> App {
+    return app_script_set_mode(app_script_set_at(app, source, caret, caret), mode, caret)
+}
+
+fn app_script_set_pending(app: App, pending: String) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    var slots = app.scene.scripts
+    var slot = slots[at]
+    slot.pending = pending
+    slots[at] = slot
+    var scene = app.scene
+    scene.scripts = slots
+    return app_set_scene(app, scene)
+}
+
+fn app_script_toggle_vim(app: App) -> App {
+    if app_script_mode(app) == 0 {
+        return app_set_notice(app_script_set_mode(app, 1, app_script_caret(app)), "Vim mode · NORMAL · i to insert · ⌘E off")
+    }
+    return app_set_notice(app_script_set_mode(app, 0, app_script_caret(app)), "Vim mode off")
+}
+
+fn app_script_escape(app: App) -> App {
+    let mode = app_script_mode(app)
+    if mode == 2 {
+        var target = app_script_caret(app)
+        if target > 0 {
+            target = target - 1
+        }
+        let len = app_script_length(app)
+        if target > len - 1 {
+            target = len - 1
+        }
+        if target < 0 {
+            target = 0
+        }
+        return app_script_set_mode(app, 1, target)
+    }
+    return app_script_set_mode(app, 1, app_script_caret(app))
+}
+
+fn app_script_undo(app: App) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    var slots = app.scene.scripts
+    var slot = slots[at]
+    if slot.undo_at <= 0 {
+        return app_set_notice(app, "Script undo stack is empty")
+    }
+    slot.undo_at = slot.undo_at - 1
+    slot.source = slot.undo[slot.undo_at]
+    slot.program = script_compile(slot.source)
     slot.state = script_state_new(slot.program)
     slot.started = false
     slot.note = ""
@@ -1049,33 +1844,261 @@ fn app_script_set(app: App, source: String) -> App {
     var scene = app.scene
     scene.scripts = slots
     scene.dirty = true
-    return app_set_scene(app, scene)
+    let len = slot.source.chars().len()
+    return app_script_select(app_set_scene(app, scene), script_clamp(slot.caret, 0, len), script_clamp(slot.anchor, 0, len))
 }
 
-fn app_script_type(app: App, text: String) -> App {
-    if text.len() == 0 {
+fn app_script_redo(app: App) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
         return app
     }
-    return app_script_set(app, app_script_source(app) + text)
+    var slots = app.scene.scripts
+    var slot = slots[at]
+    if slot.undo_at >= slot.undo.len() {
+        return app_set_notice(app, "Script redo stack is empty")
+    }
+    slot.source = slot.undo[slot.undo_at]
+    slot.undo_at = slot.undo_at + 1
+    slot.program = script_compile(slot.source)
+    slot.state = script_state_new(slot.program)
+    slot.started = false
+    slot.note = ""
+    slots[at] = slot
+    var scene = app.scene
+    scene.scripts = slots
+    scene.dirty = true
+    let len = slot.source.chars().len()
+    return app_script_select(app_set_scene(app, scene), script_clamp(slot.caret, 0, len), script_clamp(slot.anchor, 0, len))
 }
 
-fn app_script_newline(app: App) -> App {
-    return app_script_set(app, app_script_source(app) + "\n")
-}
-
-fn app_script_backspace(app: App) -> App {
-    let source = app_script_source(app)
-    if source.len() == 0 {
+fn app_script_move_word(app: App, direction: Int) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
         return app
     }
-    let chars = source.chars()
-    var kept = ""
-    var i = 0
-    while i < chars.len() - 1 {
-        kept = kept + chars[i]
-        i = i + 1
+    let slot = app.scene.scripts[at]
+    let chars = slot.source.chars()
+    var next = slot.caret
+    if direction > 0 {
+        while next < chars.len() && script_word_char(chars[next]) {
+            next = next + 1
+        }
+        while next < chars.len() && !script_word_char(chars[next]) {
+            next = next + 1
+        }
+    } else {
+        if next > 0 {
+            next = next - 1
+        }
+        while next > 0 && !script_word_char(chars[next]) {
+            next = next - 1
+        }
+        while next > 0 && script_word_char(chars[next - 1]) {
+            next = next - 1
+        }
     }
-    return app_script_set(app, kept)
+    return app_script_select(app, next, next)
+}
+
+fn app_script_delete_char(app: App) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    if slot.caret >= slot.source.chars().len() {
+        return app
+    }
+    return app_script_delete(app_script_select(app, slot.caret, slot.caret), false)
+}
+
+fn app_script_delete_line(app: App) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    let chars = slot.source.chars()
+    let line = script_line_index(chars, slot.caret)
+    let begin = script_line_begin(chars, line)
+    var stop = begin + script_line_len(chars, line)
+    if stop < chars.len() {
+        stop = stop + 1
+    }
+    let next = script_slice(chars, 0, begin) + script_slice(chars, stop, chars.len())
+    var caret = begin
+    if caret >= next.chars().len() && next.chars().len() > 0 {
+        caret = next.chars().len() - 1
+    }
+    return app_script_set_at(app, next, caret, caret)
+}
+
+fn app_script_open_line(app: App, direction: Int) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    let chars = slot.source.chars()
+    let line = script_line_index(chars, slot.caret)
+    let begin = script_line_begin(chars, line)
+    let text = script_slice(chars, begin, begin + script_line_len(chars, line))
+    let tchars = text.chars()
+    var indent = ""
+    var k = 0
+    while k < tchars.len() && (tchars[k] == " " || tchars[k] == "\t") {
+        indent = indent + tchars[k]
+        k = k + 1
+    }
+    if direction > 0 {
+        let stop = begin + script_line_len(chars, line)
+        let caret = stop + 1 + indent.len()
+        let next = script_slice(chars, 0, stop) + "\n" + indent + script_slice(chars, stop, chars.len())
+        return app_script_set_mode_at(app, 2, next, caret)
+    }
+    let caret = begin + indent.len()
+    let next = script_slice(chars, 0, begin) + indent + "\n" + script_slice(chars, begin, chars.len())
+    return app_script_set_mode_at(app, 2, next, caret)
+}
+
+// Vim normal mode: printable keys are commands, never text. `d` and `g` wait
+// for their second key the way Vim does.
+fn app_script_normal_key(app: App, code: Int) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    let slot = app.scene.scripts[at]
+    if slot.pending == "d" {
+        if code == 100 {
+            return app_script_delete_line(app)
+        }
+        return app_script_set_mode(app, 1, slot.caret)
+    }
+    if slot.pending == "g" {
+        if code == 103 {
+            return app_script_set_mode(app, 1, 0)
+        }
+        return app_script_set_mode(app, 1, slot.caret)
+    }
+    if code == 100 {
+        return app_script_set_pending(app, "d")
+    }
+    if code == 103 {
+        return app_script_set_pending(app, "g")
+    }
+    if code == 104 || code == gui.key_left() {
+        return app_script_move(app, 0 - 1, false)
+    }
+    if code == 108 || code == gui.key_right() {
+        return app_script_move(app, 1, false)
+    }
+    if code == 106 || code == gui.key_down() {
+        return app_script_move_line(app, 1, false)
+    }
+    if code == 107 || code == gui.key_up() {
+        return app_script_move_line(app, 0 - 1, false)
+    }
+    if code == 119 {
+        return app_script_move_word(app, 1)
+    }
+    if code == 98 {
+        return app_script_move_word(app, 0 - 1)
+    }
+    if code == 48 || code == gui.key_home() {
+        return app_script_move_edge(app, false, false)
+    }
+    if code == 36 || code == gui.key_end() {
+        return app_script_move_edge(app, true, false)
+    }
+    if code == 71 {
+        let last = script_text_lines(slot.source) - 1
+        let begin = script_line_begin(slot.source.chars(), last)
+        return app_script_select(app, begin, begin)
+    }
+    if code == 105 {
+        return app_script_set_mode(app, 2, slot.caret)
+    }
+    if code == 97 {
+        return app_script_set_mode(app, 2, script_clamp(slot.caret + 1, 0, slot.source.chars().len()))
+    }
+    if code == 73 {
+        let begin = script_line_begin(slot.source.chars(), script_line_index(slot.source.chars(), slot.caret))
+        return app_script_set_mode(app, 2, begin)
+    }
+    if code == 65 {
+        let line = script_line_index(slot.source.chars(), slot.caret)
+        let begin = script_line_begin(slot.source.chars(), line)
+        return app_script_set_mode(app, 2, begin + script_line_len(slot.source.chars(), line))
+    }
+    if code == 111 {
+        return app_script_open_line(app, 1)
+    }
+    if code == 79 {
+        return app_script_open_line(app, 0 - 1)
+    }
+    if code == 120 {
+        return app_script_delete_char(app)
+    }
+    if code == 117 {
+        return app_script_undo(app)
+    }
+    return app
+}
+
+fn script_trace_mode(app: App) -> String {
+    let mode = app_script_mode(app)
+    if mode == 1 {
+        return "normal"
+    }
+    if mode == 2 {
+        return "insert"
+    }
+    return "off"
+}
+
+fn script_trace_suggest(app: App) -> String {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return ""
+    }
+    return script_suggest_prefix(app.scene.scripts[at])
+}
+
+fn script_trace_undo(app: App) -> String {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return "0/0"
+    }
+    let slot = app.scene.scripts[at]
+    return "${slot.undo_at}/${slot.undo.len()}"
+}
+
+// Acceptance hook: `NOVA_SCENE_VIM_KEYS` runs a sequence through handle_key.
+// `#text` types text, one-character tokens are key codes and named keys cover
+// the rest, so a test drives the same path a keyboard does.
+fn script_vim_keys_test(app: App, spec: String) -> App {
+    var next = app
+    for token in spec.split(",") {
+        let key = token.trim()
+        if key.len() > 0 {
+            if key.starts_with("#") {
+                next = handle_text(next, script_slice(key.chars(), 1, key.chars().len()))
+            } else if key == "esc" {
+                next = handle_key(next, gui.key_escape(), 0)
+            } else if key == "enter" {
+                next = handle_key(next, gui.key_enter(), 0)
+            } else if key == "tab" {
+                next = handle_key(next, gui.key_tab(), 0)
+            } else if key == "backspace" {
+                next = handle_key(next, gui.key_backspace(), 0)
+            } else if key.chars().len() == 1 {
+                next = handle_key(next, key.chars()[0].bytes()[0], 0)
+            }
+        }
+    }
+    return next
 }
 
 fn app_save_scripts(app: App) -> List<SceneScript> {
@@ -1096,7 +2119,7 @@ fn app_load_scripts(app: App, loaded: List<SceneScript>) -> List<ScriptSlot> {
     var i = 0
     while i < loaded.len() {
         let program = script_compile(loaded[i].source)
-        slots.push(ScriptSlot { uid: loaded[i].uid, source: loaded[i].source, program: program, state: script_state_new(program), started: false, note: "" })
+        slots.push(ScriptSlot { uid: loaded[i].uid, source: loaded[i].source, program: program, state: script_state_new(program), started: false, note: "", caret: 0, anchor: 0, scroll: 0, mode: 0, pending: "", undo: [], undo_at: 0 })
         i = i + 1
     }
     return slots
@@ -2651,6 +3674,287 @@ fn delete_selected(app: App) -> App {
     return app_set_notice(next, notice)
 }
 
+// ---------- scenes of anything ----------
+//
+// In Godot every node is a scene. Here every entity is a scene document:
+// double-click a hierarchy row (or right-click and choose Open Scene) to get a
+// tab holding that entity and its components. Save Branch as Scene writes it
+// to `scenes/<name>.nova`, and Instance Scene copies a saved scene into the
+// current document. A branch is an ordinary `nova-scene` file, so components,
+// assets and whole scenes all use the same loader and the same save path.
+
+fn scene_slug(text: String) -> String {
+    let chars = text.chars()
+    var out = ""
+    var i = 0
+    while i < chars.len() {
+        let ch = chars[i]
+        let code = ch.bytes()[0]
+        if script_is_letter(code) || script_is_digit(code) || ch == "_" || ch == "-" || ch == "." {
+            out = out + ch
+        } else if ch == " " || ch == "/" || ch == ":" || ch == "(" || ch == ")" {
+            out = out + "-"
+        }
+        i = i + 1
+    }
+    if out.len() == 0 {
+        return "entity"
+    }
+    return out
+}
+
+// Copies every component column, not just the transform: opening a camera,
+// sprite or collider as a scene must keep the component that makes it useful.
+fn world_copy_entity(from: World, id: EntityId, to: World, offset_x: Int, keep_uid: Bool) -> WorldSpawned {
+    let spawned = world_spawn(to, world_tag(from, id))
+    var world = spawned.world
+    let position = world_position(from, id)
+    world = world_set_position(world, spawned.id, vec3(position.x + offset_x, position.y, position.z))
+    world = world_set_rotation(world, spawned.id, world_rotation(from, id))
+    world = world_set_scale(world, spawned.id, world_scale(from, id))
+    world = world_set_velocity(world, spawned.id, world_velocity(from, id))
+    if world_has_camera(from, id) {
+        world = world_set_camera(world, spawned.id, world_camera_fov(from, id))
+    }
+    if world_coll_kind(from, id) != 0 {
+        world = world_set_collider(world, spawned.id, world_coll_kind(from, id), world_coll_bounce(from, id))
+    }
+    if world_sprite(from, id) > 0 {
+        world = world_set_sprite(world, spawned.id, world_sprite(from, id))
+    }
+    if keep_uid {
+        world = world_set_uid(world, spawned.id, world_uid(from, id))
+    }
+    return WorldSpawned { world: world, id: spawned.id }
+}
+
+fn scene_script_index(scripts: List<SceneScript>, uid: String) -> Int {
+    var i = 0
+    while i < scripts.len() {
+        if scripts[i].uid == uid {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn branch_scripts(app: App, uid: String) -> List<ScriptSlot> {
+    var out: List<ScriptSlot> = []
+    let at = script_slot_index(app.scene.scripts, uid)
+    if at >= 0 {
+        let source = app.scene.scripts[at].source
+        let program = script_compile(source)
+        out.push(ScriptSlot { uid: uid, source: source, program: program, state: script_state_new(program), started: false, note: "", caret: 0, anchor: 0, scroll: 0, mode: 0, pending: "", undo: [], undo_at: 0 })
+    }
+    return out
+}
+
+// The document a hierarchy row opens as: one entity, its components and its
+// script, at the path Save will write it to.
+fn entity_branch(app: App, id: EntityId) -> SceneDoc {
+    let name = entity_name(app.world, id)
+    let path = "scenes/${scene_slug(name)}.nova"
+    let uid = world_uid(app.world, id)
+    let copied = world_copy_entity(app.world, id, world_new(app.world.gravity), 0, true)
+    var tool = default_tool()
+    tool.dim = app.tool.dim
+    tool.camera = app.tool.camera
+    tool.camera_2d = app.tool.camera_2d
+    tool.snap = app.tool.snap
+    tool.grid = app.tool.grid
+    tool.space = app.tool.space
+    return SceneDoc {
+        world: copied.world,
+        selected: copied.id,
+        scene: SceneState {
+            path: path,
+            name: name,
+            dirty: true,
+            atlas: app.scene.atlas,
+            atlas_path: app.scene.atlas_path,
+            id: scene_id_from_path(path),
+            confirm: 0,
+            scripts: branch_scripts(app, uid),
+            script_log: "",
+            kind: app.scene.kind,
+        },
+        tool: tool,
+        history: [],
+        history_at: 0,
+    }
+}
+
+fn open_entity_scene(app: App, id: EntityId) -> App {
+    if entity_is_none(id) || !world_has(app.world, id) {
+        return app_set_notice(app, "Right-click an entity to open it as a scene")
+    }
+    let doc = entity_branch(app, id)
+    let summary = "Opened ${doc.scene.name} as a scene · ${doc.scene.path} · ⌘S saves it"
+    return app_set_notice(app_open_doc(app, doc), summary)
+}
+
+fn branch_scene_scripts(doc: SceneDoc) -> List<SceneScript> {
+    var out: List<SceneScript> = []
+    var i = 0
+    while i < doc.scene.scripts.len() {
+        let slot = doc.scene.scripts[i]
+        if slot.source.len() > 0 {
+            out.push(SceneScript { uid: slot.uid, source: slot.source })
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn save_branch_scene(app: App, id: EntityId) -> App {
+    if entity_is_none(id) || !world_has(app.world, id) {
+        return app_set_notice(app, "Right-click an entity to save it as a scene")
+    }
+    let doc = entity_branch(app, id)
+    ensure_parent_dir(doc.scene.path)
+    let text = scene_write(doc.world, doc.scene.id, doc.scene.atlas_path, branch_scene_scripts(doc))
+    if !gui.write(doc.scene.path, text) {
+        return app_set_notice(app, "Could not write ${doc.scene.path}")
+    }
+    return app_set_notice(app, "Saved ${doc.scene.name} as a scene · ${doc.scene.path} · right-click > Instance Scene to reuse it")
+}
+
+// Instance Scene is the import side: read a saved scene, copy its entities and
+// script components into the live document, then land the selection on the
+// first copied entity. Copied entities get fresh uids so the two documents can
+// share one World without aliasing.
+fn instance_scene_file(app: App, path: String) -> App {
+    if path.len() == 0 {
+        return app_set_notice(app, "Instance Scene needs a scene path")
+    }
+    let text = gui.read(path)
+    if text.len() == 0 {
+        return app_set_notice(app, "No saved scene at ${path} · Save Branch as Scene first")
+    }
+    let loaded = scene_read(text)
+    if !loaded.ok {
+        return app_set_notice(app, "Instance failed · ${loaded.error}")
+    }
+    var world = app.world
+    var scripts = app.scene.scripts
+    var first = entity_none()
+    var copied_count = 0
+    var i = 0
+    while i < world_capacity(loaded.world) {
+        if loaded.world.pool.alive[i] {
+            let source_id = EntityId { index: i, generation: loaded.world.pool.generations[i] }
+            let copied = world_copy_entity(loaded.world, source_id, world, fx(2), false)
+            world = copied.world
+            copied_count = copied_count + 1
+            if entity_is_none(first) {
+                first = copied.id
+            }
+            let source_uid = world_uid(loaded.world, source_id)
+            let at = scene_script_index(loaded.scripts, source_uid)
+            if at >= 0 {
+                let source = loaded.scripts[at].source
+                let program = script_compile(source)
+                scripts.push(ScriptSlot { uid: world_uid(world, copied.id), source: source, program: program, state: script_state_new(program), started: false, note: "", caret: 0, anchor: 0, scroll: 0, mode: 0, pending: "", undo: [], undo_at: 0 })
+            }
+        }
+        i = i + 1
+    }
+    var scene = app.scene
+    scene.scripts = scripts
+    var next = app_set_scene(app, scene)
+    next = app_set_world(next, world)
+    if !entity_is_none(first) {
+        next = app_set_selected(next, first)
+    }
+    return app_set_notice(next, "Instanced ${scene_name_from_path(path)} · ${copied_count} entities · scripts ready to play")
+}
+
+fn find_entity_named(world: World, name: String) -> EntityId {
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] {
+            let id = EntityId { index: i, generation: world.pool.generations[i] }
+            if entity_name(world, id) == name {
+                return id
+            }
+        }
+        i = i + 1
+    }
+    return entity_none()
+}
+
+fn hierarchy_row_index(app: App, id: EntityId) -> Int {
+    var n = 0
+    var i = 0
+    while i < world_capacity(app.world) {
+        if app.world.pool.alive[i] {
+            if i == id.index {
+                return n
+            }
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn entity_context_menu(app: App, id: EntityId, x: Int, y: Int) -> App {
+    var tool = app.tool
+    tool.menu = 7
+    tool.ctx = 1
+    tool.ctx_entity = id
+    tool.ctx_x = x
+    tool.ctx_y = y
+    return app_set_selected(app_set_tool(app, tool), id)
+}
+
+fn ctx_menu_x(app: App) -> Int {
+    let w = menu_drop_w()
+    var high = left_w(app.panels) - w - 8
+    if high < 8 {
+        high = 8
+    }
+    return script_clamp(app.tool.ctx_x, 8, high)
+}
+
+fn ctx_menu_y(app: App) -> Int {
+    let h = menu_item_count(7) * menu_item_h() + 8
+    var high = drawer_y(app.panels) - h - 8
+    if high < body_y() + 4 {
+        high = body_y() + 4
+    }
+    return script_clamp(app.tool.ctx_y, body_y() + 4, high)
+}
+
+// Acceptance hooks drive the real hit tests instead of calling the actions.
+fn double_click_test(app: App, name: String) -> App {
+    let id = find_entity_named(app.world, name)
+    if entity_is_none(id) {
+        return app_set_notice(app, "Double-click test · no ${name}")
+    }
+    return handle_mouse_down_button(app, 60, hierarchy_row_y(hierarchy_row_index(app, id)) + 8, 1, 0, 2)
+}
+
+fn context_test(app: App, spec: String) -> App {
+    let parts = spec.split(",")
+    if parts.len() < 1 {
+        return app
+    }
+    let id = find_entity_named(app.world, parts[0].trim())
+    if entity_is_none(id) {
+        return app_set_notice(app, "Context menu test · no ${parts[0]}")
+    }
+    let y = hierarchy_row_y(hierarchy_row_index(app, id)) + 8
+    let opened = handle_mouse_down_button(app, 60, y, 2, 0, 1)
+    if opened.tool.menu != 7 || parts.len() < 2 {
+        return opened
+    }
+    let item = parse_int(parts[1].trim())
+    let item_y = ctx_menu_y(opened) + 4 + item * menu_item_h() + 6
+    return handle_mouse_down(opened, ctx_menu_x(opened) + 12, item_y)
+}
+
 fn menu_apply(app: App, menu: Int, item: Int) -> App {
     var next = app_set_menu(app, 0 - 1)
     if menu == 0 {
@@ -2742,6 +4046,23 @@ fn menu_apply(app: App, menu: Int, item: Int) -> App {
             return panel_toggle(next, 1)
         }
         return panel_toggle(next, 2)
+    }
+    if menu == 7 {
+        let id = next.tool.ctx_entity
+        if item == 0 {
+            return open_entity_scene(next, id)
+        }
+        if item == 1 {
+            return save_branch_scene(next, id)
+        }
+        if item == 2 {
+            let name = entity_name(next.world, id)
+            return instance_scene_file(next, "scenes/${scene_slug(name)}.nova")
+        }
+        if item == 3 {
+            return duplicate_selected(next)
+        }
+        return delete_selected(next)
     }
     return app_set_notice(next, "Nova Engine Studio ${app_version()} · pure Nova editor")
 }
@@ -3271,6 +4592,10 @@ fn handle_text(app: App, text: String) -> App {
     // The Script view owns typed text while it is the active view and no
     // inspector field is open.
     if app.tab == 2 && app.edit_field < 0 && text.len() > 0 {
+        // Vim normal mode has no text insertion: a printable key is a command.
+        if app_script_mode(app) == 1 {
+            return app
+        }
         return app_script_type(app, text)
     }
     if app.edit_field < 0 || text.len() == 0 {
@@ -3819,7 +5144,10 @@ fn menu_item_count(menu: Int) -> Int {
     if menu == 5 {
         return 4
     }
-    if menu == 2 || menu == 7 {
+    if menu == 7 {
+        return 5
+    }
+    if menu == 2 {
         return 1
     }
     return 0
@@ -3913,6 +5241,21 @@ fn menu_item_label(menu: Int, item: Int) -> String {
         }
         return "Drawer"
     }
+    if menu == 7 {
+        if item == 0 {
+            return "Open Scene"
+        }
+        if item == 1 {
+            return "Save Branch as Scene"
+        }
+        if item == 2 {
+            return "Instance Scene"
+        }
+        if item == 3 {
+            return "Duplicate"
+        }
+        return "Delete"
+    }
     return "About Nova Engine Studio"
 }
 
@@ -3963,8 +5306,12 @@ fn menu_item_at(app: App, x: Int, y: Int) -> Int {
     if menu < 0 {
         return 0 - 1
     }
-    let left = menu_drop_x(menu)
-    let top = menu_drop_y() + 4
+    var left = menu_drop_x(menu)
+    var top = menu_drop_y() + 4
+    if menu == 7 {
+        left = ctx_menu_x(app)
+        top = ctx_menu_y(app) + 4
+    }
     if x < left || x >= left + menu_drop_w() || y < top {
         return 0 - 1
     }
@@ -4139,8 +5486,12 @@ fn draw_menu(app: App, theme: gui.Theme) {
     if menu < 0 {
         return
     }
-    let x = menu_drop_x(menu)
-    let y = menu_drop_y()
+    var x = menu_drop_x(menu)
+    var y = menu_drop_y()
+    if menu == 7 {
+        x = ctx_menu_x(app)
+        y = ctx_menu_y(app)
+    }
     let w = menu_drop_w()
     let h = menu_item_count(menu) * menu_item_h() + 8
     gui.round_rect(x + 3, y + 3, w, h, 6, theme.bg_hard)
@@ -4439,7 +5790,14 @@ fn draw_script_view(app: App, theme: gui.Theme) {
     gui.rect(x, y, w, h, theme.bg)
     gui.clip(x, y, w, h)
     gui.text(x + 16, y + 12, "NOVASCRIPT", 10, theme.faint)
-    gui.text(x + w - 16 - gui.text_width("script view", 10), y + 12, "script view", 10, theme.faint)
+    var header_mode = "script view"
+    if app_script_mode(app) == 1 {
+        header_mode = "VIM NORMAL"
+    }
+    if app_script_mode(app) == 2 {
+        header_mode = "VIM INSERT"
+    }
+    gui.text(x + w - 16 - gui.text_width(header_mode, 10), y + 12, header_mode, 10, theme.faint)
 
     if entity_is_none(app.selected) || !world_has(app.world, app.selected) {
         gui.text(x + 16, y + 60, "No entity selected", 16, theme.muted)
@@ -4468,31 +5826,86 @@ fn draw_script_view(app: App, theme: gui.Theme) {
 
     let slot = app.scene.scripts[at]
     let lines = slot.source.split("\n")
-    let bottom = y + h - 88
-    var line_y = y + 62
-    var n = 0
+    let chars = slot.source.chars()
+    let cell = script_cell_w()
+    let bottom = script_bottom(app)
+    let vis = script_visible_lines(app)
+    let low = script_sel_low(slot)
+    let high = script_sel_high(slot)
+    let error_line = script_error_line(slot.program)
+    let caret_line = script_line_index(chars, slot.caret)
+    var line_y = script_first_line_y()
+    var n = slot.scroll
     while n < lines.len() && line_y < bottom {
         let text = lines[n]
-        let trimmed = text.trim()
-        var colour = theme.fg
-        if trimmed.starts_with("#") {
-            colour = theme.faint
-        } else if trimmed.starts_with("on ") {
-            colour = theme.accent
+        // Only the part of the line inside the selection is highlighted, so a
+        // multi-line selection is a continuous run across the wrapped lines.
+        let begin = script_line_begin(chars, n)
+        let len = script_line_len(chars, n)
+        var sel_from = begin
+        if low > sel_from {
+            sel_from = low
+        }
+        var sel_to = begin + len
+        if high < sel_to {
+            sel_to = high
+        }
+        if n == error_line {
+            gui.rect_alpha(x + 16, line_y - 3, w - 32, 15, theme.red, 34)
+        }
+        if sel_to > sel_from {
+            gui.rect(x + 54 + (sel_from - begin) * cell, line_y - 3, (sel_to - sel_from) * cell, 15, theme.selection)
         }
         var number = "${n + 1}"
         if n < 9 {
             number = " ${n + 1}"
         }
-        gui.mono(x + 22, line_y, number, 11, theme.faint)
-        gui.mono(x + 54, line_y, text, 11, colour)
-        line_y = line_y + 17
+        var number_colour = theme.faint
+        if n == caret_line {
+            number_colour = theme.fg_bright
+        }
+        if n == error_line {
+            number_colour = theme.red
+        }
+        gui.mono(x + 22, line_y, number, 11, number_colour)
+        script_draw_code(x + 54, line_y, text, theme)
+        line_y = line_y + script_line_h()
         n = n + 1
     }
-    // The editor appends at the end of the buffer, so the caret sits there.
-    if n > 0 {
-        var last = lines[n - 1]
-        gui.rect(x + 54 + gui.text_width(last, 11) + 2, line_y - 30, 2, 13, theme.accent)
+    // The caret is drawn only while its line is inside the visible window; the
+    // scroll follows it, so a move off-screen is always brought back. Vim
+    // normal mode draws a block caret over the character, insert mode a bar.
+    if lines.len() > 0 && caret_line >= slot.scroll && caret_line < slot.scroll + vis {
+        let caret_col = slot.caret - script_line_begin(chars, caret_line)
+        let caret_y = script_first_line_y() + (caret_line - slot.scroll) * script_line_h()
+        let caret_x = x + 54 + caret_col * cell
+        let matches = script_suggestions(slot)
+        if matches.len() > 0 {
+            let prefix = script_suggest_prefix(slot)
+            let ghost = script_slice(matches[0].chars(), prefix.chars().len(), matches[0].chars().len())
+            gui.mono(caret_x, caret_y, ghost, 11, theme.faint)
+        }
+        if slot.mode == 1 {
+            gui.rect(caret_x, caret_y - 3, cell, 15, theme.accent)
+            gui.mono(caret_x, caret_y, script_slice(chars, slot.caret, slot.caret + 1), 11, theme.bg)
+        } else {
+            gui.rect(caret_x, caret_y - 3, 2, 15, theme.fg_bright)
+        }
+        draw_script_suggestions(app, slot, caret_x, caret_y, theme)
+    }
+    // A thin scrollbar appears only when the source is taller than the window.
+    let total = script_text_lines(slot.source)
+    if total > vis {
+        let track_x = x + w - 10
+        let track_y = script_first_line_y()
+        let track_h = bottom - track_y - 4
+        gui.rect(track_x, track_y, 3, track_h, theme.bg_hard)
+        var thumb_h = track_h * vis / total
+        if thumb_h < 18 {
+            thumb_h = 18
+        }
+        let thumb_y = track_y + (track_h - thumb_h) * slot.scroll / (total - vis)
+        gui.rect(track_x, thumb_y, 3, thumb_h, theme.border_strong)
     }
     gui.clip_reset()
 
@@ -4503,12 +5916,29 @@ fn draw_script_view(app: App, theme: gui.Theme) {
     } else {
         gui.text(x + 16, footer_y, "ERROR · ${slot.program.error}", 11, theme.red)
     }
+    let caret_col = script_line_col(chars, slot.caret)
+    let status = "line ${caret_line + 1}:${caret_col + 1} · ${script_sel_size(slot)} selected · top line ${slot.scroll + 1}/${total}"
+    gui.text(x + w - 16 - gui.text_width(status, 10), footer_y, status, 10, theme.faint)
+    var mode_chip = "VIM OFF"
+    if slot.mode == 1 {
+        mode_chip = "NORMAL"
+    }
+    if slot.mode == 2 {
+        mode_chip = "INSERT"
+    }
+    gui.text(x + w - 28 - gui.text_width(status, 10) - gui.text_width(mode_chip, 10), footer_y, mode_chip, 10, if slot.mode == 0 { theme.faint } else { theme.accent })
     if slot.note.len() > 0 {
         gui.text(x + 16, footer_y + 20, "last run · ${slot.note}", 10, theme.muted)
     } else {
         gui.text(x + 16, footer_y + 20, "not run yet · Space plays and runs this script every fixed tick", 10, theme.faint)
     }
-    gui.text(x + 16, footer_y + 40, "type to append · Enter newline · ⌫ delete · ⌘K attach · Component > Remove Script · ⌘S saves", 10, theme.faint)
+    if slot.mode == 1 {
+        gui.text(x + 16, footer_y + 40, "VIM NORMAL · h j k l move · i a I A insert · o O open line · x delete · dd line · u undo · ⌘E off", 10, theme.faint)
+    } else if slot.mode == 2 {
+        gui.text(x + 16, footer_y + 40, "VIM INSERT · Esc normal · ⇥ accepts a suggestion · ⌘S saves", 10, theme.faint)
+    } else {
+        gui.text(x + 16, footer_y + 40, "click to place caret · ⇧←→ select · ⇥ accepts a suggestion · ⌘E vim mode · ⌘Z undo · ⌘S saves", 10, theme.faint)
+    }
 }
 
 fn draw_centre(app: App, theme: gui.Theme) {
@@ -4891,6 +6321,13 @@ fn handle_key(app: App, code: Int, mods: Int) -> App {
         return app_quit(app)
     }
     if command && code == 122 {
+        // In the Script view ⌘Z is the script's own undo, not the scene's.
+        if app.tab == 2 && app.edit_field < 0 && app_script_index(app, app.selected) >= 0 {
+            if shift {
+                return app_script_redo(app)
+            }
+            return app_script_undo(app)
+        }
         var next = app
         if next.edit_field >= 0 {
             next = app_set_edit(next, 0 - 1, "", false)
@@ -4933,7 +6370,19 @@ fn handle_key(app: App, code: Int, mods: Int) -> App {
         }
         return app
     }
+    if command && code == 101 && app.tab == 2 && app.edit_field < 0 {
+        return app_script_toggle_vim(app)
+    }
+    // Vim normal mode owns the plain keys: dd deletes a line instead of typing
+    // two letters, and every unbound key is a no-op rather than inserted text.
+    if !command && app.tab == 2 && app.edit_field < 0 && app_script_mode(app) == 1 && code != gui.key_escape() {
+        return app_script_normal_key(app, code)
+    }
     if code == gui.key_escape() {
+        // Esc always returns the script editor to NORMAL when Vim is on.
+        if app.tab == 2 && app.edit_field < 0 && app_script_mode(app) != 0 {
+            return app_script_escape(app)
+        }
         if app.tool.menu >= 0 {
             return app_set_menu(app, 0 - 1)
         }
@@ -4950,11 +6399,41 @@ fn handle_key(app: App, code: Int, mods: Int) -> App {
         if code == gui.key_enter() {
             return app_script_newline(app)
         }
-        if code == gui.key_backspace() || code == gui.key_delete() {
-            return app_script_backspace(app)
+        if code == gui.key_backspace() {
+            return app_script_delete(app, true)
+        }
+        if code == gui.key_delete() {
+            return app_script_delete(app, false)
         }
         if code == gui.key_tab() {
-            return app_script_type(app, "  ")
+            return app_script_tab(app)
+        }
+        if code == gui.key_left() {
+            return app_script_move(app, 0 - 1, shift)
+        }
+        if code == gui.key_right() {
+            return app_script_move(app, 1, shift)
+        }
+        if code == gui.key_up() {
+            return app_script_move_line(app, 0 - 1, shift)
+        }
+        if code == gui.key_down() {
+            return app_script_move_line(app, 1, shift)
+        }
+        if code == gui.key_home() {
+            return app_script_move_edge(app, false, shift)
+        }
+        if code == gui.key_end() {
+            return app_script_move_edge(app, true, shift)
+        }
+        if code == gui.key_page_up() {
+            return app_script_scroll(app, 1 - script_visible_lines(app))
+        }
+        if code == gui.key_page_down() {
+            return app_script_scroll(app, script_visible_lines(app) - 1)
+        }
+        if command && code == 97 {
+            return app_script_select_all(app)
         }
     }
     if command && code == 107 {
@@ -5332,7 +6811,7 @@ fn camera_test(app: App, spec: String) -> App {
     if kind == "pan" {
         mods = 2
     }
-    var next = handle_mouse_down_button(app, x, y, 2, mods)
+    var next = handle_mouse_down_button(app, x, y, 2, mods, 1)
     next = handle_drag(next, x + dx, y + dy)
     return handle_mouse_up(next, x + dx, y + dy)
 }
@@ -5419,14 +6898,14 @@ fn gizmo_test(app: App, spec: String) -> App {
 fn multi_test(app: App, spec: String) -> App {
     let row = parse_int(spec)
     let y = hierarchy_row_y(row) + 8
-    return handle_mouse_down_button(app, 60, y, 1, 2)
+    return handle_mouse_down_button(app, 60, y, 1, 2, 1)
 }
 
 fn handle_mouse_down(app: App, x: Int, y: Int) -> App {
-    return handle_mouse_down_button(app, x, y, 1, 0)
+    return handle_mouse_down_button(app, x, y, 1, 0, 1)
 }
 
-fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) -> App {
+fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int, clicks: Int) -> App {
     var app = app
     // A modal prompt swallows every click outside its buttons.
     if app.scene.confirm != 0 {
@@ -5441,6 +6920,13 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) ->
         if app.edit_field >= 0 {
             return app
         }
+    }
+    if app.tool.menu == 7 {
+        let ctx_item = menu_item_at(app, x, y)
+        if ctx_item >= 0 {
+            return menu_apply(app, 7, ctx_item)
+        }
+        app = app_set_menu(app, 0 - 1)
     }
     if app.tool.menu >= 0 {
         let item = menu_item_at(app, x, y)
@@ -5485,6 +6971,11 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) ->
     }
     if x >= script_tab_x(app.panels) && x < script_tab_x(app.panels) + 76 && y >= body_y() && y < body_y() + tabs_h() {
         return app_set_tab(app, 2)
+    }
+    // Inside the Script view the pointer places the caret; shift extends the
+    // existing selection from its anchor.
+    if app.tab == 2 && script_text_hit(app, x, y) {
+        return app_script_click(app, x, y, (mods / 2) % 2 == 1)
     }
     if x >= play_x(app.panels) && x < play_x(app.panels) + 30 && y >= tool_button_y() && y < tool_button_y() + 24 {
         return app_set_playing(app, true)
@@ -5558,6 +7049,12 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) ->
     if x >= 0 && x < left_w(app.panels) && y >= hierarchy_first_row() && y < hierarchy_first_row() + world_live_count(app.world) * hierarchy_row_h() {
         let picked = hierarchy_pick(app.world, app.panels, x, y)
         if !entity_is_none(picked) {
+            if button == 2 {
+                return entity_context_menu(app, picked, x, y)
+            }
+            if clicks >= 2 {
+                return open_entity_scene(app_set_selected(app, picked), picked)
+            }
             if shift {
                 return selection_toggle(app, picked)
             }
@@ -5618,6 +7115,19 @@ fn handle_mouse_up(app: App, x: Int, y: Int) -> App {
 }
 
 fn handle_scroll(app: App, x: Int, y: Int, delta: Int) -> App {
+    // The wheel scrolls the script buffer in the Script view and still zooms
+    // the camera in Scene; Game ignores both.
+    if app.tab == 2 && script_text_hit(app, x, y) && delta != 0 {
+        var step = delta / 20
+        if step == 0 {
+            if delta > 0 {
+                step = 1
+            } else {
+                step = 0 - 1
+            }
+        }
+        return app_script_scroll(app, 0 - step)
+    }
     return camera_scroll(app, x, y, delta)
 }
 
@@ -5634,7 +7144,7 @@ fn handle(app: App, event: gui.Event) -> App {
     if event.kind == gui.event_mouse_down() {
         // `code` is the click count; the button number is the delta slot, so a
         // right or middle press is not mistaken for a left one.
-        return handle_mouse_down_button(app, event.x, event.y, event.delta, event.mods)
+        return handle_mouse_down_button(app, event.x, event.y, event.delta, event.mods, event.code)
     }
     if event.kind == gui.event_drag() {
         return handle_drag(app, event.x, event.y)
@@ -5646,6 +7156,87 @@ fn handle(app: App, event: gui.Event) -> App {
         return handle_scroll(app, event.x, event.y, event.delta)
     }
     return app
+}
+
+// ---------- Script view test hooks ----------
+
+fn script_drop_prefix(text: String, prefix: String) -> String {
+    let chars = text.chars()
+    var i = prefix.chars().len()
+    var out = ""
+    while i < chars.len() {
+        out = out + chars[i]
+        i = i + 1
+    }
+    return out
+}
+
+// A comma-separated key spec ("selectall,left,shift-right") drives the same
+// handle_key path a live window uses, so caret and selection acceptance is not
+// a private call into the editor.
+fn script_keys_test(app: App, spec: String) -> App {
+    var app = app
+    for token in spec.split(",") {
+        let key = token.trim()
+        var shift = false
+        var name = key
+        if key.starts_with("shift-") {
+            shift = true
+            name = script_drop_prefix(key, "shift-")
+        }
+        var mods = 0
+        if shift {
+            mods = gui.mod_shift()
+        }
+        if name == "left" {
+            app = handle_key(app, gui.key_left(), mods)
+        } else if name == "right" {
+            app = handle_key(app, gui.key_right(), mods)
+        } else if name == "up" {
+            app = handle_key(app, gui.key_up(), mods)
+        } else if name == "down" {
+            app = handle_key(app, gui.key_down(), mods)
+        } else if name == "home" {
+            app = handle_key(app, gui.key_home(), mods)
+        } else if name == "end" {
+            app = handle_key(app, gui.key_end(), mods)
+        } else if name == "pageup" {
+            app = handle_key(app, gui.key_page_up(), mods)
+        } else if name == "pagedown" {
+            app = handle_key(app, gui.key_page_down(), mods)
+        } else if name == "enter" {
+            app = handle_key(app, gui.key_enter(), mods)
+        } else if name == "backspace" {
+            app = handle_key(app, gui.key_backspace(), mods)
+        } else if name == "delete" {
+            app = handle_key(app, gui.key_delete(), mods)
+        } else if name == "tab" {
+            app = handle_key(app, gui.key_tab(), mods)
+        } else if name == "selectall" {
+            app = handle_key(app, 97, gui.mod_command())
+        }
+    }
+    return app
+}
+
+// "col,line" clicks the text area through the real mouse hit test, so a click
+// that lands on the wrong character fails acceptance.
+fn script_click_test(app: App, spec: String) -> App {
+    let parts = spec.split(",")
+    if parts.len() < 2 {
+        return app
+    }
+    let col = parse_int(parts[0].trim())
+    let line = parse_int(parts[1].trim())
+    var row = line
+    let at = app_script_index(app, app.selected)
+    if at >= 0 {
+        row = line - app.scene.scripts[at].scroll
+    }
+    let cell = script_cell_w()
+    let x = centre_x(app.panels) + 54 + col * cell + cell / 2
+    let y = script_first_line_y() + row * script_line_h() + 8
+    return handle_mouse_down(app, x, y)
 }
 
 // ---------- entry ----------
@@ -5753,9 +7344,54 @@ fn main() {
             app = handle_mouse_down(app, doc_tab_x(parse_int(close_spec)) + doc_tab_w() - 16, doc_tab_y() + 10)
             app = confirm_env(app)
         }
+        let open_entity_spec = gui.env("NOVA_SCENE_OPEN_ENTITY")
+        if open_entity_spec.len() > 0 {
+            app = open_entity_scene(app, find_entity_named(app.world, open_entity_spec))
+        }
+        let double_spec = gui.env("NOVA_SCENE_DOUBLE")
+        if double_spec.len() > 0 {
+            app = double_click_test(app, double_spec)
+        }
+        let ctx_spec = gui.env("NOVA_SCENE_CTX")
+        if ctx_spec.len() > 0 {
+            app = context_test(app, ctx_spec)
+        }
+        let branch_spec = gui.env("NOVA_SCENE_BRANCH")
+        if branch_spec.len() > 0 {
+            app = save_branch_scene(app, find_entity_named(app.world, branch_spec))
+        }
+        let instance_spec = gui.env("NOVA_SCENE_INSTANCE")
+        if instance_spec.len() > 0 {
+            app = instance_scene_file(app, instance_spec)
+        }
+        let click_script = gui.env("NOVA_SCENE_SCRIPT_CLICK")
+        if click_script.len() > 0 {
+            app = script_click_test(app, click_script)
+        }
         let typed_script = gui.env("NOVA_SCENE_SCRIPT")
         if typed_script.len() > 0 {
             app = handle_text(app, typed_script)
+        }
+        let script_keys = gui.env("NOVA_SCENE_SCRIPT_KEYS")
+        if script_keys.len() > 0 {
+            app = script_keys_test(app, script_keys)
+        }
+        let vim_keys = gui.env("NOVA_SCENE_VIM_KEYS")
+        if vim_keys.len() > 0 {
+            app = script_vim_keys_test(app, vim_keys)
+        }
+        let typed_after = gui.env("NOVA_SCENE_SCRIPT_TYPE")
+        if typed_after.len() > 0 {
+            app = handle_text(app, typed_after)
+        }
+        let script_wheel = parse_int(gui.env("NOVA_SCENE_SCRIPT_WHEEL"))
+        if script_wheel != 0 {
+            app = handle_scroll(app, centre_x(app.panels) + 60, script_first_line_y() + 20, script_wheel)
+        }
+        // Save after the script edit, so acceptance can read the real source
+        // back out of a scene file instead of trusting the in-memory buffer.
+        if gui.env("NOVA_SCENE_SAVE_AFTER") == "1" {
+            app = save_scene(app)
         }
         let script_key = gui.env("NOVA_SCENE_SCRIPT_KEY")
         if script_key == "enter" {
@@ -5816,6 +7452,25 @@ fn main() {
             if app_script_program_ok(app) {
                 script_ok = 1
             }
+            var script_caret = 0 - 1
+            var script_anchor = 0 - 1
+            var script_selected = 0
+            var script_scroll = 0
+            var script_scroll_lines = 0
+            var script_line = 0 - 1
+            var script_col = 0 - 1
+            let slot_at = app_script_index(app, app.selected)
+            if slot_at >= 0 {
+                let slot = app.scene.scripts[slot_at]
+                let chars = slot.source.chars()
+                script_caret = slot.caret
+                script_anchor = slot.anchor
+                script_selected = script_sel_size(slot)
+                script_scroll = slot.scroll
+                script_scroll_lines = script_text_lines(slot.source)
+                script_line = script_line_index(chars, slot.caret)
+                script_col = script_line_col(chars, slot.caret)
+            }
             var viewport = "cpu"
             if app.metal != 0 {
                 viewport = "metal"
@@ -5849,7 +7504,7 @@ fn main() {
                 let ball_at = world_position(app.world, ball_entity)
                 ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
             }
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log}")
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} ball=${ball_text} scene=${app.scene.name} scene_path=${app.scene.path} scene_id=${app.scene.id} scripts=${app.scene.scripts.len()} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }

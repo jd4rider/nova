@@ -1,6 +1,6 @@
 # Nova Engine checkpoint
 
-Updated: 2026-11-29 (Dynamic pairs, a bounded test driver and viewport navigation)
+Updated: 2026-11-29 (Script view caret, selection and scrolling)
 Branch: `main`
 Master directive: owner-supplied 2026-11-26; tracked by `ROADMAP.md`.
 Working tree: uncommitted. Unrelated browser/GUI changes were present before
@@ -31,7 +31,10 @@ Play); **ENG-05.004 DONE** (dynamic-vs-dynamic 2D collision: `bbox_pair` plus a
 slot-ordered pair pass in `world_tick`); **ENG-X.005 DONE** (the test driver runs
 one test per process, so a suite no longer grows to gigabytes and is killed);
 **ENG-04.010 DONE** (right-drag orbit, middle-drag pan and wheel zoom decoded
-from the live event path, plus empty-space deselect). Studio 0.15.0.
+from the live event path, plus empty-space deselect); **ENG-06.002 DONE**
+(the Script view has a real caret, ⇧ selection, line/edge navigation, ⌘A,
+mouse placement, PageUp/PageDown and wheel scrolling with a scrollbar).
+Studio 0.16.0.
 
 ## Verified this session
 
@@ -42,7 +45,8 @@ from the live event path, plus empty-space deselect). Studio 0.15.0.
 | Physics/scene suite | `sh examples/physics-lab/tests/physics.sh` | 22 passed, 0 failed |
 | Studio acceptance | `sh examples/scene-gui/tests/shell.sh` | exit 0: every earlier group plus `docs=3 active=2` (8 entities, 2D) vs `docs=3 active=0` (7 entities, 3D) for two tabs, Cancel/Discard on a dirty tab, `scene_kind=1`/`2` templates, `script=attached script_ok=1`, 60 script ticks moving the Player to `1.97`, a typed compile error (`script_ok=0 script_error=unknown statement`), Remove Script, and a `nova-scene 5` script block reopened as an attached component |
 | Viewport navigation | `sh examples/scene-gui/tests/shell.sh` | exit 0: `rmb:80,-20` through `handle()` reaches the same `camera=8.90, 2.99, 5.19` as the direct orbit, `mmb:40,10` reaches the same `target=0.18, 0.45, -0.11` as the shift+right-drag pan with a byte-identical crop, and Game ignores both |
-| Studio install | `sh examples/scene-gui/install-macos.sh` | `/Applications/Nova Engine Studio.app` 0.15.0, `codesign --verify --strict` clean; the installed binary renders a 2880×1800 Script-tab capture with two scene tabs |
+| Script editor | `sh examples/scene-gui/tests/shell.sh` | exit 0: a click at line 3 column 3 lands at `script_line=2 script_col=2`; `down,down,end` reaches `3:12`; a ⇧ selection (`caret=4 anchor=2 selected=2`) changes the viewport crop at the identical caret; typing at caret 4 writes `# 3ZD component script:` into the saved scene; backspacing a one-character selection writes `# 3 component script:`; a 77-line buffer scrolls to `script_line=76` with a visible scrollbar, and ⌘A (`scroll=0`), PageDown and the wheel (`scroll=6`) move the top line |
+| Studio install | `sh examples/scene-gui/install-macos.sh` | `/Applications/Nova Engine Studio.app` 0.16.0, `codesign --verify --strict` clean; the installed binary renders a 2880×1800 Script-tab capture with two scene tabs |
 
 Rows for the Metal lab, soak and codegen are carried from earlier sessions;
 this session did not touch `runtime/metal.m`, `metal.nova` or the physics
@@ -81,24 +85,24 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   rects, bounded editor draw list, offscreen frame and shared BGRA buffer.
 - `examples/metal-lab` — quad, colour cube, lit cube and physics-camera
   acceptances with captures and sampled pixels.
-- `examples/scene-gui` — Studio 0.14.0: Unity-first panels plus a Godot-style
+- `examples/scene-gui` — Studio 0.16.0: Unity-first panels plus a Godot-style
   document strip (scene tabs with dirty dots and close boxes), per-tab World /
-  selection / camera / history / scripts, Scene/Game/Script views, NovaScript
-  attach/edit/remove with per-scene-kind templates, scripts ticking on Play,
-  scene save/open including script blocks, and the earlier toolbar, gizmos,
-  2D workspace, tilemap, sprite atlas, persisted layout, offscreen Metal
-  viewport and signed installer.
+  selection / camera / history / scripts, Scene/Game/Script views, a real
+  script editor (caret, ⇧ selection, ⌘A, click placement, PageUp/PageDown and
+  wheel scrolling, caret-following scrollbar), NovaScript attach/edit/remove
+  with per-scene-kind templates, scripts ticking on Play, scene save/open
+  including script blocks, and the earlier toolbar, gizmos, 2D workspace,
+  tilemap, sprite atlas, persisted layout, offscreen Metal viewport and signed
+  installer.
 - `examples/engine-lab` — 41-test engine suite; `examples/engine-soak` — 10k
   measured run.
 
 ## Exact next action
 
-1. Give the Script view a caret, selection and scrolling; today typing appends
-   at the end of the buffer.
-2. Grow NovaScript with functions, arrays, strings, `break`/`continue` and
+1. Grow NovaScript with functions, arrays, strings, `break`/`continue` and
    trig, then add signal-style hooks (area entered, timer) beyond the tick.
-3. Add prefabs and prefab references, then tile painting.
-4. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
+2. Add prefabs and prefab references, then tile painting.
+3. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
    should cross the ABI.
 
 ## Limits
@@ -114,9 +118,11 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   `break`/`continue`, or maths beyond `+ - * / %` and comparisons. Bindings are
   position/velocity/scale plus read-only `time`, `step`, `dt`/`delta` and
   `gravity`; there is no rotation, tag or component write.
-- The script editor appends at the end of the buffer: no caret movement,
-  selection, script undo or save-as-asset. Scripts run only while Play is on;
-  there is no per-script enable flag.
+- The script editor has caret, selection and scrolling but no script undo,
+  save-as-asset, syntax colouring beyond comments and `on` headers, or
+  horizontal scrolling for very long lines. There is no multi-caret and no
+  drag-select. Scripts run only while Play is on; there is no per-script
+  enable flag.
 - Scene kind is authored (0 3D, 1 2D, 2 tilemap) and drives the Attach Script
   template; it is not serialised, so a reopened 2D scene reports 2D rather than
   tilemap.

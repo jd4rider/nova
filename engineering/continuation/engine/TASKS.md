@@ -295,6 +295,26 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   (`scene_kind=1`/`2` templates, `script=attached script_ok=1`, 60 script ticks
   moving the Player to `1.97`, a typed compile error, Remove Script, and a
   save/reopen with the block intact). Installed as Studio 0.14.0.
+- **ENG-06.002 — Script view caret, selection and scrolling.** DONE.
+  The Script view is a real editor instead of an append-only buffer. Each
+  `ScriptSlot` now carries a caret, an anchor and a first-visible line; typing
+  inserts at the caret (replacing the selection), Enter and Tab insert, ⌫/⌦
+  delete one character or the selection, ←/→ move by character and ↑/↓ by line
+  keeping the column, Home/End go to the line edge, ⇧ extends, ⌘A selects all,
+  PageUp/PageDown and the wheel scroll, and the view follows the caret. A thin
+  scrollbar appears when the source is taller than the window. Clicks map their
+  row through the visible window and their column through the same mono cell
+  width the text is drawn with; ⇧-click extends. The status line reports
+  `line:col`, the selected character count and the top line. Acceptance:
+  `sh examples/scene-gui/tests/shell.sh` clicks line 3 column 3 and requires
+  `script_line=2 script_col=2`, navigates `selectall,left,down,down,end` to
+  `3:12`, compares the same caret with and without a ⇧ selection
+  (`caret=4 anchor=2 selected=2`) so the highlight must change the pixels,
+  types at caret 4 into the template and reads `# 3ZD component script:` back
+  out of the saved scene, backspaces a one-character selection to
+  `# 3 component script:`, and replaces the template with a 77-line buffer to
+  require `script_line=76` with a non-zero scroll; ⌘A returns `scroll=0`, and
+  the wheel at `-120` gives `scroll=6`. Installed as Studio 0.16.0.
 - **ENG-04.010 — Viewport navigation with the real buttons.** DONE. Two
   defects were behind "right-drag does nothing": `gui.m` puts the button number
   in the event's `delta` slot (the `code` slot is the click count) and the
@@ -431,8 +451,7 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
 
 ## Next action
 
-Give the Script view a caret, selection and scrolling, then grow NovaScript
-with functions, arrays, strings, `break`/`continue` and trig, followed by
-signal-style hooks beyond the tick. Prefabs and prefab references, then tile
-painting, remain the next content slices. Free panel docking and
+Grow NovaScript with functions, arrays, strings, `break`/`continue` and trig,
+followed by signal-style hooks beyond the tick. Prefabs and prefab references,
+then tile painting, remain the next content slices. Free panel docking and
 draggable/reorderable scene tabs remain later editor work.
