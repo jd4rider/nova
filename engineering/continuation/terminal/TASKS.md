@@ -125,8 +125,14 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 
 ## TERM-07 — TUI compatibility
 
-- TERM-07.001 — vim, less, top, tmux, SSH: **TODO**. Run each interactively
-  and record exact versions and failures.
+- TERM-07.001 — vim, less, top, tmux, SSH: **PARTIAL**. `term-ui.sh`'s `tui`
+  case drives each through a real zsh pty on macOS 27.0.1 (26A434, arm64):
+  `less 668` paints the file and `(END)` on the alternate screen and exits on
+  `q`; VIM 9.1 paints the file and status line and exits on `:q!`; macOS
+  `/usr/bin/top` runs interactively and exits on `q`; OpenSSH_10.3p1's
+  connection-refused failure paints and returns to the prompt. `tmux` is not
+  installed, there is no SSH server, and vim was not driven to edit/save, so
+  the gate stays PARTIAL.
 
 ## TERM-08 — Tabs and splits
 

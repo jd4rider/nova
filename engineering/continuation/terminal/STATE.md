@@ -2,12 +2,33 @@
 
 Updated: 2026-11-29
 Repository / branch: `nova` / `main`
-Active milestone: TERM-02 streaming parser
-Active task: TERM-07 interactive probes (vim/less/top/tmux/SSH)
+Active milestone: TERM-07 TUI compatibility
+Active task: TERM-07.001 (vim/less/top probed; tmux and a live SSH session
+still missing)
 Status: IN_PROGRESS — TERM-00 is VERIFIED; TERM-02.001–.003 are VERIFIED with
-a byte-split corpus and bounded OSC/DCS handling. The app has a collapsible
-session sidebar, extended key reporting (Shift+Enter), inline history
-suggestions and pty slot generations. `term-ui.sh` 112/0.
+a byte-split corpus and bounded OSC/DCS handling; vim, less, top and the SSH
+failure path now run through a real pty. The app has a collapsible session
+sidebar, extended key reporting (Shift+Enter), inline history suggestions and
+pty slot generations. `term-ui.sh` 120/0.
+
+## 2026-11-29 session — full-screen TUI probes
+
+- `examples/nova-term/tests/term-ui.sh` new `tui` case drives real programs
+  through a real zsh pty and asserts the screen after each one:
+  - `less 668`: alternate screen paints the file and `(END)`; `q` returns to
+    the shell, the primary screen and a working prompt.
+  - `vim 9.1 -u NONE` (VIM 9.1, 2024 Jan 02): alternate screen paints the
+    file and the one-line status; `:q!` + CR leaves it cleanly.
+  - `top -o cpu` (macOS `/usr/bin/top`): live interactive display, `q`
+    returns to the shell.
+  - `ssh` (OpenSSH_10.3p1): with no server listening, the failure line
+    `ssh: connect to host 127.0.0.1 port 22: Connection refused` paints on
+    the normal screen and the prompt returns.
+- No parser or renderer defect surfaced; no library change was needed. Suite
+  is `passed 120, failed 0` (112 before).
+- `tmux` is not installed on this host, so TERM-07.001 remains PARTIAL; the
+  SSH probe covers only the pre-session failure path because there is no
+  server to log in to. Vim was driven to paint and quit, not to edit a file.
 
 ## 2026-11-29 session — chunk invariance, bounded strings
 
@@ -213,8 +234,9 @@ suggestions and pty slot generations. `term-ui.sh` 112/0.
 
 - `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool build)`
   → `built …/target/nova/nova-term` after the chunk/OSC/DCS changes.
-- `sh examples/nova-term/tests/term-ui.sh` → `passed 112, failed 0`; the
-  `chunks` case covers 2,761 split parses and all malformed cases.
+- `sh examples/nova-term/tests/term-ui.sh` → `passed 120, failed 0`; the
+  `chunks` case covers 2,761 split parses and all malformed cases, and the
+  `tui` case drives less, vim, top and ssh through a real zsh pty.
 
 - `(cd examples/nova-tool && ../../bootstrap/nova build)` → built the current
   compiler tool.
@@ -279,8 +301,9 @@ suggestions and pty slot generations. `term-ui.sh` 112/0.
 - Shift+Enter is verified byte-for-byte through the parser and the encoder, but
   no live FreeBuff/opencode session was driven to confirm its own keybinding;
   the LF fallback is the compatibility claim that was checked.
-- Scripted tests cover the parser and one real shell, not interactive vim,
-  tmux, SSH or job control.
+- Scripted tests cover the parser, one real shell, and now less, vim, top and
+  the SSH failure path. tmux is not installed here; no live SSH session, vim
+  edit/save, job control, Ctrl-C/Ctrl-Z or password prompt has been exercised.
 - The installed bundle is ad-hoc signed, not Developer ID signed/notarized.
 - Rendering is CoreGraphics/CoreText into a CPU bitmap; there is no Metal or
   GPU path. Steady-state frames are 8–9 ms draw + 2–3 ms present, and input
@@ -290,8 +313,8 @@ suggestions and pty slot generations. `term-ui.sh` 112/0.
 
 ## Next exact action
 
-1. Run the TERM-07 interactive probes (less, top, tmux, SSH, vim) through a
-   real pty session and record exact versions and failures.
+1. Extend TERM-07.001 with a real vim edit/save (insert, ESC, `:wq`), tmux
+   where it is installed, and an SSH login to a reachable host.
 2. Add reflow on resize (TERM-04.002) or the find bar over `tm_find`
    (TERM-10.001) — both are now the largest gaps behind the parser.
 3. Keep the chunk corpus growing when a new sequence is learned; it already

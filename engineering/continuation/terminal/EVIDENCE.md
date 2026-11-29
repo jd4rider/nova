@@ -280,3 +280,32 @@ pending register from a 64 KB buffer is linear instead of quadratic.
 
 Not verified: DCS content is not interpreted (no sixel), and the OSC/DCS caps
 were exercised through the parser directly, not with a hostile live pty.
+
+## 2026-11-29 session — full-screen TUI probes (TERM-07.001)
+
+Host: macOS 27.0.1 (build 26A434), arm64. The app's script harness typed each
+command into a real zsh child on a real pty, waited, and dumped the parsed
+screen. The new permanent case is `tui` in `examples/nova-term/tests/term-ui.sh`.
+
+| Program | Observed |
+|---|---|
+| `less 668 (POSIX regular expressions)` | alternate screen shows `lessprobe` and `/tmp/… (END)`; `q` returns to the primary screen and the next `echo` runs |
+| `VIM - Vi IMproved 9.1 (2024 Jan 02)` with `-u NONE` | alternate screen shows `lessprobe`, `~` rows and `"/tmp/…" 1 line, 10 bytes`; `:q!` + CR returns cleanly |
+| macOS `/usr/bin/top` (`top -o cpu`, no version flag) | live interactive table with `Processes:` header; `q` returns cleanly |
+| `OpenSSH_10.3p1, LibreSSL 3.3.6` | no server on port 22: `ssh: connect to host 127.0.0.1 port 22: Connection refused` paints on the normal screen and the prompt returns |
+| `tmux` | not installed on this host; not probed |
+
+| Command | Result |
+|---|---|
+| `sh examples/nova-term/tests/term-ui.sh` | PASS: `passed 120, failed 0` (112 before) |
+| `tui` case | PASS: 8 assertions covering less open/quit, vim open/quit, top live/quit, ssh failure and prompt return |
+| `less /tmp/nvt-less.txt` (probe) | `TEXT[ … lessprobe / (END) ]`, then primary `echo after-less` → `after-less` |
+| `vim -u NONE /tmp/nvt-less.txt` (probe) | `TEXT[ lessprobe ~ … ]`, then `echo after-vim` → `after-vim` |
+| `top -l 1 -n 5` (probe) | header `Processes: 563 total …`, process rows, prompt returns |
+| `top -o cpu` (probe) | live rows, `q` returns, `echo after-top` → `after-top` |
+| `ssh -o BatchMode=yes -o ConnectTimeout=3 127.0.0.1 true` | `Connection refused` on the normal screen, prompt returns |
+
+No parser or renderer change was needed for these programs. The probe covers
+painting, query/reply handling, pty size, alternate-screen enter/leave and a
+plain text key reaching a full-screen child. It does not cover vim editing
+(insert/ESC/save), tmux, a live SSH session, or job control.

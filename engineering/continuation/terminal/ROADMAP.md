@@ -7,12 +7,12 @@ Status vocabulary: `TODO`, `READY`, `IN_PROGRESS`, `PARTIAL`, `BLOCKED`,
 |---|---|---|---|
 | TERM-00 | Existing implementation audit | VERIFIED | `AUDIT.md`; build, install, launch and 15/0 UI tests recorded in `EVIDENCE.md` |
 | TERM-01 | PTY lifecycle | PARTIAL | Real `/bin/zsh` under a POSIX pty; child slave gets `TIOCSWINSZ` (`stty size` 34x133), resize and SIGHUP, exit status; job control not yet scripted |
-| TERM-02 | Streaming parser | PARTIAL | ESC/CSI/OSC state machine with chunk-preserving state; DSR/DA/size replies added; DCS, split-byte and malformed-input fixtures remain |
+| TERM-02 | Streaming parser | PARTIAL | ESC/CSI/OSC state machine with chunk-preserving state and DSR/DA/size replies; a byte-split corpus pins chunk invariance, and oversized/malformed OSC, DCS, APC, PM and SOS recover with bounded payloads |
 | TERM-03 | Screen state | PARTIAL | Primary/alternate screens, cursor, scrolling, eras, regions, insert/delete, SGR 16/256/truecolor; origin/autowrap/app-cursor/focus modes remain |
 | TERM-04 | Scrollback and Unicode | PARTIAL | 2000-line ring, fixed 512-mark ring, 96-cell draw runs; no reflow, no grapheme-aware selection, no wide-cell policy |
 | TERM-05 | Input | PARTIAL | Arrow/Home/End/Delete/F-keys, Ctrl/Option mapping, paste, scrollback keys, left-button mouse press/release/drag/wheel in X10/SGR; no right/middle, IME automation or host-click fixture |
 | TERM-06 | Rendering | PARTIAL | Immediate-mode grid, runs, dirty-frame loop, Retina via host, software fallback; no GPU path, no glyph atlas, no measured benchmarks |
-| TERM-07 | TUI compatibility | TODO | Not yet exercised against vim, less, top, tmux or SSH |
+| TERM-07 | TUI compatibility | PARTIAL | less, vim, top and the SSH failure path paint, quit and return through a real pty (`tui` case); tmux is not installed, no live SSH login and no vim edit/save |
 | TERM-08 | Tabs and splits | PARTIAL | Up to 8 tabs with close/new/select and independent ptys; no split panes, no multiple windows |
 | TERM-09 | Profiles and settings | TODO | Theme toggle and font cycling are in memory only; no persisted profiles |
 | TERM-10 | Search and navigation | PARTIAL | Literal find over scrollback and prompt rail marks; no find bar UI or regex, no OSC 8 links |
@@ -30,9 +30,11 @@ Status vocabulary: `TODO`, `READY`, `IN_PROGRESS`, `PARTIAL`, `BLOCKED`,
 TERM-00 audit is complete and the critical core defects found by it are
 repaired: shared list writes in the screen buffer now persist, scripted ESC
 bytes are real control bytes, pty winsize reaches the child, mouse reporting
-covers the left button, and DSR/DA replies unblock vim-style probes. The next
-slice is TERM-02.001 parser chunk-invariance fixtures, because every later
-screen and TUI claim depends on it.
+covers the left button, and DSR/DA replies unblock vim-style probes. The parser
+gate is now verified: chunk invariance, malformed input and bounded control
+strings pass. The next slice is TERM-07: less, vim, top and the SSH failure
+path paint and return through a real pty; tmux, a live SSH login and a vim
+edit/save remain unexercised.
 
 ## Gates
 

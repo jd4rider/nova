@@ -307,6 +307,57 @@ chunks
 SCRIPT
 run_case chunks "$WORK/chunks.txt"
 
+# Full-screen programs are the compatibility gate. Drive each one through a
+# real zsh pty: less and vim must paint their alternate screen and leave it,
+# top must run interactively and quit on `q`, and ssh must report its failure
+# on the normal screen. The file is written by the child shell itself.
+cat > "$WORK/tui.txt" <<SCRIPT
+wait 1200
+type printf 'lessprobe\\n' > $WORK/tui-less.txt
+enter
+wait 500
+type less $WORK/tui-less.txt
+enter
+wait 1200
+assert_has lessprobe
+type q
+wait 600
+type echo after-less
+enter
+wait 800
+assert_has after-less
+type vim -u NONE $WORK/tui-less.txt
+enter
+wait 1800
+assert_has lessprobe
+type :q!
+enter
+wait 900
+type echo after-vim
+enter
+wait 800
+assert_has after-vim
+type top -o cpu
+enter
+wait 2500
+assert_has Processes:
+type q
+wait 800
+type echo after-top
+enter
+wait 800
+assert_has after-top
+type ssh -o BatchMode=yes -o ConnectTimeout=3 127.0.0.1 true
+enter
+wait 2000
+assert_has refused
+type echo after-ssh
+enter
+wait 800
+assert_has after-ssh
+SCRIPT
+run_case tui "$WORK/tui.txt"
+
 cat > "$WORK/home.txt" <<'SCRIPT'
 assert_home
 SCRIPT
