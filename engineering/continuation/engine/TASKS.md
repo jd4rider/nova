@@ -151,6 +151,18 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   headless capture can target a new nested folder without a shell `mkdir`.
   Acceptance: `tests/shell.sh` saves `target/nested/capture/shell.png`, asserts
   `saved=true` and the file exists; the Scene/Game checks remain green.
+- **ENG-X.005 — Bounded `nova test` driver.** DONE. The compiler keeps a large
+  arena alive for every build and nothing reclaims it, so the test driver
+  compiled every test into one address space: the 55-test engine suite reached
+  6.3 GB and macOS SIGKILLed it (exit 137) before the summary, which earlier
+  sessions recorded as an unexplained flake. `nt_test_command` now re-executes
+  itself once per test (`nova test --one <file> <name> <index>`) and the parent
+  no longer expands or compiles anything, so each AST and IR dies with its
+  child. Acceptance: `cd examples/engine-lab &&
+  ../../examples/nova-tool/target/nova/nova-tool test` reports `55 passed,
+  0 failed` on four consecutive runs with the driver's peak RSS at 8-9 MB (was
+  6.3 GB and killed); `sh examples/nova-tool/tests/codegen.sh` reports
+  `passed 264, failed 0`; a filtered run still builds in place.
 
 ## ENG-04 — Editor shell
 
@@ -283,6 +295,20 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   (`scene_kind=1`/`2` templates, `script=attached script_ok=1`, 60 script ticks
   moving the Player to `1.97`, a typed compile error, Remove Script, and a
   save/reopen with the block intact). Installed as Studio 0.14.0.
+- **ENG-04.010 — Viewport navigation with the real buttons.** DONE. Two
+  defects were behind "right-drag does nothing": `gui.m` puts the button number
+  in the event's `delta` slot (the `code` slot is the click count) and the
+  Studio decoded `code`, so a live right press arrived as a left click and
+  selected the entity under the cursor; and AppKit's `otherMouseDown:` was
+  never implemented, so a middle drag never reached Nova. `handle()` now reads
+  the button from `event.delta`, `gui.m` emits `otherMouseDown:`,
+  `otherMouseUp:` and `otherMouseDragged:` with button 3 plus a matching
+  `rightMouseUp:`, and `camera_drag_mode` pans on the middle button in both
+  workspaces while the right button keeps orbiting (`Shift`+right and
+  `Option`+right pan). `rmb:`/`mmb:` test kinds build a real `gui.Event` and go
+  through `handle()` → `handle_drag` → `handle_mouse_up`, so the decoding is
+  covered by acceptance, not only by a direct call to the handler. Clicking
+  empty space still clears the selection. Installed as Studio 0.15.0.
 
 ## ENG-05 — 2D vertical slice
 
@@ -334,6 +360,21 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   `nova-scene 3` file with 20 fields, and a reopened tilemap scene with 39
   entities, 39 colliders, 39 sprites and a byte-identical viewport crop.
   Installed as 0.12.0.
+- **ENG-05.004 — Dynamic-vs-dynamic 2D collision.** DONE.
+  `collide.nova` gained `bbox_pair`, which takes two dynamic boxes and returns
+  both corrected positions and velocities: the overlap is measured on each
+  axis, the shallower axis is the contact normal, both bodies move out by half
+  the penetration (the odd unit goes to `b`, so the pair ends exactly
+  touching), and an equal-mass impulse with the smaller of the two restitutions
+  exchanges the normal velocity. A pair already moving apart is separated but
+  keeps its velocities, so a bounce cannot reverse itself. `world_tick` runs
+  one pair pass in slot order after the static pass, which means a scene with a
+  single dynamic body takes exactly the previous path and a scene with none is
+  untouched. Acceptance: `engine_test.nova::dynamic_pair_separates_and_exchanges`
+  (100% restitution swaps 2/-1, 0% merges both at 1, a separating pair keeps
+  its velocities, a vertical overlap resolves on Y, touching and missing pairs
+  report no hit) and `::dynamic_bodies_bounce_off_each_other` (two 1 m bodies
+  close a 3 m gap, leave with each other's speed and end on their own sides).
 - **ENG-05.001 — Studio 2D workspace.** DONE. File > New 2D Scene builds a real
   eight-entity World — paddle, ball and six bricks as flat plates — and switches
   the centre view to an orthographic XY camera built from `mat4_ortho` over a
@@ -392,6 +433,6 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
 
 Give the Script view a caret, selection and scrolling, then grow NovaScript
 with functions, arrays, strings, `break`/`continue` and trig, followed by
-signal-style hooks beyond the tick. Prefabs, prefab references, tile painting
-and dynamic-vs-dynamic 2D collision remain the next content slices. Free panel
-docking and draggable/reorderable scene tabs remain later editor work.
+signal-style hooks beyond the tick. Prefabs and prefab references, then tile
+painting, remain the next content slices. Free panel docking and
+draggable/reorderable scene tabs remain later editor work.

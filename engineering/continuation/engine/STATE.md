@@ -1,6 +1,6 @@
 # Nova Engine checkpoint
 
-Updated: 2026-11-29 (Scene tabs and NovaScript)
+Updated: 2026-11-29 (Dynamic pairs, a bounded test driver and viewport navigation)
 Branch: `main`
 Master directive: owner-supplied 2026-11-26; tracked by `ROADMAP.md`.
 Working tree: uncommitted. Unrelated browser/GUI changes were present before
@@ -27,16 +27,22 @@ camera, undo history, dirty flag and scripts; New/Open open a tab; closing a
 dirty tab prompts); **ENG-06.001 DONE** (NovaScript core: lexer, expression and
 block compiler, budgeted VM over the `World` setters, Godot lifecycle headers,
 per-scene-kind templates, Script view editing real source, scripts ticking on
-Play). Studio 0.14.0.
+Play); **ENG-05.004 DONE** (dynamic-vs-dynamic 2D collision: `bbox_pair` plus a
+slot-ordered pair pass in `world_tick`); **ENG-X.005 DONE** (the test driver runs
+one test per process, so a suite no longer grows to gigabytes and is killed);
+**ENG-04.010 DONE** (right-drag orbit, middle-drag pan and wheel zoom decoded
+from the live event path, plus empty-space deselect). Studio 0.15.0.
 
 ## Verified this session
 
 | Check | Command | Result |
 |---|---|---|
-| Engine tests | `cd examples/engine-lab && ../../bootstrap/nova test <name>` | All 39 `engine_test.nova` tests pass, including the 4 new NovaScript tests and the script blocks in the scene-file tests; `nova test novascript` → 4 passed, 0 failed and `nova test scene_file` → 2 passed, 0 failed. The unfiltered `nova test` run is SIGKILLed by the OS late in the driver loop (after the last test prints `ok`, before the summary), with or without the untracked `effects_test.nova` present; no test fails, and the 14 `effects_test.nova` builds still stop on the untracked `audio.nova` (`index assignment requires a mutable list variable`). Both are pre-existing and untouched |
+| Engine tests | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` | `55 passed, 0 failed` (41 `engine_test.nova` + 14 `effects_test.nova`) on four consecutive runs, including the two new collision tests. The run is no longer SIGKILLed: the driver re-executes itself per test and its peak RSS is 8-9 MB, against 6.3 GB for the previous in-process driver |
+| Test driver, codegen suite | `sh examples/nova-tool/tests/codegen.sh` | `passed 264, failed 0` through the per-test child driver |
 | Physics/scene suite | `sh examples/physics-lab/tests/physics.sh` | 22 passed, 0 failed |
 | Studio acceptance | `sh examples/scene-gui/tests/shell.sh` | exit 0: every earlier group plus `docs=3 active=2` (8 entities, 2D) vs `docs=3 active=0` (7 entities, 3D) for two tabs, Cancel/Discard on a dirty tab, `scene_kind=1`/`2` templates, `script=attached script_ok=1`, 60 script ticks moving the Player to `1.97`, a typed compile error (`script_ok=0 script_error=unknown statement`), Remove Script, and a `nova-scene 5` script block reopened as an attached component |
-| Studio install | `sh examples/scene-gui/install-macos.sh` | `/Applications/Nova Engine Studio.app` 0.14.0, `codesign --verify --strict` clean; the installed binary renders a 2880×1800 Script-tab capture with two scene tabs |
+| Viewport navigation | `sh examples/scene-gui/tests/shell.sh` | exit 0: `rmb:80,-20` through `handle()` reaches the same `camera=8.90, 2.99, 5.19` as the direct orbit, `mmb:40,10` reaches the same `target=0.18, 0.45, -0.11` as the shift+right-drag pan with a byte-identical crop, and Game ignores both |
+| Studio install | `sh examples/scene-gui/install-macos.sh` | `/Applications/Nova Engine Studio.app` 0.15.0, `codesign --verify --strict` clean; the installed binary renders a 2880×1800 Script-tab capture with two scene tabs |
 
 Rows for the Metal lab, soak and codegen are carried from earlier sessions;
 this session did not touch `runtime/metal.m`, `metal.nova` or the physics
@@ -54,7 +60,8 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   core, component storage, fixed tick, interpolation, trace hash, camera,
   2D collider, sprite and stable-entity-id columns.
 - `libraries/nova-engine/src/collide.nova` — Q16.16 swept AABB with axis entry
-  and exit, contact resolution and restitution.
+  and exit, contact resolution and restitution; `bbox_pair` resolves two
+  dynamic boxes along the shallower axis with an equal-mass impulse.
 - `libraries/nova-engine/src/tilemap.nova` — deterministic `nova-tiles 1`
   asset and a builder that spawns static collider tiles and dynamic spawns.
 - `libraries/nova-engine/src/sprite.nova` — deterministic `nova-atlas 1` asset:
@@ -81,7 +88,7 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   scene save/open including script blocks, and the earlier toolbar, gizmos,
   2D workspace, tilemap, sprite atlas, persisted layout, offscreen Metal
   viewport and signed installer.
-- `examples/engine-lab` — 39-test engine suite; `examples/engine-soak` — 10k
+- `examples/engine-lab` — 41-test engine suite; `examples/engine-soak` — 10k
   measured run.
 
 ## Exact next action
@@ -90,8 +97,7 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
    at the end of the buffer.
 2. Grow NovaScript with functions, arrays, strings, `break`/`continue` and
    trig, then add signal-style hooks (area entered, timer) beyond the tick.
-3. Add prefabs and prefab references, then tile painting and dynamic-vs-dynamic
-   2D collision.
+3. Add prefabs and prefab references, then tile painting.
 4. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
    should cross the ABI.
 
@@ -119,10 +125,16 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   not persisted across restart.
 - The gizmo is three screen-space lines with square tips: no rotation rings,
   per-axis scale handles or plane handles.
+- Viewport navigation is right-drag orbit, middle-drag pan, wheel zoom and
+  `Shift`+right-drag pan (2D: any drag pans). There is no cursor-centred zoom,
+  no drag threshold and no numeric camera field.
 - 2D sprites come from a hand-written `nova-atlas 1` asset and its PNG; there
   is no file picker, importer UI, atlas editor or tile painting.
-- Collision is dynamic-vs-static only; dynamic pairs do not resolve against
-  each other. The physics field is a 2D X/Y plane at fixed Z.
+- Collision resolves dynamic-vs-static in the sweep and dynamic-vs-dynamic in
+  one post-integration pass. The pair impulse is equal-mass: scale is not
+  treated as mass, there is no rotation or friction, and a separated body can
+  be pushed back into a wall by its partner for one tick. The physics field is
+  a 2D X/Y plane at fixed Z.
 - One directional light and one texture slot; no shadows, multiple lights,
   smooth normals or material system.
 - The Metal host owns exactly one session; no MSAA, GPU timing, mipmaps or

@@ -49,6 +49,8 @@ MENU_WINDOW=target/editor-menu-window.png
 CAM_ORBIT=target/editor-camera-orbit.png
 CAM_PAN=target/editor-camera-pan.png
 CAM_ZOOM=target/editor-camera-zoom.png
+CAM_MMB=target/editor-camera-mmb.png
+CAM_RMB=target/editor-camera-rmb.png
 CAM_GAME=target/editor-camera-game.png
 CAM_FOCUS=target/editor-camera-focus.png
 CAM_FRONT=target/editor-camera-front.png
@@ -86,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.14.0"
+echo "$OUT" | grep -q "version=0.15.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -312,12 +314,27 @@ echo "$ORBIT_OUT" | grep -q "camera=8.90, 2.99, 5.19"
 PAN_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_CAMERA="pan:40,10" NOVA_SCENE_SHOT="$CAM_PAN" ./target/nova/scene-gui)
 echo "$PAN_OUT"
 echo "$PAN_OUT" | grep -q "target=0.18, 0.45, -0.11"
+# A middle drag is a pan too, and it arrives through the live event path: the
+# button number rides in the delta slot, so the target must match the
+# shift-right-drag pan exactly.
+# A right press through the live event path must orbit, not select: the button
+# number is decoded from the event, never assumed.
+RMB_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_CAMERA="rmb:80,-20" NOVA_SCENE_SHOT="$CAM_RMB" ./target/nova/scene-gui)
+echo "$RMB_OUT"
+echo "$RMB_OUT" | grep -q "camera=8.90, 2.99, 5.19"
+MMB_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_CAMERA="mmb:40,10" NOVA_SCENE_SHOT="$CAM_MMB" ./target/nova/scene-gui)
+echo "$MMB_OUT"
+echo "$MMB_OUT" | grep -q "target=0.18, 0.45, -0.11"
 ZOOM_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_CAMERA="zoom:120" NOVA_SCENE_SHOT="$CAM_ZOOM" ./target/nova/scene-gui)
 echo "$ZOOM_OUT"
 echo "$ZOOM_OUT" | grep -q "camera_distance=9.96"
 
 crop_view "$CAM_ORBIT" target/camera-orbit-view
 crop_view "$CAM_PAN" target/camera-pan-view
+crop_view "$CAM_MMB" target/camera-mmb-view
+cmp -s target/camera-mmb-view.bmp target/camera-pan-view.bmp || { echo "shell: middle-drag pan did not match the right-drag pan" >&2; exit 1; }
+crop_view "$CAM_RMB" target/camera-rmb-view
+cmp -s target/camera-rmb-view.bmp target/camera-orbit-view.bmp || { echo "shell: a live right press did not match the right-drag orbit" >&2; exit 1; }
 crop_view "$CAM_ZOOM" target/camera-zoom-view
 if cmp -s target/base-view.bmp target/camera-orbit-view.bmp; then echo "shell: orbit did not change the Scene view" >&2; exit 1; fi
 if cmp -s target/base-view.bmp target/camera-pan-view.bmp; then echo "shell: pan did not change the Scene view" >&2; exit 1; fi

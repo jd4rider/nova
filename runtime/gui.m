@@ -636,7 +636,29 @@ nova_str nova_gui_marked_text(void) {
 
 - (void)rightMouseDown:(NSEvent *)event {
     NSPoint point = [self nova_point:event];
-    nova_gui_emit(NOVA_GUI_MOUSE_DOWN, 0, (int64_t)point.x, (int64_t)point.y, nova_gui_modifiers(event.modifierFlags), 2);
+    nova_gui_emit(NOVA_GUI_MOUSE_DOWN, 1, (int64_t)point.x, (int64_t)point.y, nova_gui_modifiers(event.modifierFlags), 2);
+}
+
+- (void)rightMouseUp:(NSEvent *)event {
+    NSPoint point = [self nova_point:event];
+    nova_gui_emit(NOVA_GUI_MOUSE_UP, 0, (int64_t)point.x, (int64_t)point.y, nova_gui_modifiers(event.modifierFlags), 2);
+}
+
+/* The middle button pans in both workspaces, the way Godot and Unity navigate
+ * a viewport. The button number rides in the delta slot, so `code` stays the
+ * click count and a middle double-click still reads as two. */
+- (void)otherMouseDown:(NSEvent *)event {
+    NSPoint point = [self nova_point:event];
+    nova_gui_emit(NOVA_GUI_MOUSE_DOWN, 1, (int64_t)point.x, (int64_t)point.y, nova_gui_modifiers(event.modifierFlags), 3);
+}
+
+- (void)otherMouseUp:(NSEvent *)event {
+    NSPoint point = [self nova_point:event];
+    nova_gui_emit(NOVA_GUI_MOUSE_UP, 0, (int64_t)point.x, (int64_t)point.y, nova_gui_modifiers(event.modifierFlags), 3);
+}
+
+- (void)otherMouseDragged:(NSEvent *)event {
+    [self mouseDragged:event];
 }
 
 - (void)mouseMoved:(NSEvent *)event {

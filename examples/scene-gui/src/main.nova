@@ -28,7 +28,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.14.0"
+    return "0.15.0"
 }
 
 fn menu_h() -> Int {
@@ -1662,6 +1662,11 @@ fn camera_drag_mode(tab: Int, button: Int, mods: Int) -> Int {
     }
     let shift = (mods / 2) % 2 == 1
     let option = (mods / 4) % 2 == 1
+    // The middle button pans, the way Godot and Unity both navigate a
+    // viewport; the right button orbits and ⇧/⌥ with it pans.
+    if button == 3 {
+        return 2
+    }
     if button == 2 {
         if shift {
             return 2
@@ -1731,7 +1736,7 @@ fn camera_finish_drag(app: App) -> App {
     if tool.dim == 1 {
         return app_set_notice(app_set_tool(app, tool), "2D camera · drag pans · scroll zooms")
     }
-    return app_set_notice(app_set_tool(app, tool), "Scene camera · RMB orbit · ⇧RMB pan · scroll zoom")
+    return app_set_notice(app_set_tool(app, tool), "Scene camera · RMB orbit · MMB pan · ⇧RMB pan · wheel zoom")
 }
 
 fn camera_scroll(app: App, x: Int, y: Int, delta: Int) -> App {
@@ -4417,7 +4422,7 @@ fn draw_viewport(app: App, theme: gui.Theme) {
     } else if app.tool.dim == 1 {
         gui.text(x + 14, y + h - 24, "2D · drag pans · arrows fly · F focus · scroll zoom · L local/world", 10, theme.faint)
     } else {
-        gui.text(x + 14, y + h - 24, "RMB orbit · ⇧RMB pan · scroll zoom · F focus · arrows fly", 10, theme.faint)
+        gui.text(x + 14, y + h - 24, "RMB orbit · MMB pan · ⇧RMB pan · wheel zoom · F focus · arrows fly", 10, theme.faint)
     }
 }
 
@@ -5302,6 +5307,27 @@ fn camera_test(app: App, spec: String) -> App {
     }
     let dx = parse_int(args[0])
     let dy = parse_int(args[1])
+    if kind == "rmb" || kind == "mmb" {
+        // The live path: the button number rides in the event's delta slot
+        // exactly as AppKit delivers it, so a regression in that wiring (a
+        // right click read as a left one) fails here instead of only in a
+        // hand test.
+        var button = 2
+        if kind == "mmb" {
+            button = 3
+        }
+        let press = Event {
+            kind: gui.event_mouse_down(),
+            code: 1,
+            x: x,
+            y: y,
+            mods: 0,
+            delta: button,
+        }
+        var mmb = handle(app, press)
+        mmb = handle_drag(mmb, x + dx, y + dy)
+        return handle_mouse_up(mmb, x + dx, y + dy)
+    }
     var mods = 0
     if kind == "pan" {
         mods = 2
@@ -5606,7 +5632,9 @@ fn handle(app: App, event: gui.Event) -> App {
         return app_quit(app)
     }
     if event.kind == gui.event_mouse_down() {
-        return handle_mouse_down_button(app, event.x, event.y, event.code, event.mods)
+        // `code` is the click count; the button number is the delta slot, so a
+        // right or middle press is not mistaken for a left one.
+        return handle_mouse_down_button(app, event.x, event.y, event.delta, event.mods)
     }
     if event.kind == gui.event_drag() {
         return handle_drag(app, event.x, event.y)

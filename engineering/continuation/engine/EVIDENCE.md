@@ -1146,3 +1146,40 @@ velocity write can produce.
 Installed Studio 0.14.0: `codesign --verify --strict` clean, and the installed
 binary rendered a 2880×1800 Script-tab capture with two scene tabs
 (`dist/preview-installed-0.14-script.png`).
+
+## Viewport navigation on the live event path (ENG-04.010)
+
+Session 19, 2026-11-29. Owner report: "should be able to click on the scene and
+right click and pan around and move around the scene". Right-drag orbit and
+shift-right-drag pan were painted and previously proven, so the report pointed
+at the event plumbing. It did: `nova_gui_emit(kind, code, x, y, mods, delta)`
+stores the click count in `code` and the button number in `delta`, and the
+Studio passed `event.code` to `handle_mouse_down_button`, so every live right
+press was decoded as button 1 (left) and selected the entity under the cursor.
+The old acceptance test called `handle_mouse_down_button(app, x, y, 2, mods)`
+directly and never exercised the decoding. The middle button had no AppKit
+handler at all.
+
+```
+$ cd examples/scene-gui && ../../examples/nova-tool/target/nova/nova-tool build
+built .../target/nova/scene-gui
+$ sh tests/shell.sh
+...
+shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo,
+group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene
+save/open, camera component, scene tabs and NovaScript checks passed
+$ echo $?
+0
+```
+
+New acceptance, all through `handle()` with a constructed `gui.Event`:
+
+| Case | Required |
+|---|---|
+| `NOVA_SCENE_CAMERA=rmb:80,-20` | `camera=8.90, 2.99, 5.19`, crop identical to the direct right-drag orbit |
+| `NOVA_SCENE_CAMERA=mmb:40,10` | `target=0.18, 0.45, -0.11`, crop byte-identical to the `shift`+right-drag pan |
+| `NOVA_SCENE_CLICK=game` + any camera input | Game crop unchanged |
+
+Both configurations also run through `crop_view`, so a handler that accepted
+the press but never moved the camera fails on the pixels rather than on a log
+line. Studio 0.15.0 installed; `codesign --verify --strict` clean.
