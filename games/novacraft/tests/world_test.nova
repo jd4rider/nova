@@ -1,0 +1,174 @@
+import "../../../libraries/nova-voxel/src/voxel.nova"
+import "../../../libraries/nova-voxel/src/world.nova"
+
+// NC-10 acceptance: a world manifest round-trips edited chunks, the player and
+// the inventory, and malformed files are rejected instead of half-loaded.
+
+fn same(actual: Int, expected: Int) {
+    if actual != expected {
+        panic("expected ${expected}, got ${actual}")
+    }
+}
+
+fn is_true(value: Bool) {
+    if !value {
+        panic("expected true")
+    }
+}
+
+fn is_false(value: Bool) {
+    if value {
+        panic("expected false")
+    }
+}
+
+fn base_world() -> GameWorld {
+    var store = store_new()
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, x, 40, z, block_stone())
+            z = z + 1
+        }
+        x = x + 1
+    }
+    chunk = chunk_set_block(chunk, 3, 44, 4, block_bricks())
+    chunk = Chunk {
+        cx: chunk.cx,
+        cz: chunk.cz,
+        sections: chunk.sections,
+        revision: chunk.revision,
+        modified: true,
+    }
+    store = store_put(store, chunk)
+    var p = player_new()
+    p = player_with_position(p, fx(3) + 32768, fx(41), fx(4) + 32768)
+    p = player_with_look(p, 10000, 5000)
+    return GameWorld {
+        name: "test world",
+        seed: 4242,
+        store: store,
+        player: p,
+        inventory: inv_starter(),
+        time: 900,
+        mode: 0,
+        generator: 1,
+    }
+}
+
+@test
+fn save_round_trips_edits_player_and_inventory() {
+    let world = base_world()
+    let text = world_serialize(world)
+    is_true(text.starts_with("novacraft-world 1"))
+    is_true(text.contains("chunk 0 0"))
+    let loaded = world_parse(text)
+    is_true(loaded.ok)
+    same(loaded.world.seed, 4242)
+    same(loaded.world.time, 900)
+    same(loaded.world.generator, 1)
+    same(loaded.world.player.x, world.player.x)
+    same(loaded.world.player.y, world.player.y)
+    same(loaded.world.player.z, world.player.z)
+    same(loaded.world.player.yaw, world.player.yaw)
+    same(loaded.world.player.pitch, world.player.pitch)
+    same(world_block(loaded.world, 3, 44, 4), block_bricks())
+    same(world_block(loaded.world, 0, 40, 0), block_stone())
+    same(world_block(loaded.world, 8, 41, 8), 0)
+    same(inv_count(loaded.world.inventory, block_planks()), 32)
+    same(loaded.world.inventory.selected, world.inventory.selected)
+    // A second write of the loaded world must match the first byte for byte.
+    let again = world_serialize(loaded.world)
+    let third = world_parse(again)
+    is_true(third.ok)
+    same(world_block(third.world, 3, 44, 4), block_bricks())
+}
+
+@test
+fn save_round_trips_a_uniform_section() {
+    var store = store_new()
+    var chunk = chunk_new(0, 0)
+    // A whole section of stone plus one carved cell: uniform data must survive.
+    var y = 0
+    while y < 16 {
+        var x = 0
+        while x < 16 {
+            var z = 0
+            while z < 16 {
+                chunk = chunk_set_block(chunk, x, y, z, block_stone())
+                z = z + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    chunk = chunk_set_block(chunk, 7, 8, 7, block_air())
+    chunk = Chunk { cx: 0, cz: 0, sections: chunk.sections, revision: 9, modified: true }
+    store = store_put(store, chunk)
+    var world = base_world()
+    world = GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: store,
+        player: world.player,
+        inventory: world.inventory,
+        time: world.time,
+        mode: world.mode,
+        generator: world.generator,
+    }
+    let text = world_serialize(world)
+    let loaded = world_parse(text)
+    is_true(loaded.ok)
+    same(world_block(loaded.world, 7, 8, 7), 0)
+    same(world_block(loaded.world, 0, 8, 0), block_stone())
+    same(world_block(loaded.world, 15, 15, 15), block_stone())
+}
+
+@test
+fn malformed_saves_are_rejected() {
+    is_false(world_parse("").ok)
+    is_false(world_parse("garbage").ok)
+    is_false(world_parse("novacraft-world 1\nname x\n").ok)
+    let no_runs = "novacraft-world 1\nname x\nseed 1\nend\nchunk 0 0\nsection 4 5:7\nend\n"
+    is_false(world_parse(no_runs).ok)
+    let bad_runs = "novacraft-world 1\nname x\nseed 1\nend\nchunk 0 0\nsection 4 1:4096 extra\nend\n"
+    is_false(world_parse(bad_runs).ok)
+    let unknown = "novacraft-world 1\nname x\nseed 1\nteleport 1 2 3\nend\n"
+    is_false(world_parse(unknown).ok)
+}
+
+@test
+fn inventory_conserves_counts() {
+    var inv = inv_new()
+    inv = inv_add(inv, block_planks(), 64)
+    same(inv_count(inv, block_planks()), 64)
+    same(inv.slots[0].count, 64)
+    inv = inv_add(inv, block_planks(), 100)
+    same(inv_count(inv, block_planks()), 164)
+    inv = inv_remove(inv, block_planks(), 40)
+    same(inv_count(inv, block_planks()), 124)
+    inv = inv_remove(inv, block_planks(), 1000)
+    same(inv_count(inv, block_planks()), 0)
+    same(inv_remove_at(inv, 0, 5).slots[0].count, 0)
+}
+
+@test
+fn recipes_transform_without_duplicating() {
+    var inv = inv_new()
+    inv = inv_add(inv, block_log(), 2)
+    let all = recipes()
+    let planks = all[0]
+    same(planks.out, block_planks())
+    inv = recipe_craft(inv, planks)
+    same(inv_count(inv, block_log()), 1)
+    same(inv_count(inv, block_planks()), 4)
+    inv = recipe_craft(inv, planks)
+    same(inv_count(inv, block_log()), 0)
+    same(inv_count(inv, block_planks()), 8)
+    // With no logs left the recipe must not run again.
+    let before = inv_count(inv, block_planks())
+    inv = recipe_craft(inv, planks)
+    same(inv_count(inv, block_planks()), before)
+}

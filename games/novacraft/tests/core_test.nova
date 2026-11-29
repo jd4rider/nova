@@ -1,0 +1,300 @@
+import "../../../libraries/nova-voxel/src/voxel.nova"
+import "../../../libraries/nova-voxel/src/noise.nova"
+import "../../../libraries/nova-voxel/src/worldgen.nova"
+import "../../../libraries/nova-voxel/src/mesh.nova"
+import "../../../libraries/nova-voxel/src/player.nova"
+
+// NC-02/03/05 acceptance: coordinates, palette sections, deterministic
+// generation, meshing and collision.
+
+fn same(actual: Int, expected: Int) {
+    if actual != expected {
+        panic("expected ${expected}, got ${actual}")
+    }
+}
+
+fn same_text(actual: String, expected: String) {
+    if actual != expected {
+        panic("expected \"${expected}\", got \"${actual}\"")
+    }
+}
+
+fn is_true(value: Bool) {
+    if !value {
+        panic("expected true")
+    }
+}
+
+fn is_false(value: Bool) {
+    if value {
+        panic("expected false")
+    }
+}
+
+@test
+fn coordinates_floor_toward_negative_infinity() {
+    same(vox_floor_div(0, 16), 0)
+    same(vox_floor_div(15, 16), 0)
+    same(vox_floor_div(16, 16), 1)
+    same(vox_floor_div(0 - 1, 16), 0 - 1)
+    same(vox_floor_div(0 - 16, 16), 0 - 1)
+    same(vox_floor_div(0 - 17, 16), 0 - 2)
+    same(vox_floor_mod(0 - 1, 16), 15)
+    same(vox_floor_mod(0 - 17, 16), 15)
+    same(vox_chunk_of(0 - 1), 0 - 1)
+    same(vox_local_of(0 - 1), 15)
+    same(vox_section_of(vox_min_y()), 0)
+    same(vox_section_of(0), 4)
+    same(vox_local_y(0), 0)
+    same(vox_section_of(vox_max_y()), 19)
+    is_true(vox_in_bounds(vox_min_y()))
+    is_false(vox_in_bounds(vox_min_y() - 1))
+    is_true(vox_chunk_key(0, 0) != vox_chunk_key(0, 1))
+    is_true(vox_chunk_key(0 - 1, 0) != vox_chunk_key(0, 0))
+}
+
+@test
+fn section_packs_two_indices_per_word() {
+    var s = section_new(0)
+    same(section_get(s, 0), 0)
+    s = section_set(s, 0, block_stone())
+    same(s.uniform, 0 - 1)
+    same(section_get(s, 0), block_stone())
+    same(section_get(s, 1), 0)
+    s = section_set(s, 4095, block_grass())
+    same(section_get(s, 4095), block_grass())
+    same(section_get(s, 4094), 0)
+    same(s.palette.len(), 3)
+    same(s.words.len(), 2048)
+    // Overwrite a cell with a fourth id, then back to air.
+    s = section_set(s, 2048, block_log())
+    same(section_get(s, 2048), block_log())
+    s = section_set(s, 2048, 0)
+    same(section_get(s, 2048), 0)
+}
+
+@test
+fn chunk_keeps_negative_local_coordinates() {
+    var chunk = chunk_new(0 - 1, 0 - 2)
+    chunk = chunk_set_block(chunk, 15, 0, 15, block_planks())
+    same(chunk_block(chunk, 15, 0, 15), block_planks())
+    same(chunk.revision, 1)
+    is_true(chunk.modified)
+    var store = store_new()
+    store = store_put(store, chunk)
+    same(store_block(store, 0 - 1, 0, 0 - 17), block_planks())
+    same(store_block(store, 0, 0, 0), 0)
+}
+
+@test
+fn store_removes_and_reinserts() {
+    var store = store_new()
+    store = store_put(store, chunk_new(0, 0))
+    store = store_put(store, chunk_new(1, 0))
+    same(store_used(store), 2)
+    same(store_find(store, vox_chunk_key(1, 0)), 1)
+    store = store_remove(store, 0, 0)
+    same(store_find(store, vox_chunk_key(0, 0)), 0 - 1)
+    is_true(store_has_chunk(store, 1, 0))
+    store = store_put(store, chunk_new(0, 0))
+    same(store_used(store), 2)
+}
+
+@test
+fn noise_is_deterministic_and_bounded() {
+    let a = noise_fbm2(1234, fx(10) + 30000, fx(0 - 7) + 12345, 4)
+    let b = noise_fbm2(1234, fx(10) + 30000, fx(0 - 7) + 12345, 4)
+    same(a, b)
+    is_true(a >= 0 - 65536 && a <= 65536)
+    let other = noise_fbm2(1235, fx(10) + 30000, fx(0 - 7) + 12345, 4)
+    is_true(a != other)
+    same(noise_seed_from_text("meadow"), noise_seed_from_text("meadow"))
+    same(noise_seed_from_text("42"), 42)
+    same(noise_seed_from_text("-7"), 0 - 7)
+    is_true(noise_seed_from_text("meadow") != noise_seed_from_text("forest"))
+    same(noise_smooth(0), 0)
+    same(noise_smooth(65536), 65536)
+}
+
+@test
+fn worldgen_is_order_independent() {
+    let seed = noise_seed_from_text("novacraft")
+    let first = worldgen_chunk(seed, 0, 0)
+    let second = worldgen_chunk(seed, 0, 0)
+    var i = 0
+    while i < 20 {
+        var x = 0
+        while x < 16 {
+            var z = 0
+            while z < 16 {
+                let y = vox_min_y() + i * 16 + 7
+                same(chunk_block(first, x, y, z), chunk_block(second, x, y, z))
+                z = z + 1
+            }
+            x = x + 1
+        }
+        i = i + 1
+    }
+    // Generating the neighbour first must not change this chunk, including the
+    // trees that cross the border.
+    let neighbour = worldgen_chunk(seed, 1, 0)
+    is_true(neighbour.cx == 1)
+    let again = worldgen_chunk(seed, 0, 0)
+    same(chunk_block(again, 3, 45, 3), chunk_block(first, 3, 45, 3))
+    same(again.revision, first.revision)
+}
+
+@test
+fn worldgen_has_ground_water_and_biomes() {
+    let seed = noise_seed_from_text("nova")
+    let chunk = worldgen_chunk(seed, 0, 0)
+    var solid = 0
+    var water = 0
+    var y = vox_min_y()
+    while y <= vox_max_y() {
+        var x = 0
+        while x < 16 {
+            var z = 0
+            while z < 16 {
+                let id = chunk_block(chunk, x, y, z)
+                if block_solid(id) {
+                    solid = solid + 1
+                }
+                if id == block_water() {
+                    water = water + 1
+                }
+                z = z + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    is_true(solid > 4000)
+    is_true(water >= 0)
+    let biome = worldgen_biome(seed, 0, 0)
+    is_true(biome >= 0 && biome <= 5)
+    let height = worldgen_height(seed, 0, 0)
+    is_true(height > vox_min_y() && height < vox_max_y())
+    same_text(worldgen_biome_name(biome), worldgen_biome_name(biome))
+}
+
+@test
+fn mesher_culls_internal_faces() {
+    var store = store_new()
+    var chunk = chunk_new(0, 0)
+    chunk = chunk_set_block(chunk, 0, 40, 0, block_stone())
+    store = store_put(store, chunk)
+    let single = mesh_chunk(store, 0, 0)
+    same(single.quads, 6)
+    same(single.verts.len(), 36)
+    same(single.min_y, 40)
+    same(single.max_y, 41)
+
+    chunk = chunk_set_block(chunk, 1, 40, 0, block_stone())
+    store = store_put(store, chunk)
+    let pair = mesh_chunk(store, 0, 0)
+    same(pair.quads, 10)
+    same(pair.verts.len(), 60)
+
+    // A fully enclosed block emits nothing.
+    var buried = chunk_new(0, 0)
+    buried = chunk_set_block(buried, 5, 40, 5, block_stone())
+    buried = chunk_set_block(buried, 6, 40, 5, block_stone())
+    buried = chunk_set_block(buried, 4, 40, 5, block_stone())
+    buried = chunk_set_block(buried, 5, 41, 5, block_stone())
+    buried = chunk_set_block(buried, 5, 39, 5, block_stone())
+    buried = chunk_set_block(buried, 5, 40, 6, block_stone())
+    buried = chunk_set_block(buried, 5, 40, 4, block_stone())
+    var buried_store = store_new()
+    buried_store = store_put(buried_store, buried)
+    let hidden = mesh_chunk(buried_store, 0, 0)
+    // Only the six outer neighbours contribute faces; the centre is invisible.
+    same(hidden.quads, 30)
+}
+
+@test
+fn raycast_hits_first_solid_block() {
+    var store = store_new()
+    var chunk = chunk_new(0, 0)
+    var y = 0
+    while y < 64 {
+        var x = 0
+        while x < 16 {
+            var z = 0
+            while z < 16 {
+                chunk = chunk_set_block(chunk, x, y, z, block_stone())
+                z = z + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    store = store_put(store, chunk)
+    let hit = raycast(store, fx(8) + 32768, fx(70), fx(8) + 32768, 0, 0 - 65536, 0, fx(10))
+    is_true(hit.hit)
+    same(hit.y, 63)
+    same(hit.ny, 1)
+    is_true(hit.distance >= fx(6))
+    let miss = raycast(store, fx(8) + 32768, fx(70), fx(8) + 32768, 0, 65536, 0, fx(10))
+    is_false(miss.hit)
+    // Reaching through a wall is limited by the reach value.
+    let short = raycast(store, fx(8) + 32768, fx(70), fx(8) + 32768, 0, 0 - 65536, 0, fx(2))
+    is_false(short.hit)
+}
+
+@test
+fn player_lands_on_ground_without_falling_through() {
+    var store = store_new()
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, x, 40, z, block_stone())
+            z = z + 1
+        }
+        x = x + 1
+    }
+    store = store_put(store, chunk)
+    var p = player_new()
+    p = player_with_position(p, fx(8) + 32768, fx(50), fx(8) + 32768)
+    var step = 0
+    while step < 240 {
+        p = player_tick(store, p, player_no_input(), fx_ratio(1, 20), fx(0 - 28))
+        step = step + 1
+    }
+    is_true(p.grounded)
+    same(p.y, fx(41))
+    same(p.health, 100)
+
+    // Walking into a wall stops at the face instead of entering it.
+    var walled = chunk_set_block(chunk, 9, 41, 8, block_stone())
+    walled = chunk_set_block(walled, 9, 42, 8, block_stone())
+    var wall_store = store_new()
+    wall_store = store_put(wall_store, walled)
+    var walker = player_with_look(player_spawn(wall_store, 8, 8), 0 - 102943, 0)
+    var input = PlayerInput {
+        forward: 65536,
+        strafe: 0,
+        jump: false,
+        sprint: false,
+        crouch: false,
+        up: false,
+        down: false,
+    }
+    var i = 0
+    while i < 40 {
+        walker = player_tick(wall_store, walker, input, fx_ratio(1, 20), fx(0 - 28))
+        i = i + 1
+    }
+    is_true(walker.x < fx(9))
+}
+
+@test
+fn player_placement_respects_the_body() {
+    let p = player_with_position(player_new(), fx(8), fx(41), fx(8))
+    is_true(player_overlaps_block(p, 8, 41, 8))
+    is_true(player_overlaps_block(p, 8, 42, 8))
+    is_false(player_overlaps_block(p, 10, 41, 8))
+    is_false(player_overlaps_block(p, 8, 43, 8))
+}

@@ -1,0 +1,188 @@
+---
+import { href } from '../lib/url'
+import { projects } from '../data/projects'
+---
+<section class="section carousel-section" aria-labelledby="projects-heading">
+  <div class="wrap">
+    <div class="carousel-head">
+      <div>
+        <div class="kicker">Built in Nova</div>
+        <h2 id="projects-heading">Apps you can open today.</h2>
+        <p class="section-intro">
+          Five programs sharing one compiler and one GUI. Drag the strip, use the arrows or the
+          arrow keys; every card links to the page that records what actually works.
+        </p>
+      </div>
+      <div class="carousel-controls">
+        <button class="icon-button" type="button" data-carousel-prev aria-label="Previous project" aria-controls="project-track">
+          <span aria-hidden="true">←</span>
+        </button>
+        <button class="icon-button" type="button" data-carousel-next aria-label="Next project" aria-controls="project-track">
+          <span aria-hidden="true">→</span>
+        </button>
+      </div>
+    </div>
+
+    <ul class="carousel-track" id="project-track" data-carousel tabindex="0" aria-label="Nova projects">
+      {projects.map((project) => (
+        <li class="carousel-slide" data-slide data-tone={project.tone}>
+          <a class="project-card" href={href(project.href)}>
+            <div class="project-media">
+              {project.image ? (
+                <img src={href(project.image)} alt={project.alt ?? ''} loading="lazy" />
+              ) : (
+                <div class="project-plate" aria-hidden="true">
+                  <span>{project.glyph}</span>
+                </div>
+              )}
+              <span class="project-status">{project.status}</span>
+            </div>
+            <div class="project-body">
+              <div class="project-kicker">{project.kicker}</div>
+              <h3>{project.name}</h3>
+              <p>{project.blurb}</p>
+              <div class="meta">{project.meta}</div>
+              <span class="project-link">Read the evidence <span aria-hidden="true">→</span></span>
+            </div>
+          </a>
+        </li>
+      ))}
+    </ul>
+
+    <div class="carousel-dots" role="tablist" aria-label="Choose a project" data-carousel-dots>
+      {projects.map((project, index) => (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={index === 0 ? 'true' : 'false'}
+          aria-label={`Show ${project.name}`}
+          data-dot
+        ></button>
+      ))}
+    </div>
+    <div class="carousel-progress" aria-hidden="true"><span data-carousel-progress></span></div>
+  </div>
+</section>
+
+<script>
+  const track = document.querySelector<HTMLElement>('[data-carousel]')
+  const dotsRoot = document.querySelector<HTMLElement>('[data-carousel-dots]')
+  const progress = document.querySelector<HTMLElement>('[data-carousel-progress]')
+  const prev = document.querySelector<HTMLButtonElement>('[data-carousel-prev]')
+  const next = document.querySelector<HTMLButtonElement>('[data-carousel-next]')
+
+  if (track && dotsRoot && prev && next) {
+    const slides = Array.from(track.querySelectorAll<HTMLElement>('[data-slide]'))
+    const dots = Array.from(dotsRoot.querySelectorAll<HTMLButtonElement>('[data-dot]'))
+    let index = 0
+
+    const offsetOf = (slide: HTMLElement) => slide.offsetLeft - track.offsetLeft
+
+    function paint() {
+      dots.forEach((dot, i) => dot.setAttribute('aria-selected', i === index ? 'true' : 'false'))
+      slides.forEach((slide, i) => slide.toggleAttribute('data-active', i === index))
+      prev.disabled = index === 0
+      next.disabled = index === slides.length - 1
+      if (progress) {
+        const span = slides.length > 1 ? index / (slides.length - 1) : 0
+        progress.style.width = `${20 + span * 80}%`
+      }
+    }
+
+    function go(target: number, smooth = true) {
+      index = Math.max(0, Math.min(slides.length - 1, target))
+      track.scrollTo({ left: offsetOf(slides[index]), behavior: smooth ? 'smooth' : 'auto' })
+      paint()
+    }
+
+    function nearest() {
+      const left = track.scrollLeft
+      let best = 0
+      let bestGap = Infinity
+      slides.forEach((slide, i) => {
+        const gap = Math.abs(offsetOf(slide) - left)
+        if (gap < bestGap) {
+          bestGap = gap
+          best = i
+        }
+      })
+      return best
+    }
+
+    let frame = 0
+    track.addEventListener(
+      'scroll',
+      () => {
+        if (frame) return
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          const current = nearest()
+          if (current !== index) {
+            index = current
+            paint()
+          }
+        })
+      },
+      { passive: true }
+    )
+
+    prev.addEventListener('click', () => go(index - 1))
+    next.addEventListener('click', () => go(index + 1))
+    dots.forEach((dot, i) => dot.addEventListener('click', () => go(i)))
+
+    track.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        go(index + 1)
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        go(index - 1)
+      } else if (event.key === 'Home') {
+        event.preventDefault()
+        go(0)
+      } else if (event.key === 'End') {
+        event.preventDefault()
+        go(slides.length - 1)
+      }
+    })
+
+    // Pointer drag for mouse users; touch and trackpads already scroll the strip.
+    let dragging = false
+    let startX = 0
+    let startScroll = 0
+    let moved = false
+    track.addEventListener('pointerdown', (event) => {
+      if (event.pointerType !== 'mouse') return
+      dragging = true
+      moved = false
+      startX = event.clientX
+      startScroll = track.scrollLeft
+    })
+    track.addEventListener('pointermove', (event) => {
+      if (!dragging) return
+      const delta = event.clientX - startX
+      if (Math.abs(delta) > 4) moved = true
+      track.scrollLeft = startScroll - delta
+    })
+    const endDrag = () => {
+      if (!dragging) return
+      dragging = false
+      if (moved) go(nearest())
+    }
+    track.addEventListener('pointerup', endDrag)
+    track.addEventListener('pointercancel', endDrag)
+    track.addEventListener('pointerleave', endDrag)
+    track.addEventListener(
+      'click',
+      (event) => {
+        if (moved) {
+          event.preventDefault()
+          moved = false
+        }
+      },
+      true
+    )
+
+    paint()
+  }
+</script>

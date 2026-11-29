@@ -1,0 +1,232 @@
+// Deterministic coordinate hashing and gradient noise for NovaCraft.
+//
+// Every value is a pure function of (seed, coordinate), so chunk generation
+// order, thread count and platform cannot change the terrain. All arithmetic is
+// reduced modulo 2147483647 to stay inside i64 even for large coordinates; the
+// language aborts on overflow rather than wrapping.
+//
+// See DECISIONS.md ADR-NC-003: world-space sampling, no per-chunk randomness.
+
+fn noise_modulus() -> Int {
+    return 2147483647
+}
+
+fn noise_positive(value: Int) -> Int {
+    var v = value % noise_modulus()
+    if v < 0 {
+        v = v + noise_modulus()
+    }
+    return v
+}
+
+// FNV-style avalanche over a seed and three coordinates.
+fn noise_hash(seed: Int, x: Int, y: Int, z: Int) -> Int {
+    var h = noise_positive(seed)
+    h = (h * 1103515245 + noise_positive(x) * 12345 + 1013904223) % noise_modulus()
+    h = (h * 1103515245 + noise_positive(y) * 2654435761 % noise_modulus() + 1013904223) % noise_modulus()
+    h = (h * 1103515245 + noise_positive(z) * 40503 + 1013904223) % noise_modulus()
+    h = (h * 1103515245 + 12345) % noise_modulus()
+    return h
+}
+
+// 0..65535 from a hash, for weighted choices.
+fn noise_gate(seed: Int, x: Int, y: Int, z: Int) -> Int {
+    return noise_hash(seed, x, y, z) % 65536
+}
+
+// Smoothstep (3t^2 - 2t^3) on a Q16.16 fraction in [0, 65536].
+fn noise_smooth(t: Int) -> Int {
+    let clamped = fx_clamp(t, 0, 65536)
+    let t2 = fx_mul(clamped, clamped)
+    return fx_mul(t2, 196608 - 2 * clamped)
+}
+
+// Smootherstep (6t^5 - 15t^4 + 10t^3); used where the second derivative matters
+// for terrain silhouettes.
+fn noise_smoother(t: Int) -> Int {
+    let clamped = fx_clamp(t, 0, 65536)
+    let t2 = fx_mul(clamped, clamped)
+    let t3 = fx_mul(t2, clamped)
+    let inner = 65536 * 6 - fx_mul(15, clamped) + fx_mul(10, t2)
+    return fx_mul(t3, inner)
+}
+
+// Eight unit gradients. Diagonals are 1/sqrt(2) in Q16.16.
+fn noise_grad_x(h: Int) -> Int {
+    let index = h % 8
+    if index == 2 || index == 3 {
+        return 0
+    }
+    if index == 4 || index == 6 {
+        return 46341
+    }
+    if index == 5 || index == 7 {
+        return 0 - 46341
+    }
+    if index == 1 {
+        return 0 - 65536
+    }
+    return 65536
+}
+
+fn noise_grad_z(h: Int) -> Int {
+    let index = h % 8
+    if index == 0 || index == 1 {
+        return 0
+    }
+    if index == 2 {
+        return 65536
+    }
+    if index == 3 {
+        return 0 - 65536
+    }
+    if index == 4 || index == 5 {
+        return 46341
+    }
+    return 0 - 46341
+}
+
+// 2D gradient noise. x and z are Q16.16 world units; the result is Q16.16 in
+// roughly [-1, 1] (the diagonal gradients cap it below 1 in practice).
+fn noise2(seed: Int, x: Int, z: Int) -> Int {
+    let ix = fx_floor_int(x)
+    let iz = fx_floor_int(z)
+    let fx_ = x - fx(ix)
+    let fz_ = z - fx(iz)
+    let h00 = noise_hash(seed, ix, 0, iz)
+    let h10 = noise_hash(seed, ix + 1, 0, iz)
+    let h01 = noise_hash(seed, ix, 0, iz + 1)
+    let h11 = noise_hash(seed, ix + 1, 0, iz + 1)
+    let n00 = fx_mul(noise_grad_x(h00), fx_) + fx_mul(noise_grad_z(h00), fz_)
+    let n10 = fx_mul(noise_grad_x(h10), fx_ - 65536) + fx_mul(noise_grad_z(h10), fz_)
+    let n01 = fx_mul(noise_grad_x(h01), fx_) + fx_mul(noise_grad_z(h01), fz_ - 65536)
+    let n11 = fx_mul(noise_grad_x(h11), fx_ - 65536) + fx_mul(noise_grad_z(h11), fz_ - 65536)
+    let u = noise_smoother(fx_)
+    let v = noise_smoother(fz_)
+    let top = fx_lerp(n00, n10, u)
+    let bottom = fx_lerp(n01, n11, u)
+    return fx_clamp(fx_lerp(top, bottom, v) * 2, 0 - 65536, 65536)
+}
+
+// Value noise in 3D. Cheap, smooth and sufficient for caves and ore clustering;
+// gradient noise is reserved for the terrain silhouette.
+fn noise3(seed: Int, x: Int, y: Int, z: Int) -> Int {
+    let ix = fx_floor_int(x)
+    let iy = fx_floor_int(y)
+    let iz = fx_floor_int(z)
+    let tx = noise_smoother(x - fx(ix))
+    let ty = noise_smoother(y - fx(iy))
+    let tz = noise_smoother(z - fx(iz))
+    let c000 = noise_hash(seed, ix, iy, iz) % 65536
+    let c100 = noise_hash(seed, ix + 1, iy, iz) % 65536
+    let c010 = noise_hash(seed, ix, iy + 1, iz) % 65536
+    let c110 = noise_hash(seed, ix + 1, iy + 1, iz) % 65536
+    let c001 = noise_hash(seed, ix, iy, iz + 1) % 65536
+    let c101 = noise_hash(seed, ix + 1, iy, iz + 1) % 65536
+    let c011 = noise_hash(seed, ix, iy + 1, iz + 1) % 65536
+    let c111 = noise_hash(seed, ix + 1, iy + 1, iz + 1) % 65536
+    let z0 = fx_lerp(fx_lerp(c000, c100, tx), fx_lerp(c010, c110, tx), ty)
+    let z1 = fx_lerp(fx_lerp(c001, c101, tx), fx_lerp(c011, c111, tx), ty)
+    return fx_lerp(z0, z1, tz) * 2 - 65536
+}
+
+// Fractal sum of 2D gradient noise. `octaves` is capped at 8 so a bad manifest
+// cannot make generation unbounded.
+fn noise_fbm2(seed: Int, x: Int, z: Int, octaves: Int) -> Int {
+    var count = octaves
+    if count < 1 {
+        count = 1
+    }
+    if count > 8 {
+        count = 8
+    }
+    var total = 0
+    var amplitude = 65536
+    var frequency = 65536
+    var normal = 0
+    var o = 0
+    while o < count {
+        let sample = noise2(seed + o * 131, fx_mul(x, frequency), fx_mul(z, frequency))
+        total = total + fx_mul(sample, amplitude)
+        normal = normal + amplitude
+        amplitude = amplitude / 2
+        frequency = frequency * 2
+        o = o + 1
+    }
+    if normal == 0 {
+        return 0
+    }
+    return fx_clamp(fx_div(total, normal), 0 - 65536, 65536)
+}
+
+fn noise_fbm3(seed: Int, x: Int, y: Int, z: Int, octaves: Int) -> Int {
+    var count = octaves
+    if count < 1 {
+        count = 1
+    }
+    if count > 6 {
+        count = 6
+    }
+    var total = 0
+    var amplitude = 65536
+    var frequency = 65536
+    var normal = 0
+    var o = 0
+    while o < count {
+        let sample = noise3(seed + o * 97, fx_mul(x, frequency), fx_mul(y, frequency), fx_mul(z, frequency))
+        total = total + fx_mul(sample, amplitude)
+        normal = normal + amplitude
+        amplitude = amplitude / 2
+        frequency = frequency * 2
+        o = o + 1
+    }
+    if normal == 0 {
+        return 0
+    }
+    return fx_clamp(fx_div(total, normal), 0 - 65536, 65536)
+}
+
+// Stable text seed: a numeric seed is used as-is, any other text is hashed so
+// "meadow" always generates the same world.
+fn noise_seed_from_text(text: String) -> Int {
+    let trimmed = text.trim()
+    if trimmed.len() == 0 {
+        return 0
+    }
+    let chars = trimmed.chars()
+    var all_digits = true
+    var i = 0
+    while i < chars.len() {
+        let code = chars[i].bytes()[0]
+        if code < 48 || code > 57 {
+            if !(i == 0 && (code == 45 || code == 43)) {
+                all_digits = false
+            }
+        }
+        i = i + 1
+    }
+    if all_digits {
+        var value = 0
+        var negative = chars[0] == "-"
+        var start = 0
+        if negative || chars[0] == "+" {
+            start = 1
+        }
+        i = start
+        while i < chars.len() {
+            value = value * 10 + (chars[i].bytes()[0] - 48)
+            i = i + 1
+        }
+        if negative {
+            return 0 - value
+        }
+        return value
+    }
+    var hash = 5381
+    i = 0
+    while i < chars.len() {
+        hash = (hash * 33 + chars[i].bytes()[0]) % noise_modulus()
+        i = i + 1
+    }
+    return hash
+}

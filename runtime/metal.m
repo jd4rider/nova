@@ -59,6 +59,9 @@ static int nova_geometry = 0; /* 0 quad, 1 colour cube, 2 textured lit cube */
 /* Direction toward the directional light (xyz) and whether lighting is on
  * (w). The host converts the Q16.16 direction; the shader normalizes it. */
 static float nova_light[4] = {0.45f, 0.85f, 0.55f, 0.0f};
+/* Clear colour for the offscreen frame and the mesh pass. Nova sets it from
+ * the time of day; the default matches the editor's dark viewport. */
+static float nova_sky[4] = {0.05f, 0.06f, 0.08f, 1.0f};
 /* Row-major Q16.16 MVP arrives as 16 Ints; this is its column-major float
  * form, ready for a Metal float4x4. Identity until Nova sets a camera. */
 static float nova_mvp[16] = {
@@ -83,6 +86,7 @@ static char nova_scene_texture_key[512];
 /* Per-draw UV rect as (u0, v0, du, dv) in normalized texture space. The
  * default full rect keeps the previous single-texture behaviour. */
 static float nova_scene_uv[NOVA_METAL_SCENE_MAX][4];
+
 /* Latest offscreen frame, composited by nova-gui. The readback buffer owns the
  * pixels; Nova only sees the GUI call and still passes Ints and strings. */
 static id<MTLTexture> nova_frame_color = nil;
@@ -138,6 +142,34 @@ typedef struct {
     float ny;
     float nz;
 } NovaMetalVertex;
+
+/* Voxel mesh arena (ADR-NC-005). Nova writes vertices with scalar FFI calls;
+ * the host owns one growable buffer and one draw range per chunk, so a frame is
+ * one camera upload plus one draw per resident chunk. No pointers cross the
+ * ABI, matching the existing session contract. */
+#define NOVA_MESH_MAX_VERTICES 800000
+#define NOVA_MESH_MAX_CHUNKS 2048
+static NovaMetalVertex *nova_mesh_vertices = NULL;
+static int nova_mesh_vertices_count = 0;
+static int nova_mesh_active_start = 0;
+static int nova_mesh_cursor = 0;
+static int nova_mesh_active = 0;
+static int nova_mesh_replacing = 0;
+static int64_t nova_mesh_current_key = 0;
+static int64_t nova_mesh_chunk_key[NOVA_MESH_MAX_CHUNKS];
+static int nova_mesh_chunk_start[NOVA_MESH_MAX_CHUNKS];
+static int nova_mesh_chunk_count[NOVA_MESH_MAX_CHUNKS];
+static int nova_mesh_chunks = 0;
+static id<MTLBuffer> nova_mesh_buffer = nil;
+static int nova_mesh_buffer_capacity = 0;
+static int nova_mesh_uploaded = 0;
+static id<MTLTexture> nova_mesh_texture = nil;
+static float nova_mesh_mvp[16] = {
+    1.0f, 0.0f, 0.0f, 0.0f,
+    0.0f, 1.0f, 0.0f, 0.0f,
+    0.0f, 0.0f, 1.0f, 0.0f,
+    0.0f, 0.0f, 0.0f, 1.0f,
+};
 
 #define NOVA_METAL_QUAD_VERTICES 6
 #define NOVA_METAL_CUBE_VERTICES 36
@@ -235,6 +267,24 @@ static void nova_metal_encode_draws(id<MTLRenderCommandEncoder> encoder) {
     [encoder setVertexBuffer:nova_metal_vertex_buffer() offset:0 atIndex:0];
     [encoder setFragmentTexture:nova_texture atIndex:0];
     [encoder setFragmentBytes:nova_light length:sizeof(nova_light) atIndex:0];
+    if (nova_mesh_buffer && nova_mesh_chunks > 0) {
+        float full_mesh_uv[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        [encoder setVertexBuffer:nova_mesh_buffer offset:0 atIndex:0];
+        [encoder setFragmentTexture:(nova_mesh_texture ? nova_mesh_texture : nova_texture)
+                            atIndex:0];
+        [encoder setVertexBytes:nova_mesh_mvp length:sizeof(nova_mesh_mvp) atIndex:1];
+        [encoder setVertexBytes:full_mesh_uv length:sizeof(full_mesh_uv) atIndex:2];
+        int chunk = 0;
+        while (chunk < nova_mesh_chunks) {
+            if (nova_mesh_chunk_count[chunk] > 0) {
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                            vertexStart:(NSUInteger)nova_mesh_chunk_start[chunk]
+                            vertexCount:(NSUInteger)nova_mesh_chunk_count[chunk]];
+            }
+            chunk++;
+        }
+        [encoder setVertexBuffer:nova_metal_vertex_buffer() offset:0 atIndex:0];
+    }
     if (nova_scene_count > 0) {
         [encoder setFragmentTexture:(nova_scene_texture ? nova_scene_texture : nova_texture)
                             atIndex:0];
@@ -743,6 +793,243 @@ int64_t nova_metal_scene_add_cell(int64_t handle,
     return 1;
 }
 
+/* ---------- voxel mesh arena ---------- */
+
+/* Starts a full mesh rebuild: drops every chunk range and the vertex cursor.
+ * The arena memory and the GPU buffer are reused. */
+int64_t nova_metal_sky(int64_t handle, int64_t red, int64_t green, int64_t blue) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    if (red < 0) red = 0;
+    if (red > 255) red = 255;
+    if (green < 0) green = 0;
+    if (green > 255) green = 255;
+    if (blue < 0) blue = 0;
+    if (blue > 255) blue = 255;
+    nova_sky[0] = (float)red / 255.0f;
+    nova_sky[1] = (float)green / 255.0f;
+    nova_sky[2] = (float)blue / 255.0f;
+    nova_sky[3] = 1.0f;
+    return 1;
+}
+
+int64_t nova_metal_mesh_begin(int64_t handle) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    nova_mesh_vertices_count = 0;
+    nova_mesh_chunks = 0;
+    nova_mesh_active = 0;
+    nova_mesh_uploaded = 0;
+    return 1;
+}
+
+int64_t nova_metal_mesh_chunk_begin(int64_t handle, int64_t key, int64_t expected) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    if (nova_mesh_active) {
+        nova_metal_fail(@"mesh chunk began inside another chunk");
+        return 0;
+    }
+    if (expected < 0 || expected > NOVA_MESH_MAX_VERTICES) return 0;
+    if (!nova_mesh_vertices) {
+        nova_mesh_vertices = (NovaMetalVertex *)calloc(NOVA_MESH_MAX_VERTICES, sizeof(NovaMetalVertex));
+        if (!nova_mesh_vertices) {
+            nova_metal_fail(@"could not allocate the mesh arena");
+            return 0;
+        }
+    }
+    int existing = -1;
+    int chunk = 0;
+    while (chunk < nova_mesh_chunks) {
+        if (nova_mesh_chunk_key[chunk] == key) existing = chunk;
+        chunk++;
+    }
+    nova_mesh_active = 1;
+    nova_mesh_current_key = key;
+    nova_mesh_replacing = 0;
+    /* Reuse the old range when the new mesh fits; otherwise append at the end
+     * and drop the old range. The caller passes the exact vertex count, so the
+     * host never has to guess or move data. */
+    if (existing >= 0 && expected <= nova_mesh_chunk_count[existing]) {
+        nova_mesh_active_start = nova_mesh_chunk_start[existing];
+        nova_mesh_cursor = nova_mesh_active_start;
+        nova_mesh_replacing = 1;
+    } else {
+        if (existing >= 0) {
+            nova_mesh_chunk_count[existing] = 0;
+            nova_mesh_active_start = nova_mesh_vertices_count;
+            nova_mesh_cursor = nova_mesh_active_start;
+            if (nova_mesh_cursor + expected > NOVA_MESH_MAX_VERTICES) {
+                nova_mesh_active = 0;
+                nova_metal_fail(@"mesh arena is full; rebuild the mesh");
+                return 0;
+            }
+        } else {
+            if (nova_mesh_chunks >= NOVA_MESH_MAX_CHUNKS) {
+                nova_mesh_active = 0;
+                nova_metal_fail(@"mesh chunk list is full");
+                return 0;
+            }
+            nova_mesh_active_start = nova_mesh_vertices_count;
+            nova_mesh_cursor = nova_mesh_active_start;
+            if (nova_mesh_cursor + expected > NOVA_MESH_MAX_VERTICES) {
+                nova_mesh_active = 0;
+                nova_metal_fail(@"mesh arena is full; rebuild the mesh");
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* Appends one vertex. Position, UV and normal are Q16.16; the colour is a
+ * Q16.16 shade multiplied into the sampled texel. */
+int64_t nova_metal_mesh_vertex(int64_t handle,
+                               int64_t x, int64_t y, int64_t z,
+                               int64_t u, int64_t v,
+                               int64_t r, int64_t g, int64_t b, int64_t a,
+                               int64_t nx, int64_t ny, int64_t nz) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready || !nova_mesh_active) return 0;
+    if (nova_mesh_cursor >= NOVA_MESH_MAX_VERTICES) return 0;
+    NovaMetalVertex *vert = &nova_mesh_vertices[nova_mesh_cursor++];
+    if (nova_mesh_cursor > nova_mesh_vertices_count) nova_mesh_vertices_count = nova_mesh_cursor;
+    vert->x = (float)((double)x / 65536.0);
+    vert->y = (float)((double)y / 65536.0);
+    vert->z = (float)((double)z / 65536.0);
+    vert->u = (float)((double)u / 65536.0);
+    vert->v = (float)((double)v / 65536.0);
+    vert->r = (float)((double)r / 65536.0);
+    vert->g = (float)((double)g / 65536.0);
+    vert->b = (float)((double)b / 65536.0);
+    vert->a = (float)((double)a / 65536.0);
+    vert->nx = (float)((double)nx / 65536.0);
+    vert->ny = (float)((double)ny / 65536.0);
+    vert->nz = (float)((double)nz / 65536.0);
+    return 1;
+}
+
+int64_t nova_metal_mesh_chunk_end(int64_t handle) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready || !nova_mesh_active) return 0;
+    int new_count = nova_mesh_cursor - nova_mesh_active_start;
+    int existing = -1;
+    int chunk = 0;
+    while (chunk < nova_mesh_chunks) {
+        if (nova_mesh_chunk_key[chunk] == nova_mesh_current_key) existing = chunk;
+        chunk++;
+    }
+    if (existing >= 0) {
+        nova_mesh_chunk_start[existing] = nova_mesh_active_start;
+        nova_mesh_chunk_count[existing] = new_count;
+    } else if (nova_mesh_chunks < NOVA_MESH_MAX_CHUNKS) {
+        nova_mesh_chunk_key[nova_mesh_chunks] = nova_mesh_current_key;
+        nova_mesh_chunk_start[nova_mesh_chunks] = nova_mesh_active_start;
+        nova_mesh_chunk_count[nova_mesh_chunks] = new_count;
+        nova_mesh_chunks++;
+    }
+    nova_mesh_active = 0;
+    nova_mesh_replacing = 0;
+    nova_mesh_uploaded = 0;
+    return 1;
+}
+
+/* Copies the CPU arena to a Shared MTLBuffer, reusing the previous allocation
+ * when it is big enough. Returns 1 when a draw list is ready. */
+int64_t nova_metal_mesh_commit(int64_t handle) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    if (nova_mesh_active) {
+        nova_metal_fail(@"mesh commit inside an open chunk");
+        return 0;
+    }
+    if (nova_mesh_vertices_count == 0) {
+        nova_mesh_buffer = nil;
+        nova_mesh_buffer_capacity = 0;
+        nova_mesh_uploaded = 1;
+        return 1;
+    }
+    size_t needed = (size_t)nova_mesh_vertices_count * sizeof(NovaMetalVertex);
+    if (!nova_mesh_buffer || nova_mesh_buffer_capacity < nova_mesh_vertices_count) {
+        nova_mesh_buffer = [nova_device newBufferWithLength:needed
+                                                    options:MTLResourceStorageModeShared];
+        if (!nova_mesh_buffer) {
+            nova_metal_fail(@"could not create the mesh vertex buffer");
+            return 0;
+        }
+        nova_mesh_buffer_capacity = nova_mesh_vertices_count;
+    }
+    memcpy(nova_mesh_buffer.contents, nova_mesh_vertices, needed);
+    nova_mesh_uploaded = 1;
+    return 1;
+}
+
+/* Removes a chunk's mesh from the draw list (streaming unload). */
+int64_t nova_metal_mesh_chunk_drop(int64_t handle, int64_t key) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    int chunk = 0;
+    while (chunk < nova_mesh_chunks) {
+        if (nova_mesh_chunk_key[chunk] == key) {
+            nova_mesh_chunk_count[chunk] = 0;
+            nova_mesh_uploaded = 0;
+            return 1;
+        }
+        chunk++;
+    }
+    return 0;
+}
+
+/* Sets the camera matrix used by every mesh draw. The vertices are already in
+ * world space, so one MVP covers the whole chunk set. */
+int64_t nova_metal_mesh_camera(int64_t handle,
+                               int64_t m00, int64_t m01, int64_t m02, int64_t m03,
+                               int64_t m10, int64_t m11, int64_t m12, int64_t m13,
+                               int64_t m20, int64_t m21, int64_t m22, int64_t m23,
+                               int64_t m30, int64_t m31, int64_t m32, int64_t m33) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    int64_t cells[16] = {
+        m00, m01, m02, m03,
+        m10, m11, m12, m13,
+        m20, m21, m22, m23,
+        m30, m31, m32, m33,
+    };
+    nova_metal_store_mvp(nova_mesh_mvp, cells);
+    return 1;
+}
+
+int64_t nova_metal_mesh_texture(int64_t handle, nova_str path) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    if (!path.ptr || path.len <= 0) {
+        nova_mesh_texture = nil;
+        return 1;
+    }
+    NSString *file_path = [[NSString alloc] initWithBytes:path.ptr
+                                                   length:(NSUInteger)path.len
+                                                 encoding:NSUTF8StringEncoding];
+    if (!file_path) {
+        nova_metal_fail(@"mesh texture path is not valid UTF-8");
+        return 0;
+    }
+    id<MTLTexture> texture = nil;
+    if (!nova_metal_decode_texture([NSURL fileURLWithPath:file_path], &texture)) return 0;
+    nova_mesh_texture = texture;
+    return 1;
+}
+
+int64_t nova_metal_mesh_info(int64_t handle, int64_t field) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    if (field == 0) return nova_mesh_vertices_count;
+    if (field == 1) return nova_mesh_chunks;
+    if (field == 2) return nova_mesh_uploaded;
+    if (field == 3) return nova_mesh_buffer_capacity;
+    return 0;
+}
+
+void nova_metal_mesh_reset(int64_t handle) {
+    if (handle != NOVA_METAL_SESSION) return;
+    nova_mesh_vertices_count = 0;
+    nova_mesh_chunks = 0;
+    nova_mesh_active = 0;
+    nova_mesh_uploaded = 0;
+    nova_mesh_buffer = nil;
+    nova_mesh_buffer_capacity = 0;
+    nova_mesh_texture = nil;
+}
+
 int64_t nova_metal_init(nova_str title, int64_t width, int64_t height) {
     @autoreleasepool {
         if (nova_ready) return NOVA_METAL_SESSION;
@@ -1101,7 +1388,8 @@ int64_t nova_metal_capture(int64_t handle, nova_str path) {
         pass.colorAttachments[0].texture = texture;
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0.05, 0.06, 0.08, 1.0);
+        pass.colorAttachments[0].clearColor =
+            MTLClearColorMake((double)nova_sky[0], (double)nova_sky[1], (double)nova_sky[2], 1.0);
 
         MTLTextureDescriptor *depth_descriptor =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
@@ -1251,7 +1539,8 @@ int64_t nova_metal_render_frame(int64_t handle, int64_t width, int64_t height) {
         pass.colorAttachments[0].texture = nova_frame_color;
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0.05, 0.06, 0.08, 1.0);
+        pass.colorAttachments[0].clearColor =
+            MTLClearColorMake((double)nova_sky[0], (double)nova_sky[1], (double)nova_sky[2], 1.0);
         pass.depthAttachment.texture = nova_frame_depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.storeAction = MTLStoreActionDontCare;
@@ -1308,6 +1597,13 @@ void nova_metal_shutdown(int64_t handle) {
     nova_scene_count = 0;
     nova_scene_texture = nil;
     nova_scene_texture_key[0] = '\0';
+    nova_mesh_vertices_count = 0;
+    nova_mesh_chunks = 0;
+    nova_mesh_active = 0;
+    nova_mesh_uploaded = 0;
+    nova_mesh_buffer = nil;
+    nova_mesh_buffer_capacity = 0;
+    nova_mesh_texture = nil;
     nova_frame_pixels = NULL;
     nova_frame_width = 0;
     nova_frame_height = 0;

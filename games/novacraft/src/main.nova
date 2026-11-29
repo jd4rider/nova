@@ -1,0 +1,997 @@
+import std.io { println }
+import "../../../libraries/nova-gui/src/gui.nova" as gui
+import "../../../libraries/nova-render/src/metal.nova"
+import "../../../libraries/nova-engine/src/math.nova"
+import "../../../libraries/nova-voxel/src/voxel.nova"
+import "../../../libraries/nova-voxel/src/noise.nova"
+import "../../../libraries/nova-voxel/src/worldgen.nova"
+import "../../../libraries/nova-voxel/src/mesh.nova"
+import "../../../libraries/nova-voxel/src/player.nova"
+import "../../../libraries/nova-voxel/src/world.nova"
+
+// NovaCraft — first-person voxel survival sandbox, written in Nova.
+//
+// One window, one offscreen Metal session, one fixed 20 Hz simulation. The
+// world is streamed while the loop runs; the player, inventory and edited
+// chunks persist to a versioned text manifest. NC-01/03/04/05/06/10 slices.
+
+
+// ---------- input helpers ----------
+
+fn key_held(keys: List<Int>, code: Int) -> Bool {
+    var i = 0
+    while i < keys.len() {
+        if keys[i] == code {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn key_add(keys: List<Int>, code: Int) -> List<Int> {
+    var out = keys
+    if key_held(keys, code) {
+        return out
+    }
+    out.push(code)
+    return out
+}
+
+fn key_remove(keys: List<Int>, code: Int) -> List<Int> {
+    var out: List<Int> = []
+    var i = 0
+    while i < keys.len() {
+        if keys[i] != code {
+            out.push(keys[i])
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn list_has(values: List<Int>, value: Int) -> Bool {
+    var i = 0
+    while i < values.len() {
+        if values[i] == value {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// ---------- interaction ----------
+
+struct ActionResult {
+    world: GameWorld,
+    inventory: Inventory,
+    player: Player,
+    changed: Bool,
+    x: Int,
+    z: Int,
+}
+
+fn action_none(world: GameWorld, inventory: Inventory, player: Player) -> ActionResult {
+    return ActionResult {
+        world: world,
+        inventory: inventory,
+        player: player,
+        changed: false,
+        x: 0,
+        z: 0,
+    }
+}
+
+fn target_block(store: Store, p: Player) -> RayHit {
+    let eye = player_eye(p)
+    let direction = player_forward(p)
+    return raycast(store, eye.x, eye.y, eye.z, direction.x, direction.y, direction.z, fx(5))
+}
+
+fn place_block(world: GameWorld, p: Player, inv: Inventory, creative: Bool) -> ActionResult {
+    let hit = target_block(world.store, p)
+    if !hit.hit {
+        return action_none(world, inv, p)
+    }
+    let tx = hit.x + hit.nx
+    let ty = hit.y + hit.ny
+    let tz = hit.z + hit.nz
+    if !vox_in_bounds(ty) {
+        return action_none(world, inv, p)
+    }
+    let id = inv_selected_id(inv)
+    if id == 0 || (!creative && inv_count(inv, id) < 1) {
+        return action_none(world, inv, p)
+    }
+    if !block_replaceable(world_block(world, tx, ty, tz)) {
+        return action_none(world, inv, p)
+    }
+    if const_solid(id) && player_overlaps_block(p, tx, ty, tz) {
+        return action_none(world, inv, p)
+    }
+    var next = world_set_block(world, tx, ty, tz, id)
+    var next_inv = inv
+    if !creative {
+        next_inv = inv_remove(inv, id, 1)
+    }
+    return ActionResult {
+        world: next,
+        inventory: next_inv,
+        player: p,
+        changed: true,
+        x: tx,
+        z: tz,
+    }
+}
+
+fn const_solid(id: Int) -> Bool {
+    return block_solid(id)
+}
+
+fn break_block(world: GameWorld, p: Player, inv: Inventory, hit: RayHit, creative: Bool) -> ActionResult {
+    if !hit.hit || hit.block == block_bedrock() || block_fluid(hit.block) {
+        return action_none(world, inv, p)
+    }
+    let next = world_set_block(world, hit.x, hit.y, hit.z, block_air())
+    var next_inv = inv
+    let drop = block_drop(hit.block)
+    if !creative && drop > 0 {
+        next_inv = inv_add(inv, drop, 1)
+    }
+    return ActionResult {
+        world: next,
+        inventory: next_inv,
+        player: p,
+        changed: true,
+        x: hit.x,
+        z: hit.z,
+    }
+}
+
+fn drop_selected(inv: Inventory) -> Inventory {
+    if inv.selected < 0 || inv.selected >= inv.slots.len() {
+        return inv
+    }
+    return inv_remove_at(inv, inv.selected, 1)
+}
+
+// Uploads chunks that have no mesh yet and returns the updated key list.
+fn mesh_sync(handle: Int, world: GameWorld, radius: Int, meshed: List<Int>) -> List<Int> {
+    var keys = meshed
+    let pcx = vox_chunk_of(fx_floor_int(world.player.x))
+    let pcz = vox_chunk_of(fx_floor_int(world.player.z))
+    var updated = 0
+    var cz = pcz - radius
+    while cz <= pcz + radius {
+        var cx = pcx - radius
+        while cx <= pcx + radius {
+            let key = vox_chunk_key(cx, cz)
+            if world_has_chunk(world, cx, cz) && !list_has(keys, key) {
+                if upload_chunk(handle, world.store, cx, cz) >= 0 {
+                    keys.push(key)
+                    updated = updated + 1
+                }
+            }
+            cx = cx + 1
+        }
+        cz = cz + 1
+    }
+    if updated > 0 {
+        mesh_commit(handle)
+    }
+    return keys
+}
+
+fn radians(degrees: Int) -> Int {
+    return fx_mul(fx(degrees), fx_div(fx_pi(), fx(180)))
+}
+
+fn now_ms() -> Int {
+    return nova_gui_now_ms()
+}
+
+fn window_w() -> Int {
+    return 1280
+}
+
+fn window_h() -> Int {
+    return 800
+}
+
+fn view_radius() -> Int {
+    // 5x5 columns of 16x16 blocks. Radius 3 needs more vertices than the host
+    // arena holds in one pass (see STATE.md, NC-04); radius 2 keeps the whole
+    // set resident and still shows 32 blocks in every direction.
+    return 2
+}
+
+fn fov_degrees() -> Int {
+    return 72
+}
+
+fn sky_colour(world: GameWorld) -> Int {
+    // A 12-minute day. Dawn and dusk warm the horizon; midnight is deep blue.
+    let phase = world.time % 14400
+    let day = phase * 65536 / 14400
+    if day < 10923 || day > 54542 {
+        return gui.rgb(18, 22, 38)
+    }
+    if day < 16384 {
+        return gui.rgb(232, 138, 92)
+    }
+    if day > 49152 {
+        return gui.rgb(214, 126, 108)
+    }
+    return gui.rgb(116, 172, 232)
+}
+
+fn light_strength(world: GameWorld) -> Int {
+    let phase = world.time % 14400
+    if phase < 1400 {
+        return 30
+    }
+    if phase < 2400 {
+        return 65
+    }
+    if phase > 13000 {
+        return 55
+    }
+    if phase > 12000 {
+        return 80
+    }
+    return 100
+}
+
+// ---------- camera ----------
+
+fn camera_mvp(player: Player, width: Int, height: Int) -> Mat4 {
+    let eye = player_eye(player)
+    let forward = player_forward(player)
+    let target = v3_add(eye, forward)
+    let projection = mat4_perspective(radians(fov_degrees()), fx_ratio(width, height), fx_ratio(1, 10), fx(220))
+    let view = mat4_look_at(eye, target, vec3(0, 65536, 0))
+    return mat4_mul(projection, view)
+}
+
+fn look_direction(player: Player) -> Vec3 {
+    return player_forward(player)
+}
+
+// ---------- streaming ----------
+
+fn stream_ready(world: GameWorld, radius: Int) -> Bool {
+    let pcx = vox_chunk_of(fx_floor_int(world.player.x))
+    let pcz = vox_chunk_of(fx_floor_int(world.player.z))
+    var cz = pcz - radius
+    while cz <= pcz + radius {
+        var cx = pcx - radius
+        while cx <= pcx + radius {
+            if !world_has_chunk(world, cx, cz) {
+                return false
+            }
+            cx = cx + 1
+        }
+        cz = cz + 1
+    }
+    return true
+}
+
+// Generates up to `budget` missing chunks, nearest ring first. The budget keeps
+// one frame from generating an entire view distance.
+fn stream_generate(world: GameWorld, radius: Int, budget: Int) -> GameWorld {
+    let pcx = vox_chunk_of(fx_floor_int(world.player.x))
+    let pcz = vox_chunk_of(fx_floor_int(world.player.z))
+    var work = world
+    var made = 0
+    var ring = 0
+    while ring <= radius && made < budget {
+        var cz = pcz - ring
+        while cz <= pcz + ring && made < budget {
+            var cx = pcx - ring
+            while cx <= pcx + ring && made < budget {
+                if cx == pcx - ring || cx == pcx + ring || cz == pcz - ring || cz == pcz + ring {
+                    if !world_has_chunk(work, cx, cz) {
+                        work = world_generate(work, cx, cz)
+                        made = made + 1
+                    }
+                }
+                cx = cx + 1
+            }
+            cz = cz + 1
+        }
+        ring = ring + 1
+    }
+    return work
+}
+
+// ---------- mesh upload ----------
+
+fn upload_chunk(handle: Int, store: Store, cx: Int, cz: Int) -> Int {
+    let chunk_mesh = mesh_chunk(store, cx, cz)
+    if mesh_chunk_begin(handle, vox_chunk_key(cx, cz), chunk_mesh.verts.len()) != 1 {
+        return 0 - 1
+    }
+    var i = 0
+    while i < chunk_mesh.verts.len() {
+        let v = chunk_mesh.verts[i]
+        metal_mesh_vertex(handle, v.x, v.y, v.z, v.u, v.v, v.r, v.g, v.b, v.a, v.nx, v.ny, v.nz)
+        i = i + 1
+    }
+    mesh_chunk_end(handle)
+    return chunk_mesh.verts.len()
+}
+
+fn rebuild_meshes(handle: Int, world: GameWorld, radius: Int) -> Int {
+    mesh_begin(handle)
+    let pcx = vox_chunk_of(fx_floor_int(world.player.x))
+    let pcz = vox_chunk_of(fx_floor_int(world.player.z))
+    var c = 0
+    var cz = pcz - radius
+    while cz <= pcz + radius {
+        var cx = pcx - radius
+        while cx <= pcx + radius {
+            if world_has_chunk(world, cx, cz) {
+                if upload_chunk(handle, world.store, cx, cz) >= 0 {
+                    c = c + 1
+                }
+            }
+            cx = cx + 1
+        }
+        cz = cz + 1
+    }
+    mesh_commit(handle)
+    return c
+}
+
+// Remeshes the edited chunk and any neighbour whose border faces look into it.
+fn remesh_edit(handle: Int, world: GameWorld, x: Int, z: Int) -> Bool {
+    let cx = vox_chunk_of(x)
+    let cz = vox_chunk_of(z)
+    if upload_chunk(handle, world.store, cx, cz) < 0 {
+        return false
+    }
+    if vox_local_of(x) == 0 {
+        if upload_chunk(handle, world.store, cx - 1, cz) < 0 { return false }
+    }
+    if vox_local_of(x) == 15 {
+        if upload_chunk(handle, world.store, cx + 1, cz) < 0 { return false }
+    }
+    if vox_local_of(z) == 0 {
+        if upload_chunk(handle, world.store, cx, cz - 1) < 0 { return false }
+    }
+    if vox_local_of(z) == 15 {
+        if upload_chunk(handle, world.store, cx, cz + 1) < 0 { return false }
+    }
+    mesh_commit(handle)
+    return true
+}
+
+// ---------- persistence ----------
+
+fn support_dir() -> String {
+    let home = gui.env("HOME")
+    if home.len() == 0 {
+        return "."
+    }
+    return home + "/Library/Application Support/NovaCraft/worlds"
+}
+
+fn mkdirs(path: String) {
+    let parts = path.split("/")
+    var current = ""
+    if path.starts_with("/") {
+        current = "/"
+    }
+    var i = 0
+    while i < parts.len() {
+        let part = parts[i]
+        if part.len() > 0 {
+            if current.len() == 0 {
+                current = part
+            } else if current == "/" {
+                current = "/" + part
+            } else {
+                current = current + "/" + part
+            }
+            gui.mkdir(current)
+        }
+        i = i + 1
+    }
+}
+
+fn world_path() -> String {
+    let configured = gui.env("NOVACRAFT_WORLD")
+    if configured.len() > 0 {
+        return configured
+    }
+    return support_dir() + "/nova-meadow.novacraft"
+}
+
+// Atomic write: temp file, then rename over the target. A crash leaves either
+// the old world or the new one, never a half-written file.
+fn save_world(world: GameWorld, path: String) -> Bool {
+    let parent = path.split("/")
+    if parent.len() > 1 {
+        var dir = ""
+        var i = 0
+        while i < parent.len() - 1 {
+            if parent[i].len() > 0 {
+                if dir.len() == 0 {
+                    dir = parent[i]
+                } else {
+                    dir = dir + "/" + parent[i]
+                }
+            }
+            i = i + 1
+        }
+        mkdirs(dir)
+    }
+    let temporary = path + ".tmp"
+    if !gui.write(temporary, world_serialize(world)) {
+        return false
+    }
+    return gui.rename(temporary, path)
+}
+
+fn load_world(path: String) -> GameWorld {
+    let seed_text = gui.env("NOVACRAFT_SEED")
+    var seed = noise_seed_from_text("nova-meadow")
+    if seed_text.len() > 0 {
+        seed = noise_seed_from_text(seed_text)
+    }
+    if gui.exists(path) {
+        let text = gui.read(path)
+        let loaded = world_parse(text)
+        if loaded.ok {
+            println("novacraft: loaded world name=${loaded.world.name} seed=${loaded.world.seed} chunks=${store_used(loaded.world.store)}")
+            return loaded.world
+        }
+        println("novacraft: world load failed: ${loaded.error}; starting a new world")
+    }
+    return world_new("Nova Meadow", seed)
+}
+
+// ---------- HUD ----------
+
+fn draw_crosshair(width: Int, height: Int) {
+    let cx = width / 2
+    let cy = height / 2
+    gui.rect(cx - 9, cy, 18, 2, gui.rgb(250, 250, 250))
+    gui.rect(cx, cy - 9, 2, 18, gui.rgb(250, 250, 250))
+    gui.rect(cx - 3, cy - 3, 6, 6, gui.rgb(30, 34, 40))
+    gui.rect(cx - 2, cy - 2, 4, 4, gui.rgb(250, 250, 250))
+}
+
+fn draw_bar(x: Int, y: Int, value: Int, maximum: Int, colour: Int, width: Int) {
+    gui.rect(x, y, width, 8, gui.rgb(24, 26, 30))
+    var filled = value * width / maximum
+    if filled < 0 {
+        filled = 0
+    }
+    if filled > width {
+        filled = width
+    }
+    gui.rect(x, y, filled, 8, colour)
+}
+
+fn draw_hotbar(inv: Inventory, width: Int, height: Int, creative: Bool) {
+    let cell = 52
+    let total = cell * 9
+    let left = width / 2 - total / 2
+    let top = height - 78
+    gui.rect(left - 4, top - 4, total + 8, cell + 8, gui.rgb(18, 20, 24))
+    var i = 0
+    while i < 9 {
+        let selected = i == inv.selected
+        var background = gui.rgb(44, 48, 56)
+        if selected {
+            background = gui.rgb(224, 190, 96)
+        }
+        gui.rect(left + i * cell, top, cell - 4, cell - 4, background)
+        let stack = inv.slots[i]
+        if stack.count > 0 {
+            let name = block_name(stack.id)
+            gui.text(left + i * cell + 5, top + 15, name, 10, gui.rgb(24, 26, 30))
+            let count = "${stack.count}"
+            gui.text(left + i * cell + 6, top + 30, count, 11, gui.rgb(250, 248, 240))
+        }
+        i = i + 1
+    }
+    let held = inv_selected_id(inv)
+    let label = block_name(held)
+    if creative {
+        gui.text(width / 2 - 40, top - 26, "creative · ${label}", 12, gui.rgb(250, 246, 230))
+    } else {
+        gui.text(width / 2 - 28, top - 26, label, 12, gui.rgb(250, 246, 230))
+    }
+}
+
+fn draw_status(player: Player, world: GameWorld, width: Int, height: Int) {
+    let x = 22
+    let y = height - 112
+    draw_bar(x, y, player.health, 100, gui.rgb(224, 84, 88), 120)
+    draw_bar(x, y + 14, player.hunger, 100, gui.rgb(214, 170, 84), 120)
+    gui.text(x + 126, y - 2, "health", 10, gui.rgb(238, 232, 220))
+    gui.text(x + 126, y + 12, "hunger", 10, gui.rgb(238, 232, 220))
+    let minutes = world.time / 20 / 60
+    let phase = world.time % 14400
+    var clock = "day"
+    if phase > 6000 && phase < 8600 {
+        clock = "dusk"
+    }
+    if phase >= 8600 {
+        clock = "night"
+    }
+    gui.text(width - 210, 20, "${world.name} · ${clock} ${minutes}m", 12, gui.rgb(246, 242, 232))
+}
+
+fn draw_debug(player: Player, world: GameWorld, target: RayHit, width: Int, height: Int, fps: Int, verts: Int, chunks: Int) {
+    let bx = worldgen_biome(world.seed, fx_floor_int(player.x), fx_floor_int(player.z))
+    var lines = "xyz ${fx_round_int(player.x)},${fx_round_int(player.y)},${fx_round_int(player.z)}  chunk ${vox_chunk_of(fx_floor_int(player.x))},${vox_chunk_of(fx_floor_int(player.z))}\n"
+    lines = lines + "seed ${world.seed}  biome ${worldgen_biome_name(bx)}  fps ${fps}\n"
+    lines = lines + "chunks ${chunks}  vertices ${verts}  grounded ${player.grounded}  flying ${player.flying}\n"
+    if target.hit {
+        lines = lines + "target ${target.x},${target.y},${target.z} ${block_name(target.block)}"
+    } else {
+        lines = lines + "target none"
+    }
+    gui.rect(16, 16, 420, 76, gui.rgb(12, 14, 18))
+    // One text call per line keeps line breaks out of the drawing layer.
+    let parts = lines.split("\n")
+    var i = 0
+    while i < parts.len() {
+        gui.text(24, 24 + i * 18, parts[i], 11, gui.rgb(196, 232, 196))
+        i = i + 1
+    }
+}
+
+fn draw_loading(progress: Int, total: Int, width: Int, height: Int) {
+    gui.rect(0, 0, width, height, gui.rgb(14, 18, 24))
+    gui.text(width / 2 - 150, height / 2 - 90, "NOVACRAFT", 44, gui.rgb(246, 226, 168))
+    gui.text(width / 2 - 170, height / 2 - 34, "A pure Nova voxel world", 16, gui.rgb(186, 196, 206))
+    let bar_w = 380
+    let left = width / 2 - bar_w / 2
+    gui.rect(left, height / 2 + 10, bar_w, 12, gui.rgb(32, 38, 46))
+    var filled = bar_w
+    if total > 0 {
+        filled = progress * bar_w / total
+    }
+    gui.rect(left, height / 2 + 10, filled, 12, gui.rgb(224, 190, 96))
+    gui.text(left, height / 2 + 34, "Generating terrain ${progress}/${total}", 13, gui.rgb(206, 212, 220))
+}
+
+fn draw_pause(width: Int, height: Int) {
+    gui.rect(0, 0, width, height, gui.rgb(10, 12, 16))
+    gui.text(width / 2 - 96, height / 2 - 70, "PAUSED", 38, gui.rgb(246, 226, 168))
+    gui.text(width / 2 - 190, height / 2 - 10, "Esc  resume", 16, gui.rgb(220, 226, 234))
+    gui.text(width / 2 - 190, height / 2 + 18, "S    save world", 16, gui.rgb(220, 226, 234))
+    gui.text(width / 2 - 190, height / 2 + 46, "Q    save and quit", 16, gui.rgb(220, 226, 234))
+}
+
+// ---------- app ----------
+
+fn main() {
+    let capture = gui.env("NOVACRAFT_CAPTURE")
+    let headless = capture.len() > 0
+    let seed_env = gui.env("NOVACRAFT_SEED")
+    var world = load_world(world_path())
+    var player = world.player
+    var inventory = world.inventory
+    var radius = view_radius()
+    var keys: List<Int> = []
+    var shift_down = false
+    var ctrl_down = false
+    var left_down = false
+    var dragging = false
+    var mouse_x = 0
+    var mouse_y = 0
+    var mining_progress = 0
+    var mining_x = 0
+    var mining_y = 0
+    var mining_z = 0
+    var mining_active = false
+    var paused = false
+    var creative = false
+    var debug = false
+    var message = ""
+    var message_until = 0
+    var frames = 0
+    var ticks = 0
+    var last_space_ms = -1000
+    var save_ms = now_ms()
+    var dirty = false
+    var quads = 0
+    var running = true
+    var fps = 0
+    var fps_frames = 0
+    var fps_start = now_ms()
+
+    metal_sky(0, 0, 0, 0)
+    if !gui.open("NovaCraft", window_w(), window_h()) {
+        println("novacraft: could not open a window")
+        return
+    }
+    gui.set_appearance(false)
+    let scale = gui.scale()
+    let handle = metal_offscreen(window_w(), window_h())
+    if handle == 0 {
+        println("novacraft: metal unavailable: ${metal_last_error()}")
+        gui.close()
+        return
+    }
+    // gui.resource returns the bytes of a bundled file, not a path, so the
+    // atlas is unpacked next to the save and loaded from there. A bare binary
+    // run from the project falls back to the checked-in asset.
+    let atlas_env = gui.env("NOVACRAFT_ATLAS")
+    var atlas = atlas_env
+    if atlas.len() == 0 {
+        let bundled = gui.resource("blocks.png")
+        if bundled.len() > 0 {
+            mkdirs(support_dir())
+            let cache = support_dir() + "/blocks.png"
+            if gui.write_bytes(cache, bundled.bytes()) {
+                atlas = cache
+            }
+        }
+    }
+    if atlas.len() == 0 || !gui.exists(atlas) {
+        atlas = "assets/blocks.png"
+    }
+    let texture_ok = mesh_texture(handle, atlas)
+    let light = metal_light(handle, 1, fx_ratio(9, 20), fx_ratio(17, 20), fx_ratio(11, 20))
+    metal_sky(handle, 116, 172, 232)
+    println("novacraft: atlas=${atlas} texture=${texture_ok} light=${light} scale=${scale}")
+
+    // Load or generate the first view distance before the loop so the opening
+    // frame is already a world, not a void.
+    var guard = 0
+    while !stream_ready(world, radius) && guard < 24 {
+        world = stream_generate(world, radius, 8)
+        guard = guard + 1
+    }
+    player = world.player
+    var mesh_chunks = rebuild_meshes(handle, world, radius)
+    var meshed: List<Int> = []
+    var ci = 0
+    while ci < world.store.chunks.len() {
+        let held = world.store.chunks[ci]
+        meshed.push(vox_chunk_key(held.cx, held.cz))
+        ci = ci + 1
+    }
+    var verts = mesh_info(handle, 0)
+    println("novacraft: ready chunks=${mesh_chunks} vertices=${verts} world_seed=${world.seed}")
+
+    if headless {
+        // A fixed, reproducible capture for acceptance: camera slightly down,
+        // two frames rendered, PNG written through the same compositor.
+        // NOVACRAFT_CAMERA=overview pulls the camera up and back for a wide
+        // look at the terrain, which is also how the website screenshot is made.
+        if gui.env("NOVACRAFT_CAMERA") == "overview" {
+            let surface = store_surface_y(world.store, fx_floor_int(player.x), fx_floor_int(player.z))
+            player = player_with_position(player, player.x, fx(surface + 26), player.z)
+            player = player_with_look(player, 10000, radians(0 - 28))
+        }
+        // NOVACRAFT_CAMERA=overview pulls the camera up and back for a wide
+        // look at the terrain, which is also how the website screenshot is made.
+        if gui.env("NOVACRAFT_CAMERA") == "overview" {
+            let surface = store_surface_y(world.store, fx_floor_int(player.x), fx_floor_int(player.z))
+            player = player_with_position(player, player.x, fx(surface + 26), player.z)
+            player = player_with_look(player, 10000, radians(0 - 28))
+        }
+        // Diagnostics: the blocks directly in front of the eye and above the feet.
+        let fx_eye = player_eye(player)
+        println("novacraft: spawn feet=${fx_round_int(player.y)} eye=${fx_round_int(fx_eye.y)} yaw=${player.yaw} pitch=${player.pitch}")
+        var probe = 0
+        var probe_text = ""
+        while probe < 6 {
+            let px = fx_floor_int(player.x) + vox_face_dx(0) * 0
+            let pz = fx_floor_int(player.z) - probe
+            let id0 = world_block(world, px, fx_floor_int(fx_eye.y), pz)
+            let id1 = world_block(world, px + 1, fx_floor_int(fx_eye.y), pz)
+            probe_text = probe_text + " (${px},${pz})=${block_name(id0)}/${block_name(id1)}"
+            probe = probe + 1
+        }
+        println("novacraft: ahead${probe_text}")
+        var shots = 3
+        var i = 0
+        while i < shots {
+            let mvp = camera_mvp(player, window_w(), window_h())
+            mesh_camera(handle, mvp)
+            metal_render_frame(handle, window_w() * scale, window_h() * scale)
+            gui.begin()
+            gui.rect(0, 0, window_w(), window_h(), gui.rgb(10, 12, 16))
+            let composited = gui.metal_frame(0, 0, window_w(), window_h())
+            draw_crosshair(window_w(), window_h())
+            draw_hotbar(inventory, window_w(), window_h(), creative)
+            draw_status(player, world, window_w(), window_h())
+            draw_debug(player, world, ray_hit_none(), window_w(), window_h(), 60, verts, mesh_chunks)
+            let saved = gui.save_png(capture)
+            println("novacraft: capture=${saved} composited=${composited} frame=${i} verts=${verts} chunks=${mesh_chunks}")
+            gui.present()
+            i = i + 1
+        }
+        mesh_reset(handle)
+        metal_shutdown(handle)
+        gui.close()
+        println("novacraft: headless=done seed=${world.seed} chunks=${mesh_chunks}")
+        return
+    }
+
+    let frame_limit = vox_parse_int(gui.env("NOVACRAFT_FRAMES")).unwrap_or(0)
+    while running && gui.is_open() {
+        if frame_limit > 0 && frames >= frame_limit {
+            running = false
+            break
+        }
+        var event = gui.next_event()
+        while event.kind != gui.event_none() {
+            let code = event.code
+            if event.kind == gui.event_key() {
+                shift_down = (event.mods / 2) % 2 == 1
+                ctrl_down = (event.mods / 8) % 2 == 1
+                keys = key_add(keys, code)
+                let command = event.mods % 2 == 1
+                if command && code == 115 {
+                    let ok = save_world(world, world_path())
+                    message = "saved ${world.name}"
+                    if !ok {
+                        message = "save failed"
+                    }
+                    message_until = now_ms() + 2500
+                    dirty = false
+                }
+                if code == gui.key_escape() {
+                    paused = !paused
+                }
+                if code == 113 && paused {
+                    running = false
+                }
+                if code == 115 && paused {
+                    let ok = save_world(world, world_path())
+                    message = "saved"
+                    if !ok {
+                        message = "save failed"
+                    }
+                    message_until = now_ms() + 2500
+                    dirty = false
+                }
+                if code >= 49 && code <= 57 && !paused {
+                    inventory = inv_select(inventory, code - 49)
+                }
+                if code == 101 && !paused {
+                    creative = !creative
+                    message = "creative mode ${creative}"
+                    message_until = now_ms() + 2000
+                }
+                if code == 102 && !paused {
+                    player = player_toggle_flight(player)
+                    message = "flight ${player.flying}"
+                    message_until = now_ms() + 2000
+                }
+                if code == 112 {
+                    debug = !debug
+                }
+                if code == 32 && !paused {
+                    let stamp = now_ms()
+                    if stamp - last_space_ms < 320 {
+                        player = player_toggle_flight(player)
+                        message = "flight ${player.flying}"
+                        message_until = stamp + 2000
+                    }
+                    last_space_ms = stamp
+                }
+                if code == 113 && !paused {
+                    inventory = drop_selected(inventory)
+                }
+            }
+            if event.kind == gui.event_key_up() {
+                keys = key_remove(keys, code)
+                shift_down = (event.mods / 2) % 2 == 1
+                ctrl_down = (event.mods / 8) % 2 == 1
+            }
+            if event.kind == gui.event_mouse_down() {
+                mouse_x = event.x
+                mouse_y = event.y
+                dragging = true
+                // The host puts the button in `delta` for mouse events.
+                if event.delta == 0 {
+                    left_down = true
+                }
+                if event.delta == 1 {
+                    if !paused {
+                        let action = place_block(world, player, inventory, creative)
+                        if action.changed {
+                            world = action.world
+                            inventory = action.inventory
+                            player = action.player
+                            dirty = true
+                            mining_progress = 0
+                            if !remesh_edit(handle, world, action.x, action.z) {
+                                quads = rebuild_meshes(handle, world, radius)
+                            }
+                            verts = mesh_info(handle, 0)
+                        }
+                    }
+                }
+            }
+            if event.kind == gui.event_mouse_up() {
+                if event.delta == 0 {
+                    left_down = false
+                    mining_progress = 0
+                    mining_active = false
+                }
+                dragging = false
+            }
+            if event.kind == gui.event_mouse_move() {
+                mouse_x = event.x
+                mouse_y = event.y
+            }
+            if event.kind == gui.event_drag() {
+                if !paused {
+                    let dx = event.x - mouse_x
+                    let dy = event.y - mouse_y
+                    player = player_look(player, dx, dy)
+                }
+                mouse_x = event.x
+                mouse_y = event.y
+            }
+            if event.kind == gui.event_scroll() {
+                if !paused {
+                    var slot = inventory.selected - event.delta / 10
+                    while slot < 0 {
+                        slot = slot + 9
+                    }
+                    while slot > 8 {
+                        slot = slot - 9
+                    }
+                    inventory = inv_select(inventory, slot)
+                }
+            }
+            if event.kind == gui.event_close() {
+                running = false
+            }
+            event = gui.next_event()
+        }
+
+        if !paused {
+            // Look with the arrow keys, so a trackpad drag is not the only way.
+            if key_held(keys, gui.key_left()) {
+                player = player_with_look(player, player.yaw + 2200, player.pitch)
+            }
+            if key_held(keys, gui.key_right()) {
+                player = player_with_look(player, player.yaw - 2200, player.pitch)
+            }
+            if key_held(keys, gui.key_up()) {
+                player = player_with_look(player, player.yaw, player.pitch + 1600)
+            }
+            if key_held(keys, gui.key_down()) {
+                player = player_with_look(player, player.yaw, player.pitch - 1600)
+            }
+
+            var forward = 0
+            var strafe = 0
+            if key_held(keys, 119) { forward = forward + 65536 }
+            if key_held(keys, 115) { forward = forward - 65536 }
+            if key_held(keys, 97) { strafe = strafe - 65536 }
+            if key_held(keys, 100) { strafe = strafe + 65536 }
+            let crouch = ctrl_down || key_held(keys, 99)
+            let input = PlayerInput {
+                forward: forward,
+                strafe: strafe,
+                jump: key_held(keys, 32),
+                sprint: shift_down,
+                crouch: crouch,
+                up: key_held(keys, 32),
+                down: ctrl_down,
+            }
+            // One fixed step per rendered frame is 60 Hz; the simulation is
+            // stepped at 20 Hz by running a tick every third frame.
+            if frames % 3 == 0 {
+                player = player_tick(world.store, player, input, fx_ratio(1, 20), fx(0 - 28))
+                ticks = ticks + 1
+                world = world_tick_time(world, 1)
+                world = world_set_player(world, player)
+
+                let hit = target_block(world.store, player)
+                if left_down && hit.hit {
+                    if !mining_active || hit.x != mining_x || hit.y != mining_y || hit.z != mining_z {
+                        mining_active = true
+                        mining_progress = 0
+                        mining_x = hit.x
+                        mining_y = hit.y
+                        mining_z = hit.z
+                    }
+                    let hardness = block_hardness(hit.block)
+                    if creative {
+                        mining_progress = 100000
+                    } else {
+                        mining_progress = mining_progress + 50 * 20 / (hardness * 20 + 1)
+                    }
+                    if mining_progress >= 1000 {
+                        let result = break_block(world, player, inventory, hit, creative)
+                        world = result.world
+                        inventory = result.inventory
+                        dirty = true
+                        mining_progress = 0
+                        mining_active = false
+                        if !remesh_edit(handle, world, hit.x, hit.z) {
+                            rebuild_meshes(handle, world, radius)
+                        }
+                        verts = mesh_info(handle, 0)
+                    }
+                } else {
+                    mining_progress = 0
+                    mining_active = false
+                }
+
+                let before = store_used(world.store)
+                world = stream_generate(world, radius, 2)
+                if store_used(world.store) != before {
+                    meshed = mesh_sync(handle, world, radius, meshed)
+                    verts = mesh_info(handle, 0)
+                }
+
+                // Autosave every 60 seconds once something changed.
+                if dirty && now_ms() - save_ms > 60000 {
+                    save_world(world, world_path())
+                    save_ms = now_ms()
+                    dirty = false
+                }
+            }
+        }
+
+        // Render.
+        let mvp = camera_mvp(player, window_w(), window_h())
+        mesh_camera(handle, mvp)
+        let sky = sky_colour(world)
+        metal_sky(handle, sky / 65536, (sky / 256) % 256, sky % 256)
+        let frame_ok = metal_render_frame(handle, window_w() * scale, window_h() * scale)
+        gui.begin()
+        gui.rect(0, 0, window_w(), window_h(), gui.rgb(10, 12, 16))
+        let composited = gui.metal_frame(0, 0, window_w(), window_h())
+        if paused {
+            draw_pause(window_w(), window_h())
+        } else {
+            let hit = target_block(world.store, player)
+            draw_crosshair(window_w(), window_h())
+            draw_status(player, world, window_w(), window_h())
+            draw_hotbar(inventory, window_w(), window_h(), creative)
+            if debug {
+                draw_debug(player, world, hit, window_w(), window_h(), fps, verts, mesh_info(handle, 1))
+            }
+            if mining_progress > 0 {
+                let sx = window_w() / 2
+                let sy = window_h() / 2 + 22
+                gui.rect(sx - 40, sy, 80, 6, gui.rgb(24, 26, 30))
+                gui.rect(sx - 40, sy, 80 * mining_progress / 1000, 6, gui.rgb(240, 208, 120))
+            }
+            if message_until > now_ms() {
+                gui.text(window_w() / 2 - 70, 96, message, 14, gui.rgb(250, 240, 214))
+            }
+            if frames < 240 {
+                gui.text(window_w() / 2 - 260, window_h() - 118, "WASD move · drag look · LMB mine · RMB place · 1-9 select · E creative · F fly · Esc pause", 11, gui.rgb(240, 240, 232))
+            }
+        }
+        gui.present()
+        frames = frames + 1
+        fps_frames = fps_frames + 1
+        if now_ms() - fps_start >= 1000 {
+            fps = fps_frames
+            fps_frames = 0
+            fps_start = now_ms()
+        }
+        if frames == 1 {
+            println("novacraft: first-frame composited=${composited} render=${frame_ok}")
+        }
+        gui.sleep(14)
+    }
+
+    world = world_set_player(world, player)
+    world = world_set_inventory(world, inventory)
+    let saved = save_world(world, world_path())
+    println("novacraft: quit saved=${saved} frames=${frames} ticks=${ticks} chunks=${store_used(world.store)} seed=${world.seed}")
+    mesh_reset(handle)
+    metal_shutdown(handle)
+    gui.close()
+}

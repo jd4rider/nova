@@ -1,0 +1,362 @@
+import std.io { println }
+import "../../../../../libraries/nova-voxel/src/voxel.nova"
+import "../../../../../libraries/nova-voxel/src/noise.nova"
+import "../../../../../libraries/nova-voxel/src/png.nova"
+
+// NovaCraft block atlas generator — a pure-Nova asset tool.
+//
+// Draws 36 original 16x16 pixel-art tiles into an 8x8 sheet and writes
+// assets/blocks.png with the Nova PNG encoder. Every colour and pattern is
+// authored here, so the release has no downloaded textures. Run from
+// games/novacraft: `nova build` in tools/atlas, then the tool.
+
+extern "C" fn nova_fs_write_bytes(path: String, data: String) -> Int
+extern "C" fn nova_fs_mkdir(path: String) -> Int
+extern "C" fn nova_env(name: String) -> String
+
+// The sheet is 8x8 cells. Each cell is 64 px, drawn as a 4x nearest upscale of
+// the 16 px art: with the engine's linear sampler this keeps edges crisp at
+// block scale without needing a new shader sampler.
+fn atlas_size() -> Int {
+    return 512
+}
+
+fn tile_pixels() -> Int {
+    return 64
+}
+
+fn art_pixels() -> Int {
+    return 16
+}
+
+fn atlas_columns() -> Int {
+    return 8
+}
+
+fn atlas_out_path() -> String {
+    let configured = nova_env("NOVACRAFT_ATLAS_OUT")
+    if configured.len() > 0 {
+        return configured
+    }
+    return "assets/blocks.png"
+}
+
+// ---------- tiny colour helpers ----------
+
+fn rgb(red: Int, green: Int, blue: Int) -> Int {
+    return red * 65536 + green * 256 + blue
+}
+
+fn shade(colour: Int, percent: Int) -> Int {
+    let r = (colour / 65536) * percent / 100
+    let g = ((colour / 256) % 256) * percent / 100
+    let b = (colour % 256) * percent / 100
+    return rgb(r, g, b)
+}
+
+fn pick(colour: Int, alternate: Int, tile: Int, x: Int, y: Int, chance: Int) -> Int {
+    if noise_hash(tile * 7919 + 17, x, y, 3) % 100 < chance {
+        return alternate
+    }
+    return colour
+}
+
+// ---------- tile art ----------
+//
+// The tile index matches block_tile(): 0 grass top, 1 dirt, 2 grass side,
+// 3 snowy side, 4 snow top, 5 stone, ... 35 bedrock.
+
+fn atlas_pixel(tile: Int, x: Int, y: Int) -> Int {
+    let dirt = rgb(134, 96, 67)
+    let dirt_dark = rgb(112, 78, 54)
+    let grass = rgb(96, 154, 62)
+    let grass_dark = rgb(76, 128, 48)
+    let grass_light = rgb(118, 176, 76)
+    let stone = rgb(130, 130, 136)
+    let stone_dark = rgb(110, 110, 118)
+    let stone_light = rgb(150, 150, 156)
+
+    if tile == 0 {
+        var c = pick(grass, grass_dark, tile, x, y, 26)
+        if noise_hash(tile + 5, x, y, 9) % 100 < 10 {
+            c = grass_light
+        }
+        return c
+    }
+    if tile == 1 {
+        return pick(dirt, dirt_dark, tile, x, y, 30)
+    }
+    if tile == 2 {
+        // A jagged four-row grass band over dirt.
+        let edge = 3 + noise_hash(tile, x, 0, 7) % 3
+        if y < edge {
+            return pick(grass, grass_dark, tile, x, y, 30)
+        }
+        return pick(dirt, dirt_dark, tile, x, y, 28)
+    }
+    if tile == 3 {
+        let edge = 4 + noise_hash(tile, x, 0, 7) % 2
+        if y < edge {
+            return pick(rgb(238, 244, 250), rgb(214, 226, 238), tile, x, y, 25)
+        }
+        return pick(dirt, dirt_dark, tile, x, y, 28)
+    }
+    if tile == 4 || tile == 29 {
+        return pick(rgb(238, 244, 250), rgb(214, 226, 238), tile, x, y, 24)
+    }
+    if tile == 5 || tile == 35 {
+        var c = pick(stone, stone_dark, tile, x, y, 32)
+        if tile == 35 {
+            c = pick(rgb(70, 70, 76), rgb(52, 52, 58), tile, x, y, 40)
+        }
+        return c
+    }
+    if tile == 6 {
+        return pick(rgb(224, 206, 150), rgb(206, 186, 132), tile, x, y, 26)
+    }
+    if tile == 7 {
+        var c = pick(rgb(132, 126, 120), rgb(108, 102, 98), tile, x, y, 40)
+        if noise_hash(tile + 1, x, y, 2) % 100 < 16 {
+            c = rgb(156, 150, 144)
+        }
+        return c
+    }
+    if tile == 8 {
+        return pick(rgb(160, 166, 178), rgb(144, 150, 162), tile, x, y, 28)
+    }
+    if tile == 9 {
+        var c = rgb(106, 80, 54)
+        if x % 5 == 1 || noise_hash(tile, x, y, 4) % 100 < 18 {
+            c = rgb(88, 66, 44)
+        }
+        return c
+    }
+    if tile == 10 {
+        let cx = x - 8
+        let cy = y - 8
+        let distance = fx_round_int(fx_sqrt(fx(cx * cx + cy * cy)))
+        if distance % 3 == 0 || distance > 7 {
+            return rgb(96, 72, 48)
+        }
+        return rgb(146, 112, 74)
+    }
+    if tile == 11 {
+        var c = rgb(178, 138, 90)
+        if y % 5 == 0 {
+            c = rgb(142, 106, 66)
+        }
+        if noise_hash(tile, x, y, 6) % 100 < 12 {
+            c = rgb(162, 124, 78)
+        }
+        return c
+    }
+    if tile == 12 {
+        return pick(rgb(68, 118, 50), rgb(50, 94, 38), tile, x, y, 42)
+    }
+    if tile == 13 {
+        var c = rgb(178, 206, 216)
+        if x == 0 || y == 0 || x == 15 || y == 15 {
+            c = rgb(150, 182, 196)
+        }
+        if (x + y) % 7 == 0 {
+            c = rgb(196, 220, 228)
+        }
+        return c
+    }
+    if tile == 14 {
+        let row = y / 4
+        let offset = row % 2 * 4
+        if y % 4 == 3 || (x + offset) % 8 == 0 {
+            return rgb(204, 188, 174)
+        }
+        return pick(rgb(166, 82, 66), rgb(150, 72, 58), tile, x, y, 20)
+    }
+    if tile == 15 {
+        var c = pick(rgb(138, 138, 142), rgb(116, 116, 122), tile, x, y, 34)
+        if y % 6 == 2 || x % 7 == 3 {
+            c = rgb(102, 102, 108)
+        }
+        return c
+    }
+    if tile == 16 || tile == 17 || tile == 18 || tile == 19 {
+        var base = pick(stone, stone_dark, tile, x, y, 26)
+        let fleck = noise_hash(tile * 131 + 7, x, y, 5) % 100
+        if fleck < 16 {
+            if tile == 16 {
+                base = rgb(44, 44, 48)
+            } else if tile == 17 {
+                base = rgb(198, 168, 132)
+            } else if tile == 18 {
+                base = rgb(200, 118, 64)
+            } else {
+                base = rgb(96, 214, 220)
+            }
+        }
+        return base
+    }
+    if tile == 20 {
+        // Torch: a dark handle with a warm flame at the top.
+        if x >= 6 && x <= 9 && y >= 6 {
+            return rgb(110, 82, 52)
+        }
+        if x >= 5 && x <= 10 && y >= 2 && y <= 6 {
+            if y <= 3 {
+                return rgb(250, 220, 120)
+            }
+            return rgb(238, 150, 48)
+        }
+        return rgb(28, 26, 30)
+    }
+    if tile == 21 {
+        var c = rgb(58, 110, 190)
+        if (y + noise_hash(tile, x, 0, 2) % 4) % 6 == 0 {
+            c = rgb(78, 136, 214)
+        }
+        return c
+    }
+    if tile == 22 {
+        var c = rgb(224, 96, 32)
+        if noise_hash(tile, x, y, 8) % 100 < 24 {
+            c = rgb(250, 172, 62)
+        }
+        if noise_hash(tile + 3, x, y, 8) % 100 < 10 {
+            c = rgb(180, 56, 24)
+        }
+        return c
+    }
+    if tile == 23 {
+        if x % 6 == 0 || y % 6 == 0 {
+            return rgb(132, 98, 60)
+        }
+        return pick(rgb(180, 140, 92), rgb(162, 124, 80), tile, x, y, 24)
+    }
+    if tile == 24 {
+        if x % 5 == 0 || y % 5 == 0 {
+            return rgb(120, 88, 54)
+        }
+        return rgb(190, 150, 100)
+    }
+    if tile == 25 {
+        let base = pick(rgb(124, 124, 130), rgb(106, 106, 114), tile, x, y, 26)
+        if x >= 4 && x <= 11 && y >= 8 && y <= 12 {
+            return rgb(40, 36, 34)
+        }
+        return base
+    }
+    if tile == 26 {
+        let base = pick(rgb(124, 124, 130), rgb(106, 106, 114), tile, x, y, 26)
+        if x >= 5 && x <= 10 && y >= 5 && y <= 10 {
+            return rgb(52, 46, 42)
+        }
+        return base
+    }
+    if tile == 27 {
+        let base = pick(rgb(166, 122, 74), rgb(146, 106, 62), tile, x, y, 22)
+        if x >= 7 && x <= 8 && y >= 6 && y <= 9 {
+            return rgb(88, 66, 44)
+        }
+        if y == 7 || y == 8 {
+            if x >= 6 && x <= 9 {
+                return rgb(214, 176, 92)
+            }
+        }
+        return base
+    }
+    if tile == 28 {
+        if x == 0 || y == 0 || x == 15 || y == 15 {
+            return rgb(120, 88, 54)
+        }
+        return pick(rgb(174, 132, 84), rgb(154, 114, 72), tile, x, y, 20)
+    }
+    if tile == 30 {
+        var c = rgb(168, 208, 226)
+        if (x + y) % 9 == 0 {
+            c = rgb(198, 228, 240)
+        }
+        return c
+    }
+    if tile == 31 {
+        var c = rgb(76, 138, 66)
+        if x % 5 == 2 {
+            c = rgb(56, 112, 50)
+        }
+        if noise_hash(tile, x, y, 2) % 100 < 8 {
+            c = rgb(214, 226, 170)
+        }
+        return c
+    }
+    if tile == 32 {
+        let cx = x - 8
+        let cy = y - 8
+        let distance = fx_round_int(fx_sqrt(fx(cx * cx + cy * cy)))
+        if distance < 3 {
+            return rgb(196, 206, 140)
+        }
+        return pick(rgb(78, 140, 68), rgb(60, 116, 54), tile, x, y, 20)
+    }
+    if tile == 33 {
+        // Flower: green background, a red bloom in the middle.
+        if y >= 9 && (x == 7 || x == 8) {
+            return rgb(62, 118, 52)
+        }
+        let cx = x - 8
+        let cy = y - 6
+        let distance = fx_round_int(fx_sqrt(fx(cx * cx + cy * cy)))
+        if distance < 4 {
+            if distance < 2 {
+                return rgb(242, 210, 92)
+            }
+            return rgb(214, 76, 86)
+        }
+        return pick(rgb(84, 140, 62), rgb(68, 120, 52), tile, x, y, 26)
+    }
+    if tile == 34 {
+        let blade = noise_hash(tile, x, 0, 4) % 16
+        if y > blade && y > 4 {
+            return pick(rgb(84, 148, 62), rgb(66, 124, 50), tile, x, y, 20)
+        }
+        return rgb(44, 78, 40)
+    }
+    // Unused cells are a magenta checker so a wrong tile index is visible.
+    if (x / 4 + y / 4) % 2 == 0 {
+        return rgb(236, 74, 210)
+    }
+    return rgb(24, 24, 28)
+}
+
+fn alpha_for(tile: Int) -> Int {
+    // One opaque pass for now; glass, ice and water are painted opaque so no
+    // blending state is required. A cutout pass arrives with the light engine.
+    return 255
+}
+
+fn main() {
+    let mut_size = atlas_size()
+    var pixels: List<Int> = []
+    var y = 0
+    while y < mut_size {
+        var x = 0
+        while x < mut_size {
+            let tile_x = x / tile_pixels()
+            let tile_y = y / tile_pixels()
+            let tile = tile_y * atlas_columns() + tile_x
+            let local_x = (x % tile_pixels()) * art_pixels() / tile_pixels()
+            let local_y = (y % tile_pixels()) * art_pixels() / tile_pixels()
+            let colour = atlas_pixel(tile, local_x, local_y)
+            pixels.push(colour / 65536)
+            pixels.push((colour / 256) % 256)
+            pixels.push(colour % 256)
+            pixels.push(alpha_for(tile))
+            x = x + 1
+        }
+        y = y + 1
+    }
+    let bytes = png_encode(mut_size, mut_size, pixels)
+    let path = atlas_out_path()
+    // Create the parent directory (nova_fs_mkdir treats an existing one as
+    // success); the writer itself does not.
+    nova_fs_mkdir("assets")
+    nova_fs_mkdir("games/novacraft/assets")
+    let written = nova_fs_write_bytes(path, bytes.utf8())
+    println("novacraft-atlas: path=${path} size=${mut_size}x${mut_size} bytes=${bytes.len()} ok=${written}")
+}

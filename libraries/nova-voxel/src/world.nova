@@ -1,0 +1,908 @@
+// NovaCraft world state: chunk store + player + inventory + a versioned save
+// format.
+//
+// The manifest records the seed and generator version. Only chunks the player
+// changed are written; untouched chunks regenerate on load from the same seed,
+// which keeps a save small and stays correct because generation is a pure
+// function (NC-10). Writes are atomic at the app layer: temp file, flush,
+// rename (see docs and DECISIONS.md ADR-NC-007).
+
+import "voxel.nova"
+import "noise.nova"
+import "worldgen.nova"
+import "player.nova"
+import "../../nova-engine/src/math.nova"
+
+// ---------- inventory ----------
+
+struct Stack {
+    id: Int,
+    count: Int,
+}
+
+fn stack_empty() -> Stack {
+    return Stack { id: 0, count: 0 }
+}
+
+struct Inventory {
+    // 0..8 hotbar, 9..35 backpack.
+    slots: List<Stack>,
+    selected: Int,
+}
+
+fn inv_size() -> Int {
+    return 36
+}
+
+fn inv_new() -> Inventory {
+    var slots: List<Stack> = []
+    var i = 0
+    while i < inv_size() {
+        slots.push(stack_empty())
+        i = i + 1
+    }
+    return Inventory { slots: slots, selected: 0 }
+}
+
+// A starter kit for the first session: a few blocks to build with and a tool
+// recipe's worth of wood. Creative mode overrides the counts at use time.
+fn inv_starter() -> Inventory {
+    var inv = inv_new()
+    inv = inv_add(inv, block_planks(), 32)
+    inv = inv_add(inv, block_cobblestone(), 32)
+    inv = inv_add(inv, block_torch(), 16)
+    inv = inv_add(inv, block_glass(), 16)
+    inv = inv_add(inv, block_log(), 8)
+    inv = inv_add(inv, block_workbench(), 1)
+    inv = inv_add(inv, block_furnace(), 1)
+    return inv
+}
+
+fn inv_selected_id(inv: Inventory) -> Int {
+    if inv.selected < 0 || inv.selected >= inv.slots.len() {
+        return 0
+    }
+    return inv.slots[inv.selected].id
+}
+
+fn inv_select(inv: Inventory, slot: Int) -> Inventory {
+    var selected = slot
+    if selected < 0 {
+        selected = 0
+    }
+    if selected > 8 {
+        selected = 8
+    }
+    return Inventory { slots: inv.slots, selected: selected }
+}
+
+// Adds up to `count` of `id`, filling matching stacks first and then empty
+// slots. Returns the inventory; the remaining amount is recoverable with
+// inv_count, and nothing is ever silently dropped below zero.
+fn inv_add(inv: Inventory, id: Int, count: Int) -> Inventory {
+    if id <= 0 || count <= 0 {
+        return inv
+    }
+    var slots = inv.slots
+    var remaining = count
+    var i = 0
+    while i < slots.len() && remaining > 0 {
+        if slots[i].id == id && slots[i].count > 0 {
+            var room = 64 - slots[i].count
+            if room > remaining {
+                room = remaining
+            }
+            slots[i] = Stack { id: id, count: slots[i].count + room }
+            remaining = remaining - room
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < slots.len() && remaining > 0 {
+        if slots[i].count <= 0 || slots[i].id == 0 {
+            var take = remaining
+            if take > 64 {
+                take = 64
+            }
+            slots[i] = Stack { id: id, count: take }
+            remaining = remaining - take
+        }
+        i = i + 1
+    }
+    return Inventory { slots: slots, selected: inv.selected }
+}
+
+fn inv_remove_at(inv: Inventory, slot: Int, count: Int) -> Inventory {
+    if slot < 0 || slot >= inv.slots.len() || count <= 0 {
+        return inv
+    }
+    var slots = inv.slots
+    let held = slots[slot]
+    var left = held.count - count
+    if left < 0 {
+        left = 0
+    }
+    if left == 0 {
+        slots[slot] = stack_empty()
+    } else {
+        slots[slot] = Stack { id: held.id, count: left }
+    }
+    return Inventory { slots: slots, selected: inv.selected }
+}
+
+fn inv_remove(inv: Inventory, id: Int, count: Int) -> Inventory {
+    var work = inv
+    var remaining = count
+    var i = 0
+    while i < work.slots.len() && remaining > 0 {
+        if work.slots[i].id == id && work.slots[i].count > 0 {
+            var take = work.slots[i].count
+            if take > remaining {
+                take = remaining
+            }
+            work = inv_remove_at(work, i, take)
+            remaining = remaining - take
+        }
+        i = i + 1
+    }
+    return work
+}
+
+fn inv_count(inv: Inventory, id: Int) -> Int {
+    var total = 0
+    var i = 0
+    while i < inv.slots.len() {
+        if inv.slots[i].id == id {
+            total = total + inv.slots[i].count
+        }
+        i = i + 1
+    }
+    return total
+}
+
+fn inv_swap(inv: Inventory, a: Int, b: Int) -> Inventory {
+    if a < 0 || b < 0 || a >= inv.slots.len() || b >= inv.slots.len() || a == b {
+        return inv
+    }
+    var slots = inv.slots
+    let held = slots[a]
+    slots[a] = slots[b]
+    slots[b] = held
+    return Inventory { slots: slots, selected: inv.selected }
+}
+
+// One recipe: two ingredient ids and an output. The shaped 3x3 workbench and
+// tags arrive with NC-11; this is the 2x2 personal grid plus the first
+// workstation recipes, and it is data rather than code in the app.
+struct Recipe {
+    out: Int,
+    count: Int,
+    a: Int,
+    b: Int,
+    needs_bench: Bool,
+}
+
+fn recipes() -> List<Recipe> {
+    var list: List<Recipe> = []
+    list.push(Recipe { out: block_planks(), count: 4, a: block_log(), b: 0, needs_bench: false })
+    list.push(Recipe { out: block_workbench(), count: 1, a: block_planks(), b: block_planks(), needs_bench: false })
+    list.push(Recipe { out: block_torch(), count: 4, a: block_planks(), b: block_coal_ore(), needs_bench: false })
+    list.push(Recipe { out: block_furnace(), count: 1, a: block_cobblestone(), b: block_cobblestone(), needs_bench: true })
+    list.push(Recipe { out: block_chest(), count: 1, a: block_planks(), b: block_planks(), needs_bench: true })
+    list.push(Recipe { out: block_bricks(), count: 4, a: block_clay(), b: block_clay(), needs_bench: true })
+    list.push(Recipe { out: block_glass(), count: 2, a: block_sand(), b: block_coal_ore(), needs_bench: true })
+    return list
+}
+
+fn recipe_available(inv: Inventory, recipe: Recipe) -> Bool {
+    if inv_count(inv, recipe.a) < 1 {
+        return false
+    }
+    if recipe.b == 0 {
+        return true
+    }
+    if recipe.b == recipe.a {
+        return inv_count(inv, recipe.a) >= 2
+    }
+    return inv_count(inv, recipe.b) >= 1
+}
+
+fn recipe_craft(inv: Inventory, recipe: Recipe) -> Inventory {
+    if !recipe_available(inv, recipe) {
+        return inv
+    }
+    var work = inv
+    if recipe.b == 0 {
+        work = inv_remove(work, recipe.a, 1)
+    } else if recipe.b == recipe.a {
+        work = inv_remove(work, recipe.a, 2)
+    } else {
+        work = inv_remove(work, recipe.a, 1)
+        work = inv_remove(work, recipe.b, 1)
+    }
+    return inv_add(work, recipe.out, recipe.count)
+}
+
+// ---------- world ----------
+
+struct GameWorld {
+    name: String,
+    seed: Int,
+    store: Store,
+    player: Player,
+    inventory: Inventory,
+    time: Int,
+    mode: Int,
+    generator: Int,
+}
+
+fn world_save_version() -> Int {
+    return 1
+}
+
+fn world_new(name: String, seed: Int) -> GameWorld {
+    var world = GameWorld {
+        name: name,
+        seed: seed,
+        store: store_new(),
+        player: player_new(),
+        inventory: inv_starter(),
+        time: 0,
+        mode: 0,
+        generator: worldgen_version(),
+    }
+    // Generate the spawn neighbourhood before placing the player, so the first
+    // frame has ground under it.
+    var cz = 0 - 2
+    while cz <= 2 {
+        var cx = 0 - 2
+        while cx <= 2 {
+            world = world_generate(world, cx, cz)
+            cx = cx + 1
+        }
+        cz = cz + 1
+    }
+    // Pick the most open column in a 25x25 block square: every candidate needs
+    // a clear 3x3 patch, and the winner is the one whose eight horizontal rays
+    // at eye height travel furthest. This avoids starting with a hillside an
+    // arm's length from the camera.
+    var spawn_x = 0
+    var spawn_z = 0
+    var best_score = 0 - 1
+    var scan_x = 0 - 12
+    while scan_x <= 12 {
+        var scan_z = 0 - 12
+        while scan_z <= 12 {
+            let surface = store_surface_y(world.store, scan_x, scan_z)
+            if surface > vox_sea_level() + 1 && world.store.chunks.len() > 0 {
+                var clear = true
+                var oz = 0 - 1
+                while oz <= 1 {
+                    var ox = 0 - 1
+                    while ox <= 1 {
+                        let column = store_surface_y(world.store, scan_x + ox, scan_z + oz)
+                        var h = 1
+                        while h <= 4 {
+                            let above = store_block(world.store, scan_x + ox, column + h, scan_z + oz)
+                            if block_solid(above) || above == block_log() || above == block_leaves() {
+                                clear = false
+                            }
+                            h = h + 1
+                        }
+                        ox = ox + 1
+                    }
+                    oz = oz + 1
+                }
+                if clear {
+                    let probe = player_with_position(player_new(), fx(scan_x) + 32768, fx(surface + 1), fx(scan_z) + 32768)
+                    let score = world_openness(world.store, probe)
+                    if score > best_score {
+                        best_score = score
+                        spawn_x = scan_x
+                        spawn_z = scan_z
+                    }
+                }
+            }
+            scan_z = scan_z + 1
+        }
+        scan_x = scan_x + 1
+    }
+    world = GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: world.store,
+        player: player_spawn(world.store, spawn_x, spawn_z),
+        inventory: world.inventory,
+        time: world.time,
+        mode: world.mode,
+        generator: world.generator,
+    }
+    world = world_safe_player(world)
+    let yaw = world_best_yaw(world.store, world.player)
+    return GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: world.store,
+        player: player_with_look(world.player, yaw, radians_int(0 - 6)),
+        inventory: world.inventory,
+        time: world.time,
+        mode: world.mode,
+        generator: world.generator,
+    }
+}
+
+// Local degrees-to-radians so this module does not need the app's helper.
+fn radians_int(degrees: Int) -> Int {
+    return degrees * 1144
+}
+
+fn world_generate(world: GameWorld, cx: Int, cz: Int) -> GameWorld {
+    if store_has_chunk(world.store, cx, cz) {
+        return world
+    }
+    let chunk = worldgen_chunk(world.seed, cx, cz)
+    return GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: store_put(world.store, chunk),
+        player: world.player,
+        inventory: world.inventory,
+        time: world.time,
+        mode: world.mode,
+        generator: world.generator,
+    }
+}
+
+fn world_has_chunk(world: GameWorld, cx: Int, cz: Int) -> Bool {
+    return store_has_chunk(world.store, cx, cz)
+}
+
+fn world_block(world: GameWorld, x: Int, y: Int, z: Int) -> Int {
+    return store_block(world.store, x, y, z)
+}
+
+fn world_set_block(world: GameWorld, x: Int, y: Int, z: Int, id: Int) -> GameWorld {
+    return GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: store_set_block(world.store, x, y, z, id),
+        player: world.player,
+        inventory: world.inventory,
+        time: world.time,
+        mode: world.mode,
+        generator: world.generator,
+    }
+}
+
+fn world_set_player(world: GameWorld, player: Player) -> GameWorld {
+    return GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: world.store,
+        player: player,
+        inventory: world.inventory,
+        time: world.time,
+        mode: world.mode,
+        generator: world.generator,
+    }
+}
+
+fn world_set_inventory(world: GameWorld, inventory: Inventory) -> GameWorld {
+    return GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: world.store,
+        player: world.player,
+        inventory: inventory,
+        time: world.time,
+        mode: world.mode,
+        generator: world.generator,
+    }
+}
+
+fn world_tick_time(world: GameWorld, steps: Int) -> GameWorld {
+    return GameWorld {
+        name: world.name,
+        seed: world.seed,
+        store: world.store,
+        player: world.player,
+        inventory: world.inventory,
+        time: world.time + steps,
+        mode: world.mode,
+        generator: world.generator,
+    }
+}
+
+// ---------- save format ----------
+
+fn world_manifest_name(text: String) -> String {
+    // Names are stored on one line; anything that would break the line becomes
+    // an underscore. The UI never needs more than that.
+    var out = ""
+    let chars = text.chars()
+    var i = 0
+    while i < chars.len() && i < 48 {
+        let c = chars[i]
+        if c == " " || c == "\n" || c == "\t" || c == "\r" {
+            out = out + "_"
+        } else {
+            out = out + c
+        }
+        i = i + 1
+    }
+    if out.len() == 0 {
+        out = "world"
+    }
+    return out
+}
+
+fn vox_parse_int(text: String) -> Option<Int> {
+    let trimmed = text.trim()
+    if trimmed.len() == 0 {
+        return None
+    }
+    let chars = trimmed.chars()
+    var i = 0
+    var negative = false
+    if chars[0] == "-" {
+        negative = true
+        i = 1
+    } else if chars[0] == "+" {
+        i = 1
+    }
+    if i >= chars.len() {
+        return None
+    }
+    var value = 0
+    while i < chars.len() {
+        let code = chars[i].bytes()[0]
+        if code < 48 || code > 57 {
+            return None
+        }
+        value = value * 10 + (code - 48)
+        i = i + 1
+    }
+    if negative {
+        return Some(0 - value)
+    }
+    return Some(value)
+}
+
+fn world_section_runs(section: Section) -> String {
+    var out = ""
+    if section.uniform >= 0 {
+        return "${section.uniform}:4096"
+    }
+    var index = 0
+    while index < 4096 {
+        let id = section_get(section, index)
+        var run = 1
+        while index + run < 4096 && section_get(section, index + run) == id {
+            run = run + 1
+        }
+        if out.len() > 0 {
+            out = out + " "
+        }
+        out = out + "${id}:${run}"
+        index = index + run
+    }
+    return out
+}
+
+fn world_serialize(world: GameWorld) -> String {
+    var out = "novacraft-world ${world_save_version()}\n"
+    out = out + "name ${world_manifest_name(world.name)}\n"
+    out = out + "seed ${world.seed}\n"
+    out = out + "generator ${world.generator}\n"
+    out = out + "mode ${world.mode}\n"
+    out = out + "time ${world.time}\n"
+    out = out + "player ${world.player.x} ${world.player.y} ${world.player.z} ${world.player.yaw} ${world.player.pitch} ${world.player.health} ${world.player.hunger} ${world.player.flying}\n"
+    var i = 0
+    while i < inv_size() {
+        let stack = world.inventory.slots[i]
+        out = out + "slot ${i} ${stack.id} ${stack.count}\n"
+        i = i + 1
+    }
+    out = out + "selected ${world.inventory.selected}\n"
+    var c = 0
+    while c < world.store.chunks.len() {
+        let chunk = world.store.chunks[c]
+        if chunk.modified {
+            out = out + "chunk ${chunk.cx} ${chunk.cz}\n"
+            var sy = 0
+            while sy < chunk.sections.len() {
+                let section = chunk.sections[sy]
+                if section.uniform != 0 {
+                    out = out + "section ${sy} ${world_section_runs(section)}\n"
+                }
+                sy = sy + 1
+            }
+        }
+        c = c + 1
+    }
+    out = out + "end\n"
+    return out
+}
+
+fn world_section_from_runs(runs: String) -> Option<Section> {
+    var values: List<Int> = []
+    var i = 0
+    while i < 4096 {
+        values.push(0)
+        i = i + 1
+    }
+    let parts = runs.split(" ")
+    var written = 0
+    var p = 0
+    while p < parts.len() {
+        let part = parts[p].trim()
+        if part.len() > 0 {
+            let halves = part.split(":")
+            if halves.len() != 2 {
+                return None
+            }
+            let id = vox_parse_int(halves[0])
+            let count = vox_parse_int(halves[1])
+            if id.is_none() || count.is_none() {
+                return None
+            }
+            let block_id = id.unwrap_or(0)
+            let run = count.unwrap_or(0)
+            if block_id < 0 || block_id >= block_count() || run < 1 || written + run > 4096 {
+                return None
+            }
+            var k = 0
+            while k < run {
+                values[written + k] = block_id
+                k = k + 1
+            }
+            written = written + run
+        }
+        p = p + 1
+    }
+    if written != 4096 {
+        return None
+    }
+    return Some(section_from_values(values, 0))
+}
+
+struct WorldLoad {
+    ok: Bool,
+    error: String,
+    world: GameWorld,
+}
+
+fn world_load_failed(error: String) -> WorldLoad {
+    return WorldLoad { ok: false, error: error, world: world_new("world", 0) }
+}
+
+fn world_parse(text: String) -> WorldLoad {
+    let lines = text.split("\n")
+    var header = false
+    var seed = 0
+    var name = "world"
+    var generator = worldgen_version()
+    var mode = 0
+    var time = 0
+    var px = 0
+    var py = fx(80)
+    var pz = 0
+    var yaw = 0
+    var pitch = 0
+    var health = 100
+    var hunger = 100
+    var flying = false
+    var inv = inv_new()
+    var selected = 0
+    var store = store_new()
+    var saw_end = false
+    var pending_chunk_cx = 0
+    var pending_chunk_cz = 0
+    var pending_sections: List<Section> = []
+    var pending_indices: List<Int> = []
+    var pending = false
+
+    var i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        i = i + 1
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        if !header {
+            if line != "novacraft-world 1" {
+                return WorldLoad { ok: false, error: "missing novacraft-world 1 header", world: world_new(name, seed) }
+            }
+            header = true
+            continue
+        }
+        if line == "end" {
+            saw_end = true
+            continue
+        }
+        let parts = line.split(" ")
+        let kind = parts[0]
+        if kind == "name" {
+            name = parts[1]
+            continue
+        }
+        if kind == "seed" {
+            let parsed = vox_parse_int(parts[1])
+            if parsed.is_none() {
+                return WorldLoad { ok: false, error: "bad seed", world: world_new(name, seed) }
+            }
+            seed = parsed.unwrap_or(0)
+            continue
+        }
+        if kind == "generator" {
+            let parsed = vox_parse_int(parts[1])
+            if parsed.is_none() {
+                return WorldLoad { ok: false, error: "bad generator", world: world_new(name, seed) }
+            }
+            generator = parsed.unwrap_or(1)
+            continue
+        }
+        if kind == "mode" {
+            mode = vox_parse_int(parts[1]).unwrap_or(0)
+            continue
+        }
+        if kind == "time" {
+            time = vox_parse_int(parts[1]).unwrap_or(0)
+            continue
+        }
+        if kind == "player" {
+            if parts.len() < 9 {
+                return WorldLoad { ok: false, error: "short player line", world: world_new(name, seed) }
+            }
+            px = vox_parse_int(parts[1]).unwrap_or(0)
+            py = vox_parse_int(parts[2]).unwrap_or(0)
+            pz = vox_parse_int(parts[3]).unwrap_or(0)
+            yaw = vox_parse_int(parts[4]).unwrap_or(0)
+            pitch = vox_parse_int(parts[5]).unwrap_or(0)
+            health = vox_parse_int(parts[6]).unwrap_or(100)
+            hunger = vox_parse_int(parts[7]).unwrap_or(100)
+            flying = vox_parse_int(parts[8]).unwrap_or(0) == 1
+            continue
+        }
+        if kind == "slot" {
+            if parts.len() < 4 {
+                return WorldLoad { ok: false, error: "short slot line", world: world_new(name, seed) }
+            }
+            let slot = vox_parse_int(parts[1]).unwrap_or(0 - 1)
+            let id = vox_parse_int(parts[2]).unwrap_or(0)
+            let count = vox_parse_int(parts[3]).unwrap_or(0)
+            if slot < 0 || slot >= inv_size() {
+                return WorldLoad { ok: false, error: "bad inventory slot", world: world_new(name, seed) }
+            }
+            var slots = inv.slots
+            slots[slot] = Stack { id: id, count: count }
+            inv = Inventory { slots: slots, selected: inv.selected }
+            continue
+        }
+        if kind == "selected" {
+            selected = vox_parse_int(parts[1]).unwrap_or(0)
+            continue
+        }
+        if kind == "chunk" {
+            if pending {
+                var sections = chunk_new(pending_chunk_cx, pending_chunk_cz).sections
+                var s = 0
+                while s < pending_sections.len() {
+                    let index = pending_indices[s]
+                    if index >= 0 && index < sections.len() {
+                        sections[index] = pending_sections[s]
+                    }
+                    s = s + 1
+                }
+                store = store_put(store, Chunk {
+                    cx: pending_chunk_cx,
+                    cz: pending_chunk_cz,
+                    sections: sections,
+                    revision: 1,
+                    modified: true,
+                })
+            }
+            if parts.len() < 3 {
+                return WorldLoad { ok: false, error: "short chunk line", world: world_new(name, seed) }
+            }
+            pending_chunk_cx = vox_parse_int(parts[1]).unwrap_or(0)
+            pending_chunk_cz = vox_parse_int(parts[2]).unwrap_or(0)
+            pending_sections = []
+            pending_indices = []
+            pending = true
+            continue
+        }
+        if kind == "section" {
+            if !pending || parts.len() < 3 {
+                return WorldLoad { ok: false, error: "section outside a chunk", world: world_new(name, seed) }
+            }
+            let sy = vox_parse_int(parts[1]).unwrap_or(0 - 1)
+            if sy < 0 || sy >= vox_sections() {
+                return WorldLoad { ok: false, error: "bad section index", world: world_new(name, seed) }
+            }
+            // The run list is the rest of the line, spaces included.
+            var runs = ""
+            var r = 2
+            while r < parts.len() {
+                if runs.len() > 0 {
+                    runs = runs + " "
+                }
+                runs = runs + parts[r]
+                r = r + 1
+            }
+            let parsed = world_section_from_runs(runs)
+            if parsed.is_none() {
+                return WorldLoad { ok: false, error: "bad section runs", world: world_new(name, seed) }
+            }
+            // Store the section with its index in `uniform` temporarily: this
+            // list is only ever consumed by the chunk flush above.
+            pending_sections.push(parsed.unwrap_or(section_empty()))
+            pending_indices.push(sy)
+            continue
+        }
+        return WorldLoad { ok: false, error: "unknown line '${kind}'", world: world_new(name, seed) }
+    }
+
+    if !header {
+        return WorldLoad { ok: false, error: "empty world file", world: world_new(name, seed) }
+    }
+    if !saw_end {
+        return WorldLoad { ok: false, error: "missing end marker", world: world_new(name, seed) }
+    }
+    if pending {
+        var sections = chunk_new(pending_chunk_cx, pending_chunk_cz).sections
+        var s = 0
+        while s < pending_sections.len() {
+            let index = pending_indices[s]
+            if index >= 0 && index < sections.len() {
+                sections[index] = pending_sections[s]
+            }
+            s = s + 1
+        }
+        store = store_put(store, Chunk {
+            cx: pending_chunk_cx,
+            cz: pending_chunk_cz,
+            sections: sections,
+            revision: 1,
+            modified: true,
+        })
+    }
+
+    var player = player_new()
+    player = player_with_position(player, px, py, pz)
+    player = player_with_look(player, yaw, pitch)
+    player = Player {
+        x: player.x,
+        y: player.y,
+        z: player.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw: player.yaw,
+        pitch: player.pitch,
+        grounded: false,
+        flying: flying,
+        crouching: false,
+        sprinting: false,
+        in_water: false,
+        health: health,
+        hunger: hunger,
+        fall_start: 0,
+        speed: 0,
+    }
+    var world = GameWorld {
+        name: name,
+        seed: seed,
+        store: store,
+        player: player,
+        inventory: inv_select(inv, selected),
+        time: time,
+        mode: mode,
+        generator: generator,
+    }
+    // Regenerate the chunks around the player that were not saved.
+    let pcx = vox_chunk_of(fx_floor_int(px))
+    let pcz = vox_chunk_of(fx_floor_int(pz))
+    var cz = pcz - 2
+    while cz <= pcz + 2 {
+        var cx = pcx - 2
+        while cx <= pcx + 2 {
+            if !store_has_chunk(world.store, cx, cz) {
+                world = world_generate(world, cx, cz)
+            }
+            cx = cx + 1
+        }
+        cz = cz + 1
+    }
+    return WorldLoad { ok: true, error: "", world: world_safe_player(world) }
+}
+
+// A saved player should always stand in free space. If a load or a terrain
+// regeneration puts the body inside a block, find the nearest open column
+// instead of leaving the camera inside stone.
+fn world_safe_player(world: GameWorld) -> GameWorld {
+    if !player_box_hits(world.store, world.player.x, world.player.y, world.player.z, player_height(world.player)) {
+        return world
+    }
+    let base_x = fx_floor_int(world.player.x)
+    let base_z = fx_floor_int(world.player.z)
+    var radius = 0
+    while radius <= 8 {
+        var dz = 0 - radius
+        while dz <= radius {
+            var dx = 0 - radius
+            while dx <= radius {
+                let column = store_surface_y(world.store, base_x + dx, base_z + dz)
+                if column > vox_min_y() {
+                    let candidate = player_spawn(world.store, base_x + dx, base_z + dz)
+                    if !player_box_hits(world.store, candidate.x, candidate.y, candidate.z, player_height(candidate)) {
+                        return GameWorld {
+                            name: world.name,
+                            seed: world.seed,
+                            store: world.store,
+                            player: player_with_look(
+                                candidate,
+                                world.player.yaw,
+                                world.player.pitch,
+                            ),
+                            inventory: world.inventory,
+                            time: world.time,
+                            mode: world.mode,
+                            generator: world.generator,
+                        }
+                    }
+                }
+                dx = dx + 1
+            }
+            dz = dz + 1
+        }
+        radius = radius + 1
+    }
+    return world
+}
+
+// Picks the most open horizontal direction from the spawn. A player who starts
+// with their nose against a hillside thinks the renderer is broken; this walks
+// 16 yaw angles, casts at eye height and keeps the one with the longest view.
+fn world_best_yaw(store: Store, p: Player) -> Int {
+    let eye = player_eye(p)
+    var best_yaw = 0
+    var best_distance = 0 - 1
+    var step = 0
+    while step < 16 {
+        let yaw = step * 4096
+        let dx = 0 - fx_sin(yaw)
+        let dz = 0 - fx_cos(yaw)
+        let hit = raycast(store, eye.x, eye.y, eye.z, dx, 0, dz, fx(28))
+        var distance = fx(28)
+        if hit.hit {
+            distance = hit.distance
+        }
+        if distance > best_distance {
+            best_distance = distance
+            best_yaw = yaw
+        }
+        step = step + 1
+    }
+    return best_yaw
+}
+
+// Total clear distance over eight horizontal rays at eye height.
+fn world_openness(store: Store, p: Player) -> Int {
+    let eye = player_eye(p)
+    var total = 0
+    var step = 0
+    while step < 8 {
+        let yaw = step * 8192
+        let dx = 0 - fx_sin(yaw)
+        let dz = 0 - fx_cos(yaw)
+        let hit = raycast(store, eye.x, eye.y, eye.z, dx, 0, dz, fx(24))
+        if hit.hit {
+            total = total + hit.distance
+        } else {
+            total = total + fx(24)
+        }
+        step = step + 1
+    }
+    return total
+}

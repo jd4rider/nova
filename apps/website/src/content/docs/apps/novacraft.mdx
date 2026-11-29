@@ -1,0 +1,52 @@
+---
+title: NovaCraft
+description: The first 3D game written in pure Nova — a voxel sandbox with seeded terrain, palette-compressed chunks, culled meshing, a Nova PNG atlas generator and a playable first-person slice.
+---
+
+**Status: first playable vertical slice, macOS arm64.** NovaCraft is a first-person voxel sandbox written in Nova. World generation, the chunk store, the block registry, the mesher, player physics, mining and building, the save format and the test suite are all Nova source. The only non-Nova code is the existing Nova Engine Metal host that draws the vertex arena it is handed.
+
+![NovaCraft first-person view over a terraced hillside with the ocean behind it](../../../assets/novacraft.jpg)
+
+## What is real today
+
+- **Seeded terrain.** A text or numeric seed drives a hash-based value/gradient noise stack: continent, hills, mountain ridges, temperature and moisture pick a biome, then surface materials, caves, ore veins, trees and plants are placed. The same seed produces the same world on every run.
+- **Palette-compressed chunks.** 16×16×16 sections store either one uniform block id or a palette with two indices packed per integer. Chunks live in an open-addressed hash map because Nova cannot iterate a `Map`; every lookup is data.
+- **Culled meshing.** Only faces that touch a non-opaque neighbour are emitted. A 5×5 chunk area meshes to roughly 470,000 vertices and is uploaded as one host-side arena per frame; there is no scene object per block.
+- **A generated atlas.** `tools/atlas` draws 36 block tiles with a pure-Nova PNG writer (CRC32, adler32, stored deflate) into `assets/blocks.png` at 512×512. No downloaded textures.
+- **Movement and building.** Q16.16 fixed-point physics with an AABB body, step-up, jump, gravity and fall damage. A voxel DDA raycast selects the block under the crosshair; breaking and placing remesh the touched chunk and its neighbours.
+- **Persistence.** Edited chunks, player position and inventory are written to a versioned text manifest and reloaded on the next launch; untouched chunks regenerate from the seed.
+- **Tests.** Sixteen acceptance tests cover coordinates, palette packing, raycasts, meshing, world generation, recipes and save round-trips.
+
+## Run it
+
+```sh
+# Build the game
+(cd games/novacraft && ../../examples/nova-tool/target/nova/nova-tool build)
+
+# Play from the project directory
+games/novacraft/target/nova/novacraft
+
+# Install the app bundle
+games/novacraft/install-macos.sh   # -> /Applications/NovaCraft.app
+```
+
+Tests and a reproducible screenshot:
+
+```sh
+(cd games/novacraft && ../../examples/nova-tool/target/nova/nova-tool test)
+NOVACRAFT_CAPTURE=/tmp/novacraft.png games/novacraft/target/nova/novacraft
+```
+
+## Controls
+
+`WASD` move · mouse look (drag) · `Space` jump · `Shift` sprint · `Ctrl` crouch · left click break · right click place · `1`–`9` hotbar · `F` toggle flight · `Esc` pause · `F3` debug overlay.
+
+## Honest limits
+
+- Render radius is 2 chunks (32 blocks) so every vertex fits the current host arena; greedy meshing waits on a texture-array sampling decision.
+- Skylight and block light are baked as face shading, not propagated. Torches, day/night and caves need the lighting pass before NC-08 is claimed.
+- Water is a static surface; fluids, creatures, crafting UI, farming and multiplayer are not implemented yet.
+- Only modified chunks are saved. A world edited across generator versions is protected by the manifest version, not migrated.
+- The atlas uses linear sampling with no mipmaps yet, so distant blocks soften slightly.
+
+The milestone ledger for this work lives in `engineering/continuation/novacraft/`.

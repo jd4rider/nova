@@ -1,0 +1,6 @@
+[package]
+name = "novacraft-atlas"
+version = "0.1.0"
+
+[bin]
+path = "src/main.nova"

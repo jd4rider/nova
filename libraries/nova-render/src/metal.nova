@@ -32,6 +32,69 @@ extern "C" fn nova_metal_capture(handle: Int, path: String) -> Int
 extern "C" fn nova_metal_env(name: String) -> String
 extern "C" fn nova_metal_last_error() -> String
 extern "C" fn nova_metal_shutdown(handle: Int) -> Unit
+extern "C" fn nova_metal_mesh_begin(handle: Int) -> Int
+extern "C" fn nova_metal_mesh_chunk_begin(handle: Int, key: Int, expected: Int) -> Int
+extern "C" fn nova_metal_mesh_vertex(handle: Int, x: Int, y: Int, z: Int, u: Int, v: Int, r: Int, g: Int, b: Int, a: Int, nx: Int, ny: Int, nz: Int) -> Int
+extern "C" fn nova_metal_mesh_chunk_end(handle: Int) -> Int
+extern "C" fn nova_metal_mesh_commit(handle: Int) -> Int
+extern "C" fn nova_metal_mesh_camera(handle: Int, m00: Int, m01: Int, m02: Int, m03: Int, m10: Int, m11: Int, m12: Int, m13: Int, m20: Int, m21: Int, m22: Int, m23: Int, m30: Int, m31: Int, m32: Int, m33: Int) -> Int
+extern "C" fn nova_metal_mesh_texture(handle: Int, path: String) -> Int
+extern "C" fn nova_metal_mesh_info(handle: Int, field: Int) -> Int
+extern "C" fn nova_metal_mesh_reset(handle: Int) -> Unit
+extern "C" fn nova_metal_mesh_chunk_drop(handle: Int, key: Int) -> Int
+extern "C" fn nova_metal_sky(handle: Int, red: Int, green: Int, blue: Int) -> Int
+
+fn mesh_chunk_drop(handle: Int, key: Int) -> Int {
+    return nova_metal_mesh_chunk_drop(handle, key)
+}
+
+// Clear colour for the offscreen frame.
+fn metal_sky(handle: Int, red: Int, green: Int, blue: Int) -> Int {
+    return nova_metal_sky(handle, red, green, blue)
+}
+
+// Starts a full voxel mesh rebuild. Chunks are updated between
+// mesh_chunk_begin/mesh_chunk_end, committed once, and drawn with one camera.
+// `expected` is the exact vertex count, so the host can reuse a chunk's range.
+fn mesh_begin(handle: Int) -> Int {
+    return nova_metal_mesh_begin(handle)
+}
+
+fn mesh_chunk_begin(handle: Int, key: Int, expected: Int) -> Int {
+    return nova_metal_mesh_chunk_begin(handle, key, expected)
+}
+
+fn metal_mesh_vertex(handle: Int, x: Int, y: Int, z: Int, u: Int, v: Int, r: Int, g: Int, b: Int, a: Int, nx: Int, ny: Int, nz: Int) -> Int {
+    return nova_metal_mesh_vertex(handle, x, y, z, u, v, r, g, b, a, nx, ny, nz)
+}
+
+fn mesh_chunk_end(handle: Int) -> Int {
+    return nova_metal_mesh_chunk_end(handle)
+}
+
+fn mesh_commit(handle: Int) -> Int {
+    return nova_metal_mesh_commit(handle)
+}
+
+fn mesh_camera(handle: Int, mvp: Mat4) -> Int {
+    return nova_metal_mesh_camera(handle,
+        mat4_get(mvp, 0, 0), mat4_get(mvp, 0, 1), mat4_get(mvp, 0, 2), mat4_get(mvp, 0, 3),
+        mat4_get(mvp, 1, 0), mat4_get(mvp, 1, 1), mat4_get(mvp, 1, 2), mat4_get(mvp, 1, 3),
+        mat4_get(mvp, 2, 0), mat4_get(mvp, 2, 1), mat4_get(mvp, 2, 2), mat4_get(mvp, 2, 3),
+        mat4_get(mvp, 3, 0), mat4_get(mvp, 3, 1), mat4_get(mvp, 3, 2), mat4_get(mvp, 3, 3))
+}
+
+fn mesh_texture(handle: Int, path: String) -> Int {
+    return nova_metal_mesh_texture(handle, path)
+}
+
+fn mesh_info(handle: Int, field: Int) -> Int {
+    return nova_metal_mesh_info(handle, field)
+}
+
+fn mesh_reset(handle: Int) {
+    nova_metal_mesh_reset(handle)
+}
 
 fn metal_init(title: String, width: Int, height: Int) -> Int {
     return nova_metal_init(title, width, height)

@@ -1,6 +1,7 @@
 ---
 import SiteLayout from '../layouts/SiteLayout.astro'
 import Badge from '../components/Badge.astro'
+import ProjectCarousel from '../components/ProjectCarousel.astro'
 import { href } from '../lib/url'
 import { highlightNova } from '../lib/highlight'
 import { features } from '../data/maturity'
@@ -23,11 +24,7 @@ const statusRows = features.slice(0, 6)
         <div class="hero-actions">
           <a class="button primary" href={href('getting-started/installation/')}>Get started <span aria-hidden="true">→</span></a>
           <a class="button" href={href('playground')}>Try the playground</a>
-          <a class="button" href={href('tui')}>See Nova TUI</a>
-          <a class="button" href={href('studio')}>Explore Nova Studio</a>
-          <a class="button" href={href('browser')}>See Nova Browser</a>
-          <a class="button" href={href('apps/nova-writer/')}>See Nova Writer</a>
-          <a class="button" href={href('apps/engine-studio/')}>Explore Nova Engine Studio</a>
+          <a class="button ghost" href="#projects">See what we shipped <span aria-hidden="true">↓</span></a>
         </div>
         <ul class="proof">
           <li>Nova compiler</li>
@@ -51,6 +48,8 @@ Ada is 36
       </div>
     </div>
   </section>
+
+  <div id="projects"><ProjectCarousel /></div>
 
   <section class="section">
     <div class="wrap">

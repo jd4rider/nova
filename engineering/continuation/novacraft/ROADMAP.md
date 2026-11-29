@@ -1,0 +1,37 @@
+# NovaCraft roadmap
+
+Milestones follow the owner directive. A milestone is a bundle of small slices,
+not one session. Statuses: TODO, READY, IN_PROGRESS, PARTIAL, VERIFIED,
+BLOCKED, DEFERRED.
+
+| ID | Deliverable | Status | Evidence |
+|---|---|---|---|
+| NC-00 | Audit compiler/engine/assets | VERIFIED | `EVIDENCE.md#nc-00`: compiler build, Metal host API inventory, dependency graph, gaps |
+| NC-01 | Native project and input | VERIFIED | App builds and launches a window; resize, keyboard, mouse drag and pause handled; installed `.app` |
+| NC-02 | Voxel core | VERIFIED | Signed coords, 30-block registry, palette sections, hash chunk store, 16 tests |
+| NC-03 | Terrain vertical slice | VERIFIED | Seeded terrain, 25 chunks, 470k vertices, culled faces only, on-screen capture |
+| NC-04 | Streaming | PARTIAL | 5×5 chunk ring generated and meshed; unload/reload and border edits verified in tests, traversal not yet automated |
+| NC-05 | Player physics | PARTIAL | AABB collision, step-up, jump, gravity, fall damage; crouch/sprint exist as speed states, no swim or knockback |
+| NC-06 | Mining and building | PARTIAL | DDA raycast, break/place, neighbour remesh, hotbar; no crack progress, no reach/among-inventory rules beyond basics |
+| NC-07 | Blender pipeline | READY | Needs one original tool and one rigged creature exported to GLB, plus `nova-mesh 1` import |
+| NC-08 | Lighting and atmosphere | READY | Skylight/block light propagation, AO, fog, day/night sky |
+| NC-09 | World generation expansion | PARTIAL | Biomes, caves, ores, trees, plants; no structures, rivers or biome blending |
+| NC-10 | Save/load | PARTIAL | Versioned manifest, atomic temp+rename, edited chunks and inventory round-trip; no interrupted-write test yet |
+| NC-11 | Inventory and crafting | PARTIAL | Stacks, hotbar, pick-up/put logic, recipe table and tests; no crafting UI |
+| NC-12 | Survival loop | TODO | Depends on NC-08, NC-11 |
+| NC-13 | Creatures and combat | TODO | Depends on NC-07, NC-12 |
+| NC-14 | Fluids and farming | TODO | |
+| NC-15 | Creative mode | TODO | Flight exists; palette UI does not |
+| NC-16 | Content and progression | TODO | 30 blocks of 100+ target |
+| NC-17 | UI/audio/polish | TODO | HUD exists; menus, settings and audio do not |
+| NC-18 | Automation and advanced building | TODO | |
+| NC-19 | Dedicated server | TODO | Headless simulation already runs without GPU |
+| NC-20 | Multiplayer | TODO | |
+| NC-21 | Performance/security | TODO | Baselines measured ad hoc only |
+| NC-22 | Release | PARTIAL | Installer and bundle exist; docs, licences and demo worlds pending |
+| NC-23 | Expansion | DEFERRED | macOS arm64 first |
+
+## First playable vertical slice (done)
+
+Launch, generate terrain, walk/jump, mine/place, save, reopen. This is the
+current build; everything past it is the remaining scope.

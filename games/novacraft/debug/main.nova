@@ -1,0 +1,38 @@
+import std.io { println }
+import "../../../libraries/nova-voxel/src/voxel.nova"
+import "../../../libraries/nova-voxel/src/noise.nova"
+import "../../../libraries/nova-voxel/src/worldgen.nova"
+import "../../../libraries/nova-voxel/src/mesh.nova"
+
+extern "C" fn nova_gui_now_ms() -> Int
+
+fn main() {
+    let seed = noise_seed_from_text("nova-meadow")
+    let t0 = nova_gui_now_ms()
+    var store = store_new()
+    var cx = 0 - 1
+    while cx <= 1 {
+        var cz = 0 - 1
+        while cz <= 1 {
+            store = store_put(store, worldgen_chunk(seed, cx, cz))
+            cz = cz + 1
+        }
+        cx = cx + 1
+    }
+    let t1 = nova_gui_now_ms()
+    var quads = 0
+    var verts = 0
+    cx = 0 - 1
+    while cx <= 1 {
+        var cz = 0 - 1
+        while cz <= 1 {
+            let m = mesh_chunk(store, cx, cz)
+            quads = quads + m.quads
+            verts = verts + m.verts.len()
+            cz = cz + 1
+        }
+        cx = cx + 1
+    }
+    let t2 = nova_gui_now_ms()
+    println("bench: generate9_ms=${t1 - t0} mesh9_ms=${t2 - t1} quads=${quads} verts=${verts}")
+}

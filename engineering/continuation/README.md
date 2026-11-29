@@ -28,6 +28,11 @@ inventory is `docs/rust-migration.md` and `docs/engineering/ecosystem-audit.md`.
   `libraries/nova-document/`. Installed locally as
   `/Applications/Nova Writer.app` for owner testing.
 
+- **NovaCraft** — first 3D game in pure Nova. Ledger:
+  `engineering/continuation/novacraft/`; app: `games/novacraft/`; reusable
+  voxel core: `libraries/nova-voxel/`. Installed locally as
+  `/Applications/NovaCraft.app` for owner testing.
+
 Do not push, publish, deploy, change visibility or delete the Rust seed without
 owner authorization.
 

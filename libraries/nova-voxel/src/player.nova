@@ -1,0 +1,627 @@
+// NovaCraft first-person player: a voxel-aware AABB capsule with walking,
+// sprinting, crouching, jumping, swimming and flight.
+//
+// The simulation runs at a fixed 20 Hz step in the app; this module only
+// advances one step, so a slow frame cannot make the player move further. All
+// positions are Q16.16 world units, +Y is up, and yaw 0 looks toward -Z.
+
+import "voxel.nova"
+import "../../nova-engine/src/math.nova"
+
+struct Player {
+    // Feet centre.
+    x: Int,
+    y: Int,
+    z: Int,
+    vx: Int,
+    vy: Int,
+    vz: Int,
+    // Radians. yaw turns around +Y, pitch is positive looking up.
+    yaw: Int,
+    pitch: Int,
+    grounded: Bool,
+    flying: Bool,
+    crouching: Bool,
+    sprinting: Bool,
+    in_water: Bool,
+    health: Int,
+    hunger: Int,
+    fall_start: Int,
+    // Horizontal speed of the last step, in Q16.16 blocks/second.
+    speed: Int,
+}
+
+struct PlayerInput {
+    forward: Int,
+    strafe: Int,
+    jump: Bool,
+    sprint: Bool,
+    crouch: Bool,
+    up: Bool,
+    down: Bool,
+}
+
+fn player_no_input() -> PlayerInput {
+    return PlayerInput {
+        forward: 0,
+        strafe: 0,
+        jump: false,
+        sprint: false,
+        crouch: false,
+        up: false,
+        down: false,
+    }
+}
+
+fn player_half_width() -> Int {
+    return 19661
+}
+
+fn player_height(p: Player) -> Int {
+    if p.crouching {
+        return 98304
+    }
+    return 117965
+}
+
+fn player_eye_height(p: Player) -> Int {
+    if p.crouching {
+        return 85197
+    }
+    return 106168
+}
+
+fn player_eye(p: Player) -> Vec3 {
+    return vec3(p.x, p.y + player_eye_height(p), p.z)
+}
+
+fn player_forward(p: Player) -> Vec3 {
+    let cp = fx_cos(p.pitch)
+    return vec3(
+        0 - fx_mul(fx_sin(p.yaw), cp),
+        fx_sin(p.pitch),
+        0 - fx_mul(fx_cos(p.yaw), cp),
+    )
+}
+
+fn player_new() -> Player {
+    return Player {
+        x: 0,
+        y: fx(80),
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw: 0,
+        pitch: 0,
+        grounded: false,
+        flying: false,
+        crouching: false,
+        sprinting: false,
+        in_water: false,
+        health: 100,
+        hunger: 100,
+        fall_start: 0,
+        speed: 0,
+    }
+}
+
+fn player_with_position(p: Player, x: Int, y: Int, z: Int) -> Player {
+    return Player {
+        x: x,
+        y: y,
+        z: z,
+        vx: p.vx,
+        vy: p.vy,
+        vz: p.vz,
+        yaw: p.yaw,
+        pitch: p.pitch,
+        grounded: p.grounded,
+        flying: p.flying,
+        crouching: p.crouching,
+        sprinting: p.sprinting,
+        in_water: p.in_water,
+        health: p.health,
+        hunger: p.hunger,
+        fall_start: p.fall_start,
+        speed: p.speed,
+    }
+}
+
+fn player_with_look(p: Player, yaw: Int, pitch: Int) -> Player {
+    var clamped = pitch
+    if clamped > 154725 {
+        clamped = 154725
+    }
+    if clamped < 0 - 154725 {
+        clamped = 0 - 154725
+    }
+    return Player {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        vx: p.vx,
+        vy: p.vy,
+        vz: p.vz,
+        yaw: yaw,
+        pitch: clamped,
+        grounded: p.grounded,
+        flying: p.flying,
+        crouching: p.crouching,
+        sprinting: p.sprinting,
+        in_water: p.in_water,
+        health: p.health,
+        hunger: p.hunger,
+        fall_start: p.fall_start,
+        speed: p.speed,
+    }
+}
+
+// ---------- collision ----------
+
+fn player_blocks_cell(store: Store, x: Int, y: Int, z: Int) -> Bool {
+    if y < vox_min_y() || y > vox_max_y() {
+        return false
+    }
+    let id = store_block(store, x, y, z)
+    return block_solid(id)
+}
+
+// True when any solid cell overlaps the player box at (x, y, z).
+fn player_box_hits(store: Store, x: Int, y: Int, z: Int, height: Int) -> Bool {
+    let hw = player_half_width()
+    let min_x = fx_floor_int(x - hw)
+    let max_x = fx_floor_int(x + hw - 1)
+    let min_y = fx_floor_int(y)
+    let max_y = fx_floor_int(y + height - 1)
+    let min_z = fx_floor_int(z - hw)
+    let max_z = fx_floor_int(z + hw - 1)
+    var cy = min_y
+    while cy <= max_y {
+        var cz = min_z
+        while cz <= max_z {
+            var cx = min_x
+            while cx <= max_x {
+                if player_blocks_cell(store, cx, cy, cz) {
+                    return true
+                }
+                cx = cx + 1
+            }
+            cz = cz + 1
+        }
+        cy = cy + 1
+    }
+    return false
+}
+
+// Moves along one axis and snaps the box to the face it hit. The hit test is
+// done only once per axis per step, and the caller splits large moves, so a
+// fast fall cannot tunnel through a one-block floor.
+fn player_move_axis(store: Store, p: Player, delta: Int, axis: Int) -> Player {
+    if delta == 0 {
+        return p
+    }
+    let height = player_height(p)
+    if axis == 1 {
+        let next = player_with_position(p, p.x, p.y + delta, p.z)
+        if !player_box_hits(store, next.x, next.y, next.z, height) {
+            return next
+        }
+        if delta < 0 {
+            let cell = fx_floor_int(p.y + delta)
+            let landed = player_with_position(p, p.x, fx(cell + 1), p.z)
+            return Player {
+                x: landed.x,
+                y: landed.y,
+                z: landed.z,
+                vx: p.vx,
+                vy: 0,
+                vz: p.vz,
+                yaw: p.yaw,
+                pitch: p.pitch,
+                grounded: true,
+                flying: p.flying,
+                crouching: p.crouching,
+                sprinting: p.sprinting,
+                in_water: p.in_water,
+                health: p.health,
+                hunger: p.hunger,
+                fall_start: p.fall_start,
+                speed: p.speed,
+            }
+        }
+        let cell = fx_floor_int(p.y + height + delta)
+        let bumped = player_with_position(p, p.x, fx(cell) - height - 1, p.z)
+        return Player {
+            x: bumped.x,
+            y: bumped.y,
+            z: bumped.z,
+            vx: p.vx,
+            vy: 0,
+            vz: p.vz,
+            yaw: p.yaw,
+            pitch: p.pitch,
+            grounded: p.grounded,
+            flying: p.flying,
+            crouching: p.crouching,
+            sprinting: p.sprinting,
+            in_water: p.in_water,
+            health: p.health,
+            hunger: p.hunger,
+            fall_start: p.fall_start,
+            speed: p.speed,
+        }
+    }
+    if axis == 0 {
+        let next = player_with_position(p, p.x + delta, p.y, p.z)
+        if !player_box_hits(store, next.x, next.y, next.z, height) {
+            return next
+        }
+        let hw = player_half_width()
+        if delta > 0 {
+            let cell = fx_floor_int(p.x + hw + delta)
+            return player_with_position(p, fx(cell) - hw - 1, p.y, p.z)
+        }
+        let cell = fx_floor_int(p.x - hw + delta)
+        return player_with_position(p, fx(cell + 1) + hw + 1, p.y, p.z)
+    }
+    let next = player_with_position(p, p.x, p.y, p.z + delta)
+    if !player_box_hits(store, next.x, next.y, next.z, height) {
+        return next
+    }
+    let hw = player_half_width()
+    if delta > 0 {
+        let cell = fx_floor_int(p.z + hw + delta)
+        return player_with_position(p, p.x, p.y, fx(cell) - hw - 1)
+    }
+    let cell = fx_floor_int(p.z - hw + delta)
+    return player_with_position(p, p.x, p.y, fx(cell + 1) + hw + 1)
+}
+
+// Splits a displacement into chunks smaller than half a block, so the swept
+// test above never skips a solid cell.
+fn player_sweep(store: Store, p: Player, dx: Int, dy: Int, dz: Int) -> Player {
+    var furthest = fx_abs(dx)
+    if fx_abs(dy) > furthest {
+        furthest = fx_abs(dy)
+    }
+    if fx_abs(dz) > furthest {
+        furthest = fx_abs(dz)
+    }
+    let limit = 32768
+    var steps = furthest / limit + 1
+    if steps > 64 {
+        steps = 64
+    }
+    let sx = dx / steps
+    let sy = dy / steps
+    let sz = dz / steps
+    var work = p
+    var i = 0
+    while i < steps {
+        work = player_move_axis(store, work, sx, 0)
+        work = player_move_axis(store, work, sy, 1)
+        work = player_move_axis(store, work, sz, 2)
+        i = i + 1
+    }
+    return work
+}
+
+// Step-up: a one-block ledge does not stop a walking player. The check is only
+// attempted while grounded and only when the horizontal move was blocked.
+fn player_step_up(store: Store, p: Player, dx: Int, dz: Int) -> Player {
+    if p.flying {
+        return p
+    }
+    let start_x = p.x
+    let start_z = p.z
+    let lifted = player_move_axis(store, p, fx(1), 1)
+    if lifted.y == p.y {
+        return p
+    }
+    var work = player_move_axis(store, lifted, dx, 0)
+    work = player_move_axis(store, work, dz, 2)
+    if work.x == start_x && work.z == start_z {
+        return p
+    }
+    // Settle back down onto the ledge. A drop of more than one block means the
+    // step was not a step, so the original position is kept.
+    var settled = work
+    var fall = 0
+    while fall < 4 {
+        let down = player_move_axis(store, settled, fx(0) - 16384, 1)
+        if down.grounded {
+            return down
+        }
+        settled = down
+        fall = fall + 1
+    }
+    return p
+}
+
+fn player_block_at_feet(store: Store, p: Player) -> Int {
+    return store_block(store, fx_floor_int(p.x), fx_floor_int(p.y) + 1, fx_floor_int(p.z))
+}
+
+// Finds the first safe standing position at or above the surface of a column.
+fn player_spawn(store: Store, x: Int, z: Int) -> Player {
+    var y = store_surface_y(store, x, z) + 1
+    if y < vox_min_y() + 1 {
+        y = vox_min_y() + 1
+    }
+    var p = player_new()
+    p = player_with_position(p, fx(x) + 32768, fx(y), fx(z) + 32768)
+    var guard = 0
+    while guard < 40 && player_box_hits(store, p.x, p.y, p.z, player_height(p)) {
+        p = player_with_position(p, p.x, p.y + fx(1), p.z)
+        guard = guard + 1
+    }
+    return p
+}
+
+// ---------- one fixed step ----------
+
+fn player_tick(store: Store, p: Player, input: PlayerInput, dt: Int, gravity: Int) -> Player {
+    var work = p
+    var crouching = input.crouch && !p.flying
+    var sprinting = input.sprint && input.forward > 0 && !crouching
+    work = Player {
+        x: work.x,
+        y: work.y,
+        z: work.z,
+        vx: work.vx,
+        vy: work.vy,
+        vz: work.vz,
+        yaw: work.yaw,
+        pitch: work.pitch,
+        grounded: work.grounded,
+        flying: work.flying,
+        crouching: crouching,
+        sprinting: sprinting,
+        in_water: work.in_water,
+        health: work.health,
+        hunger: work.hunger,
+        fall_start: work.fall_start,
+        speed: work.speed,
+    }
+
+    let feet_block = store_block(store, fx_floor_int(work.x), fx_floor_int(work.y), fx_floor_int(work.z))
+    let water = block_fluid(feet_block) && feet_block == block_water()
+
+    // Horizontal velocity is set directly rather than accelerated: first-person
+    // voxel movement reads better responsive, and a fixed step keeps it stable.
+    var speed = 281805
+    if sprinting {
+        speed = 425984
+    }
+    if crouching {
+        speed = 104858
+    }
+    if work.flying {
+        speed = 458752
+    }
+    if water {
+        speed = 196608
+    }
+    let forward_amount = fx_clamp(input.forward, 0 - 65536, 65536)
+    let strafe_amount = fx_clamp(input.strafe, 0 - 65536, 65536)
+    let sin_yaw = fx_sin(work.yaw)
+    let cos_yaw = fx_cos(work.yaw)
+    // Forward is (-sin, -cos); right is (cos, -sin).
+    var wish_x = fx_mul(forward_amount, 0 - sin_yaw) + fx_mul(strafe_amount, cos_yaw)
+    var wish_z = fx_mul(forward_amount, 0 - cos_yaw) + fx_mul(strafe_amount, 0 - sin_yaw)
+    var wish_len = fx_sqrt(fx_mul(wish_x, wish_x) + fx_mul(wish_z, wish_z))
+    if wish_len > 65536 {
+        wish_x = fx_div(wish_x, wish_len)
+        wish_z = fx_div(wish_z, wish_len)
+    }
+    var vx = fx_mul(wish_x, speed)
+    var vz = fx_mul(wish_z, speed)
+
+    if work.flying {
+        var vy = 0
+        if input.up {
+            vy = 327680
+        }
+        if input.down {
+            vy = 0 - 327680
+        }
+        work = Player {
+            x: work.x,
+            y: work.y,
+            z: work.z,
+            vx: vx,
+            vy: vy,
+            vz: vz,
+            yaw: work.yaw,
+            pitch: work.pitch,
+            grounded: work.grounded,
+            flying: true,
+            crouching: crouching,
+            sprinting: sprinting,
+            in_water: water,
+            health: work.health,
+            hunger: work.hunger,
+            fall_start: work.fall_start,
+            speed: work.speed,
+        }
+    } else {
+        var vy = work.vy + fx_mul(gravity, dt)
+        if water {
+            vy = vy / 2
+            if input.jump {
+                vy = 163840
+            }
+            if vy < 0 - 98304 {
+                vy = 0 - 98304
+            }
+        } else if input.jump && work.grounded {
+            vy = 288358
+        }
+        if crouching && work.grounded {
+            vy = vy
+        }
+        work = Player {
+            x: work.x,
+            y: work.y,
+            z: work.z,
+            vx: vx,
+            vy: vy,
+            vz: vz,
+            yaw: work.yaw,
+            pitch: work.pitch,
+            grounded: false,
+            flying: false,
+            crouching: crouching,
+            sprinting: sprinting,
+            in_water: water,
+            health: work.health,
+            hunger: work.hunger,
+            fall_start: work.fall_start,
+            speed: work.speed,
+        }
+    }
+
+    let dx = fx_mul(work.vx, dt)
+    let dy = fx_mul(work.vy, dt)
+    let dz = fx_mul(work.vz, dt)
+    let start_y = work.y
+    let before_x = work.x
+    let before_z = work.z
+    var moved = player_sweep(store, work, dx, dy, dz)
+    if (moved.x == before_x && moved.z == before_z) && (dx != 0 || dz != 0) && work.grounded {
+        moved = player_step_up(store, moved, dx, dz)
+    }
+    if !moved.flying && moved.y < start_y && moved.grounded {
+        // Landing: fall distance from the highest point since leaving ground.
+        if work.fall_start > 0 {
+            let drop = work.fall_start - moved.y
+            if drop > fx(12) {
+                let damage = fx_floor_int((drop - fx(12)) * 100 / fx(10))
+                var health = moved.health - damage
+                if health < 0 {
+                    health = 0
+                }
+                moved = Player {
+                    x: moved.x,
+                    y: moved.y,
+                    z: moved.z,
+                    vx: moved.vx,
+                    vy: moved.vy,
+                    vz: moved.vz,
+                    yaw: moved.yaw,
+                    pitch: moved.pitch,
+                    grounded: true,
+                    flying: false,
+                    crouching: moved.crouching,
+                    sprinting: moved.sprinting,
+                    in_water: moved.in_water,
+                    health: health,
+                    hunger: moved.hunger,
+                    fall_start: 0,
+                    speed: moved.speed,
+                }
+            }
+        }
+    }
+    var fall_start = moved.fall_start
+    if moved.grounded || moved.flying || moved.in_water {
+        fall_start = 0
+    } else if fall_start == 0 || moved.y > fall_start {
+        fall_start = moved.y
+    }
+    let horizontal = fx_sqrt(fx_mul(moved.vx, moved.vx) + fx_mul(moved.vz, moved.vz))
+    return Player {
+        x: moved.x,
+        y: moved.y,
+        z: moved.z,
+        vx: moved.vx,
+        vy: moved.vy,
+        vz: moved.vz,
+        yaw: moved.yaw,
+        pitch: moved.pitch,
+        grounded: moved.grounded,
+        flying: moved.flying,
+        crouching: moved.crouching,
+        sprinting: moved.sprinting,
+        in_water: moved.in_water,
+        health: moved.health,
+        hunger: moved.hunger,
+        fall_start: fall_start,
+        speed: horizontal,
+    }
+}
+
+// Placement is rejected when the new block would overlap the player's box (or,
+// with `margin`, brush it). This is what keeps a player from sealing themselves
+// inside a wall.
+fn player_overlaps_block(p: Player, bx: Int, by: Int, bz: Int) -> Bool {
+    let hw = player_half_width()
+    let height = player_height(p)
+    let min_x = fx(bx)
+    let max_x = fx(bx + 1)
+    let min_y = fx(by)
+    let max_y = fx(by + 1)
+    let min_z = fx(bz)
+    let max_z = fx(bz + 1)
+    let overlaps_x = p.x + hw > min_x && p.x - hw < max_x
+    let overlaps_y = p.y + height > min_y && p.y < max_y
+    let overlaps_z = p.z + hw > min_z && p.z - hw < max_z
+    return overlaps_x && overlaps_y && overlaps_z
+}
+
+// Applies fall damage explicitly (creative/flying and peaceful difficulty skip
+// it in the app).
+fn player_damage(p: Player, amount: Int) -> Player {
+    var health = p.health - amount
+    if health < 0 {
+        health = 0
+    }
+    return Player {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        vx: p.vx,
+        vy: p.vy,
+        vz: p.vz,
+        yaw: p.yaw,
+        pitch: p.pitch,
+        grounded: p.grounded,
+        flying: p.flying,
+        crouching: p.crouching,
+        sprinting: p.sprinting,
+        in_water: p.in_water,
+        health: health,
+        hunger: p.hunger,
+        fall_start: p.fall_start,
+        speed: p.speed,
+    }
+}
+
+fn player_toggle_flight(p: Player) -> Player {
+    return Player {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        vx: p.vx,
+        vy: p.vy,
+        vz: p.vz,
+        yaw: p.yaw,
+        pitch: p.pitch,
+        grounded: p.grounded,
+        flying: !p.flying,
+        crouching: p.crouching,
+        sprinting: p.sprinting,
+        in_water: p.in_water,
+        health: p.health,
+        hunger: p.hunger,
+        fall_start: p.fall_start,
+        speed: p.speed,
+    }
+}
+
+// Drag-look: a positive dx turns right (yaw decreases), a positive dy looks
+// down. Sensitivity is per pixel in Q16.16 radians.
+fn player_look(p: Player, dx: Int, dy: Int) -> Player {
+    return player_with_look(p, p.yaw - dx * 240, p.pitch - dy * 190)
+}

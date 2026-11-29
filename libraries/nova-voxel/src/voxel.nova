@@ -1,0 +1,988 @@
+// NovaCraft voxel core: signed world coordinates, a stable block registry,
+// palette-compressed 16-high sections and a hash-indexed chunk store.
+//
+// The game never instantiates one entity per block. A chunk column is 16x16
+// blocks with 20 sections of 16 high, covering y in [-64, 255]. Coordinates are
+// signed integers and every division rounds toward negative infinity, so x=-1
+// belongs to chunk -1 at local 15, not chunk 0 at local -1.
+//
+// A section is either uniform (one block id for all 4096 cells, which is how
+// empty air costs nothing) or a palette plus indices packed two per Int. The
+// packing is base 65536 rather than bit shifts because the language has no
+// bitwise operators; both halves are exact for the 4096 indices a section can
+// hold. See DECISIONS.md ADR-NC-002.
+
+import "../../nova-engine/src/math.nova"
+
+// ---------- coordinates ----------
+
+fn vox_chunk_size() -> Int {
+    return 16
+}
+
+fn vox_section_height() -> Int {
+    return 16
+}
+
+fn vox_min_y() -> Int {
+    return 0 - 64
+}
+
+fn vox_max_y() -> Int {
+    return 255
+}
+
+fn vox_sections() -> Int {
+    return 20
+}
+
+fn vox_sea_level() -> Int {
+    return 38
+}
+
+// Floor division and modulo for a positive divisor. Integer division truncates
+// toward zero, so a negative numerator needs the extra step.
+fn vox_floor_div(value: Int, divisor: Int) -> Int {
+    if divisor <= 0 {
+        return 0
+    }
+    if value >= 0 {
+        return value / divisor
+    }
+    return 0 - ((0 - value + divisor - 1) / divisor)
+}
+
+fn vox_floor_mod(value: Int, divisor: Int) -> Int {
+    return value - vox_floor_div(value, divisor) * divisor
+}
+
+fn vox_chunk_of(value: Int) -> Int {
+    return vox_floor_div(value, 16)
+}
+
+fn vox_local_of(value: Int) -> Int {
+    return vox_floor_mod(value, 16)
+}
+
+// A key that is unique and positive for every chunk coordinate the game can
+// address. Two million chunks each way at 16 blocks is a 32-million-block span;
+// larger coordinates are out of scope and rejected by vox_chunk_key_valid.
+fn vox_chunk_key(cx: Int, cz: Int) -> Int {
+    return (cx + 1048576) * 2097152 + (cz + 1048576) + 1
+}
+
+fn vox_chunk_key_valid(cx: Int, cz: Int) -> Bool {
+    return cx >= 0 - 1048576 && cx < 1048576 && cz >= 0 - 1048576 && cz < 1048576
+}
+
+fn vox_section_of(y: Int) -> Int {
+    return vox_floor_div(y - vox_min_y(), 16)
+}
+
+fn vox_local_y(y: Int) -> Int {
+    return vox_floor_mod(y - vox_min_y(), 16)
+}
+
+fn vox_in_bounds(y: Int) -> Bool {
+    return y >= vox_min_y() && y <= vox_max_y()
+}
+
+// x + z*16 + y*256, so a horizontal layer is contiguous.
+fn vox_section_index(x: Int, y: Int, z: Int) -> Int {
+    return y * 256 + z * 16 + x
+}
+
+fn vox_block_count() -> Int {
+    return 4096
+}
+
+// ---------- block registry ----------
+//
+// IDs are stable and namespaced in the save/manifest layer as `novacraft:<name>`;
+// the integer is a runtime index only. Properties are functions over the id so
+// the registry stays declarative data with no object per block.
+
+fn block_air() -> Int { return 0 }
+fn block_stone() -> Int { return 1 }
+fn block_dirt() -> Int { return 2 }
+fn block_grass() -> Int { return 3 }
+fn block_sand() -> Int { return 4 }
+fn block_gravel() -> Int { return 5 }
+fn block_clay() -> Int { return 6 }
+fn block_log() -> Int { return 7 }
+fn block_planks() -> Int { return 8 }
+fn block_leaves() -> Int { return 9 }
+fn block_glass() -> Int { return 10 }
+fn block_bricks() -> Int { return 11 }
+fn block_cobblestone() -> Int { return 12 }
+fn block_coal_ore() -> Int { return 13 }
+fn block_iron_ore() -> Int { return 14 }
+fn block_copper_ore() -> Int { return 15 }
+fn block_crystal_ore() -> Int { return 16 }
+fn block_torch() -> Int { return 17 }
+fn block_water() -> Int { return 18 }
+fn block_lava() -> Int { return 19 }
+fn block_workbench() -> Int { return 20 }
+fn block_furnace() -> Int { return 21 }
+fn block_chest() -> Int { return 22 }
+fn block_snow() -> Int { return 23 }
+fn block_ice() -> Int { return 24 }
+fn block_cactus() -> Int { return 25 }
+fn block_flower() -> Int { return 26 }
+fn block_tall_grass() -> Int { return 27 }
+fn block_snowy_grass() -> Int { return 28 }
+fn block_bedrock() -> Int { return 29 }
+fn block_count() -> Int { return 30 }
+
+fn block_name(id: Int) -> String {
+    if id == 0 { return "air" }
+    if id == 1 { return "stone" }
+    if id == 2 { return "dirt" }
+    if id == 3 { return "grass" }
+    if id == 4 { return "sand" }
+    if id == 5 { return "gravel" }
+    if id == 6 { return "clay" }
+    if id == 7 { return "log" }
+    if id == 8 { return "planks" }
+    if id == 9 { return "leaves" }
+    if id == 10 { return "glass" }
+    if id == 11 { return "bricks" }
+    if id == 12 { return "cobblestone" }
+    if id == 13 { return "coal_ore" }
+    if id == 14 { return "iron_ore" }
+    if id == 15 { return "copper_ore" }
+    if id == 16 { return "crystal_ore" }
+    if id == 17 { return "torch" }
+    if id == 18 { return "water" }
+    if id == 19 { return "lava" }
+    if id == 20 { return "workbench" }
+    if id == 21 { return "furnace" }
+    if id == 22 { return "chest" }
+    if id == 23 { return "snow" }
+    if id == 24 { return "ice" }
+    if id == 25 { return "cactus" }
+    if id == 26 { return "flower" }
+    if id == 27 { return "tall_grass" }
+    if id == 28 { return "snowy_grass" }
+    if id == 29 { return "bedrock" }
+    return "unknown"
+}
+
+fn block_id(name: String) -> Int {
+    var id = 0
+    while id < block_count() {
+        if block_name(id) == name {
+            return id
+        }
+        id = id + 1
+    }
+    return 0 - 1
+}
+
+// Solid blocks collide and occlude; plants and fluids do not occlude.
+fn block_solid(id: Int) -> Bool {
+    if id == 0 { return false }
+    if id == 17 { return false }
+    if id == 18 { return false }
+    if id == 19 { return false }
+    if id == 26 { return false }
+    if id == 27 { return false }
+    return true
+}
+
+fn block_opaque(id: Int) -> Bool {
+    if id == 0 { return false }
+    if id == 9 { return false }
+    if id == 10 { return false }
+    if id == 17 { return false }
+    if id == 18 { return false }
+    if id == 19 { return false }
+    if id == 26 { return false }
+    if id == 27 { return false }
+    return true
+}
+
+fn block_fluid(id: Int) -> Bool {
+    return id == 18 || id == 19
+}
+
+fn block_light(id: Int) -> Int {
+    if id == 16 { return 11 }
+    if id == 19 { return 15 }
+    if id == 17 { return 14 }
+    return 0
+}
+
+// Seconds a hand needs per block. Tools divide this; the tool tier gates which
+// blocks drop at all (see block_tier).
+fn block_hardness(id: Int) -> Int {
+    if id == 0 { return 0 }
+    if id == 3 || id == 2 || id == 4 || id == 5 || id == 6 || id == 23 { return 1 }
+    if id == 7 || id == 8 || id == 9 || id == 11 || id == 12 || id == 20 || id == 21 || id == 22 { return 2 }
+    if id == 1 || id == 13 || id == 14 || id == 15 || id == 28 { return 4 }
+    if id == 16 { return 7 }
+    if id == 10 || id == 24 { return 1 }
+    if id == 18 || id == 19 { return 100 }
+    return 1
+}
+
+// 0 bare hand, 1 wood, 2 stone, 3 copper/iron, 4 crystal.
+fn block_tier(id: Int) -> Int {
+    if id == 16 { return 4 }
+    if id == 14 || id == 15 { return 3 }
+    if id == 1 || id == 13 || id == 12 { return 1 }
+    return 0
+}
+
+fn block_drop(id: Int) -> Int {
+    if id == 3 { return 2 }
+    if id == 28 { return 2 }
+    if id == 9 { return 0 }
+    if id == 18 { return 0 }
+    if id == 19 { return 0 }
+    if id == 1 { return 12 }
+    if id == 13 { return 13 }
+    if id == 14 { return 14 }
+    if id == 15 { return 15 }
+    if id == 16 { return 16 }
+    return id
+}
+
+// Atlas cell per face: 0 +X, 1 -X, 2 +Y (top), 3 -Y (bottom), 4 +Z, 5 -Z.
+fn block_tile(id: Int, face: Int) -> Int {
+    if id == 3 {
+        if face == 2 { return 2 }
+        if face == 3 { return 1 }
+        return 0
+    }
+    if id == 28 {
+        if face == 2 { return 4 }
+        if face == 3 { return 1 }
+        return 3
+    }
+    if id == 1 { return 5 }
+    if id == 2 { return 1 }
+    if id == 4 { return 6 }
+    if id == 5 { return 7 }
+    if id == 6 { return 8 }
+    if id == 7 {
+        if face == 2 { return 10 }
+        if face == 3 { return 10 }
+        return 9
+    }
+    if id == 8 { return 11 }
+    if id == 9 { return 12 }
+    if id == 10 { return 13 }
+    if id == 11 { return 14 }
+    if id == 12 { return 15 }
+    if id == 13 { return 16 }
+    if id == 14 { return 17 }
+    if id == 15 { return 18 }
+    if id == 16 { return 19 }
+    if id == 17 { return 20 }
+    if id == 18 { return 21 }
+    if id == 19 { return 22 }
+    if id == 20 {
+        if face == 2 { return 24 }
+        return 23
+    }
+    if id == 21 {
+        if face == 2 { return 26 }
+        return 25
+    }
+    if id == 22 {
+        if face == 2 { return 28 }
+        return 27
+    }
+    if id == 23 { return 29 }
+    if id == 24 { return 30 }
+    if id == 25 {
+        if face == 2 { return 32 }
+        return 31
+    }
+    if id == 26 { return 33 }
+    if id == 27 { return 34 }
+    if id == 29 { return 35 }
+    return 0
+}
+
+// Remaining faces of a cube in +X, -X, +Y, -Y, +Z, -Z order. Offsets are in
+// block units so a mesher can find the neighbour without recomputing normals.
+fn vox_face_dx(face: Int) -> Int {
+    if face == 0 { return 1 }
+    if face == 1 { return 0 - 1 }
+    return 0
+}
+
+fn vox_face_dy(face: Int) -> Int {
+    if face == 2 { return 1 }
+    if face == 3 { return 0 - 1 }
+    return 0
+}
+
+fn vox_face_dz(face: Int) -> Int {
+    if face == 4 { return 1 }
+    if face == 5 { return 0 - 1 }
+    return 0
+}
+
+// Per-face brightness in Q16.16. Top faces catch the sky, bottoms sit in
+// shadow; the renderer multiplies this into the vertex colour. A real light
+// engine replaces this in NC-08.
+fn vox_face_shade(face: Int) -> Int {
+    if face == 2 { return 65536 }
+    if face == 3 { return 36045 }
+    if face == 0 { return 52429 }
+    if face == 1 { return 45875 }
+    if face == 4 { return 58982 }
+    return 49152
+}
+
+// ---------- sections ----------
+
+// uniform >= 0 means every cell holds that id and `words` is empty. Otherwise
+// `palette` maps indices to block ids and `words` holds two indices per Int.
+struct Section {
+    uniform: Int,
+    palette: List<Int>,
+    words: List<Int>,
+}
+
+fn section_word_count() -> Int {
+    return 2048
+}
+
+fn section_new(id: Int) -> Section {
+    var empty: List<Int> = []
+    return Section { uniform: id, palette: empty, words: empty }
+}
+
+fn section_empty() -> Section {
+    return section_new(0)
+}
+
+fn section_get(s: Section, index: Int) -> Int {
+    if index < 0 || index >= 4096 {
+        return 0
+    }
+    if s.uniform >= 0 {
+        return s.uniform
+    }
+    let word = s.words[index / 2]
+    var slot = 0
+    if index % 2 == 0 {
+        slot = word % 65536
+    } else {
+        slot = word / 65536
+    }
+    if slot < 0 || slot >= s.palette.len() {
+        return 0
+    }
+    return s.palette[slot]
+}
+
+fn section_set(s: Section, index: Int, id: Int) -> Section {
+    if index < 0 || index >= 4096 {
+        return s
+    }
+    if s.uniform == id {
+        return s
+    }
+    var palette = s.palette
+    var words = s.words
+    if s.uniform >= 0 {
+        palette = []
+        palette.push(s.uniform)
+        words = []
+        var w = 0
+        while w < section_word_count() {
+            words.push(0)
+            w = w + 1
+        }
+    }
+    var slot = 0 - 1
+    var i = 0
+    while i < palette.len() {
+        if palette[i] == id {
+            slot = i
+        }
+        i = i + 1
+    }
+    if slot < 0 {
+        if palette.len() >= 65536 {
+            return s
+        }
+        palette.push(id)
+        slot = palette.len() - 1
+    }
+    let word_index = index / 2
+    let word = words[word_index]
+    if index % 2 == 0 {
+        words[word_index] = slot + (word / 65536) * 65536
+    } else {
+        words[word_index] = (word % 65536) + slot * 65536
+    }
+    return Section { uniform: 0 - 1, palette: palette, words: words }
+}
+
+// Number of cells that are not the given id. Used by tests and diagnostics.
+fn section_count_not(s: Section, id: Int) -> Int {
+    if s.uniform >= 0 {
+        if s.uniform == id {
+            return 0
+        }
+        return 4096
+    }
+    var count = 0
+    var i = 0
+    while i < 4096 {
+        if section_get(s, i) != id {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
+}
+
+// Builds a section from 4096 raw ids starting at `offset`. World generation
+// fills a flat value list per chunk and converts once, which is far cheaper
+// than 80,000 individual section_set calls.
+fn section_from_values(values: List<Int>, offset: Int) -> Section {
+    if offset < 0 || offset + 4096 > values.len() {
+        return section_empty()
+    }
+    var uniform = values[offset]
+    var i = 1
+    while i < 4096 {
+        if values[offset + i] != uniform {
+            uniform = 0 - 1
+            i = 4096
+        } else {
+            i = i + 1
+        }
+    }
+    if uniform >= 0 {
+        return section_new(uniform)
+    }
+    var palette: List<Int> = []
+    var words: List<Int> = []
+    var w = 0
+    while w < section_word_count() {
+        words.push(0)
+        w = w + 1
+    }
+    var cell = 0
+    while cell < 4096 {
+        let id = values[offset + cell]
+        var slot = 0 - 1
+        var p = 0
+        while p < palette.len() {
+            if palette[p] == id {
+                slot = p
+            }
+            p = p + 1
+        }
+        if slot < 0 {
+            palette.push(id)
+            slot = palette.len() - 1
+        }
+        let word_index = cell / 2
+        let word = words[word_index]
+        if cell % 2 == 0 {
+            words[word_index] = slot + (word / 65536) * 65536
+        } else {
+            words[word_index] = (word % 65536) + slot * 65536
+        }
+        cell = cell + 1
+    }
+    return Section { uniform: 0 - 1, palette: palette, words: words }
+}
+
+fn chunk_from_values(cx: Int, cz: Int, values: List<Int>) -> Chunk {
+    var sections: List<Section> = []
+    var sy = 0
+    while sy < vox_sections() {
+        sections.push(section_from_values(values, sy * 4096))
+        sy = sy + 1
+    }
+    return Chunk { cx: cx, cz: cz, sections: sections, revision: 1, modified: false }
+}
+
+fn section_palette_size(s: Section) -> Int {
+    if s.uniform >= 0 {
+        return 1
+    }
+    return s.palette.len()
+}
+
+// ---------- chunks ----------
+
+struct Chunk {
+    cx: Int,
+    cz: Int,
+    sections: List<Section>,
+    revision: Int,
+    modified: Bool,
+}
+
+fn chunk_new(cx: Int, cz: Int) -> Chunk {
+    var sections: List<Section> = []
+    var i = 0
+    while i < vox_sections() {
+        sections.push(section_empty())
+        i = i + 1
+    }
+    return Chunk { cx: cx, cz: cz, sections: sections, revision: 0, modified: false }
+}
+
+fn chunk_block(chunk: Chunk, x: Int, y: Int, z: Int) -> Int {
+    if x < 0 || x > 15 || z < 0 || z > 15 || !vox_in_bounds(y) {
+        return 0
+    }
+    let sy = vox_section_of(y)
+    if sy < 0 || sy >= chunk.sections.len() {
+        return 0
+    }
+    return section_get(chunk.sections[sy], vox_section_index(x, vox_local_y(y), z))
+}
+
+fn chunk_set_block(chunk: Chunk, x: Int, y: Int, z: Int, id: Int) -> Chunk {
+    if x < 0 || x > 15 || z < 0 || z > 15 || !vox_in_bounds(y) {
+        return chunk
+    }
+    let sy = vox_section_of(y)
+    if sy < 0 || sy >= chunk.sections.len() {
+        return chunk
+    }
+    let index = vox_section_index(x, vox_local_y(y), z)
+    let old = chunk.sections[sy]
+    if section_get(old, index) == id {
+        return chunk
+    }
+    let next = section_set(old, index, id)
+    var sections = chunk.sections
+    sections[sy] = next
+    return Chunk {
+        cx: chunk.cx,
+        cz: chunk.cz,
+        sections: sections,
+        revision: chunk.revision + 1,
+        modified: true,
+    }
+}
+
+fn chunk_section_non_air(chunk: Chunk, sy: Int) -> Int {
+    if sy < 0 || sy >= chunk.sections.len() {
+        return 0
+    }
+    return section_count_not(chunk.sections[sy], 0)
+}
+
+// ---------- hash-indexed chunk store ----------
+//
+// A fixed open-addressed table keyed by vox_chunk_key. The language cannot
+// iterate a Map, and chunk streaming needs eviction, so the table is explicit:
+// slots hold a chunk index, -1 is empty and -2 is a tombstone.
+
+struct Store {
+    keys: List<Int>,
+    slots: List<Int>,
+    chunks: List<Chunk>,
+    table: Int,
+}
+
+fn store_table_size() -> Int {
+    return 2048
+}
+
+fn store_new() -> Store {
+    var keys: List<Int> = []
+    var slots: List<Int> = []
+    var i = 0
+    while i < store_table_size() {
+        keys.push(0 - 1)
+        slots.push(0 - 1)
+        i = i + 1
+    }
+    var chunks: List<Chunk> = []
+    return Store { keys: keys, slots: slots, chunks: chunks, table: store_table_size() }
+}
+
+fn store_slot_for(key: Int, size: Int) -> Int {
+    if key < 0 {
+        return 0
+    }
+    return key % size
+}
+
+// Index into store.chunks, or -1. Tombstones stop the probe only at an empty
+// slot, so a removed chunk does not hide a later insert.
+fn store_find(store: Store, key: Int) -> Int {
+    if key < 0 {
+        return 0 - 1
+    }
+    var probes = 0
+    var slot = store_slot_for(key, store.table)
+    while probes < store.table {
+        let held = store.keys[slot]
+        if held == 0 - 1 {
+            return 0 - 1
+        }
+        if held == key {
+            return store.slots[slot]
+        }
+        slot = (slot + 1) % store.table
+        probes = probes + 1
+    }
+    return 0 - 1
+}
+
+fn store_used(store: Store) -> Int {
+    return store.chunks.len()
+}
+
+fn store_has_chunk(store: Store, cx: Int, cz: Int) -> Bool {
+    return store_find(store, vox_chunk_key(cx, cz)) >= 0
+}
+
+fn store_insert(store: Store, chunk: Chunk) -> Store {
+    let key = vox_chunk_key(chunk.cx, chunk.cz)
+    let existing = store_find(store, key)
+    if existing >= 0 {
+        var chunks = store.chunks
+        chunks[existing] = chunk
+        return Store { keys: store.keys, slots: store.slots, chunks: chunks, table: store.table }
+    }
+    if store.chunks.len() * 10 >= store.table * 6 {
+        return store_insert(store_rehash(store), chunk)
+    }
+    var keys = store.keys
+    var slots = store.slots
+    var chunks = store.chunks
+    chunks.push(chunk)
+    let value = chunks.len() - 1
+    var slot = store_slot_for(key, store.table)
+    var probes = 0
+    while probes < store.table {
+        if keys[slot] == 0 - 1 || keys[slot] == 0 - 2 {
+            keys[slot] = key
+            slots[slot] = value
+            return Store { keys: keys, slots: slots, chunks: chunks, table: store.table }
+        }
+        slot = (slot + 1) % store.table
+        probes = probes + 1
+    }
+    return Store { keys: keys, slots: slots, chunks: chunks, table: store.table }
+}
+
+fn store_rehash(store: Store) -> Store {
+    var size = store.table * 2
+    if size < 64 {
+        size = 64
+    }
+    var keys: List<Int> = []
+    var slots: List<Int> = []
+    var i = 0
+    while i < size {
+        keys.push(0 - 1)
+        slots.push(0 - 1)
+        i = i + 1
+    }
+    var index = 0
+    while index < store.chunks.len() {
+        let chunk = store.chunks[index]
+        let key = vox_chunk_key(chunk.cx, chunk.cz)
+        var slot = store_slot_for(key, size)
+        while keys[slot] != 0 - 1 {
+            slot = (slot + 1) % size
+        }
+        keys[slot] = key
+        slots[slot] = index
+        index = index + 1
+    }
+    return Store { keys: keys, slots: slots, chunks: store.chunks, table: size }
+}
+
+// Removing from an open-addressed table leaves a tombstone so a probe for a key
+// inserted after it still works. The chunk list keeps its place; the slot is
+// marked dead and the entry is compacted only on rehash.
+fn store_remove(store: Store, cx: Int, cz: Int) -> Store {
+    let key = vox_chunk_key(cx, cz)
+    var keys = store.keys
+    var slots = store.slots
+    var chunks = store.chunks
+    var probe = 0
+    var slot = store_slot_for(key, store.table)
+    while probe < store.table {
+        if keys[slot] == key {
+            let index = slots[slot]
+            keys[slot] = 0 - 2
+            slots[slot] = 0 - 2
+            if index >= 0 && index < chunks.len() {
+                let dead = chunks[index]
+                chunks[index] = Chunk { cx: dead.cx, cz: dead.cz, sections: dead.sections, revision: dead.revision, modified: dead.modified }
+            }
+            return store_compact(Store { keys: keys, slots: slots, chunks: chunks, table: store.table })
+        }
+        if keys[slot] == 0 - 1 {
+            return store
+        }
+        slot = (slot + 1) % store.table
+        probe = probe + 1
+    }
+    return store
+}
+
+// Drops tombstoned chunks from the dense list and rebuilds the table. Called
+// after an eviction, which is rare, so the O(n) rebuild is acceptable.
+fn store_compact(store: Store) -> Store {
+    var live: List<Chunk> = []
+    var seen: List<Int> = []
+    var i = 0
+    while i < store.table {
+        let key = store.keys[i]
+        let index = store.slots[i]
+        if key >= 0 && index >= 0 && index < store.chunks.len() {
+            var known = false
+            var k = 0
+            while k < seen.len() {
+                if seen[k] == key {
+                    known = true
+                }
+                k = k + 1
+            }
+            if !known {
+                seen.push(key)
+                live.push(store.chunks[index])
+            }
+        }
+        i = i + 1
+    }
+    var keys: List<Int> = []
+    var slots: List<Int> = []
+    var size = store.table
+    i = 0
+    while i < size {
+        keys.push(0 - 1)
+        slots.push(0 - 1)
+        i = i + 1
+    }
+    var n = 0
+    while n < live.len() {
+        let key = vox_chunk_key(live[n].cx, live[n].cz)
+        var slot = store_slot_for(key, size)
+        while keys[slot] != 0 - 1 {
+            slot = (slot + 1) % size
+        }
+        keys[slot] = key
+        slots[slot] = n
+        n = n + 1
+    }
+    return Store { keys: keys, slots: slots, chunks: live, table: size }
+}
+
+fn store_chunk(store: Store, cx: Int, cz: Int) -> Chunk {
+    let index = store_find(store, vox_chunk_key(cx, cz))
+    if index < 0 {
+        return chunk_new(cx, cz)
+    }
+    return store.chunks[index]
+}
+
+fn store_put(store: Store, chunk: Chunk) -> Store {
+    return store_insert(store, chunk)
+}
+
+fn store_block(store: Store, x: Int, y: Int, z: Int) -> Int {
+    if !vox_in_bounds(y) {
+        return 0
+    }
+    let cx = vox_chunk_of(x)
+    let cz = vox_chunk_of(z)
+    let index = store_find(store, vox_chunk_key(cx, cz))
+    if index < 0 {
+        return 0
+    }
+    return chunk_block(store.chunks[index], vox_local_of(x), y, vox_local_of(z))
+}
+
+fn store_set_block(store: Store, x: Int, y: Int, z: Int, id: Int) -> Store {
+    if !vox_in_bounds(y) {
+        return store
+    }
+    let cx = vox_chunk_of(x)
+    let cz = vox_chunk_of(z)
+    let index = store_find(store, vox_chunk_key(cx, cz))
+    if index < 0 {
+        return store
+    }
+    var chunks = store.chunks
+    chunks[index] = chunk_set_block(chunks[index], vox_local_of(x), y, vox_local_of(z), id)
+    return Store { keys: store.keys, slots: store.slots, chunks: chunks, table: store.table }
+}
+
+// Highest solid block in a column, or min_y - 1 when the column is empty.
+fn store_surface_y(store: Store, x: Int, z: Int) -> Int {
+    var y = vox_max_y()
+    while y >= vox_min_y() {
+        let id = store_block(store, x, y, z)
+        if block_solid(id) {
+            return y
+        }
+        y = y - 1
+    }
+    return vox_min_y() - 1
+}
+
+// ---------- raycast ----------
+//
+// Amanatides-Woo voxel traversal. Returns the first solid block, the face it
+// was entered through and the distance in Q16.16 blocks. A miss reports
+// hit=false and the block fields are zero.
+
+struct RayHit {
+    hit: Bool,
+    x: Int,
+    y: Int,
+    z: Int,
+    nx: Int,
+    ny: Int,
+    nz: Int,
+    distance: Int,
+    block: Int,
+}
+
+fn ray_hit_none() -> RayHit {
+    return RayHit { hit: false, x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, distance: 0, block: 0 }
+}
+
+// origin and direction are Q16.16 world units; the direction need not be
+// normalized but a zero direction misses.
+fn raycast(store: Store, ox: Int, oy: Int, oz: Int, dx: Int, dy: Int, dz: Int, reach: Int) -> RayHit {
+    let length = fx_sqrt(fx_mul(dx, dx) + fx_mul(dy, dy) + fx_mul(dz, dz))
+    if length == 0 {
+        return ray_hit_none()
+    }
+    let nx = fx_div(dx, length)
+    let ny = fx_div(dy, length)
+    let nz = fx_div(dz, length)
+    var x = fx_floor_int(ox)
+    var y = fx_floor_int(oy)
+    var z = fx_floor_int(oz)
+    let step_x = if nx > 0 { 1 } else { 0 - 1 }
+    let step_y = if ny > 0 { 1 } else { 0 - 1 }
+    let step_z = if nz > 0 { 1 } else { 0 - 1 }
+    let inf = 9223372036854775807
+    var t_max_x = inf
+    if nx != 0 {
+        var next = fx(x + 1)
+        if nx < 0 {
+            next = fx(x)
+        }
+        t_max_x = fx_div(next - ox, nx)
+    }
+    var t_max_y = inf
+    if ny != 0 {
+        var next = fx(y + 1)
+        if ny < 0 {
+            next = fx(y)
+        }
+        t_max_y = fx_div(next - oy, ny)
+    }
+    var t_max_z = inf
+    if nz != 0 {
+        var next = fx(z + 1)
+        if nz < 0 {
+            next = fx(z)
+        }
+        t_max_z = fx_div(next - oz, nz)
+    }
+    var delta_x = inf
+    if nx != 0 {
+        delta_x = fx_div(fx(1), fx_abs(nx))
+    }
+    var delta_y = inf
+    if ny != 0 {
+        delta_y = fx_div(fx(1), fx_abs(ny))
+    }
+    var delta_z = inf
+    if nz != 0 {
+        delta_z = fx_div(fx(1), fx_abs(nz))
+    }
+    var face_x = 0
+    var face_y = 0
+    var face_z = 0
+    var travelled = 0
+    var steps = 0
+    let limit = reach / 65536 + 2
+    if limit > 512 {
+        return ray_hit_none()
+    }
+    // The starting voxel counts only when the ray begins inside a solid block.
+    let first = store_block(store, x, y, z)
+    if block_solid(first) && !block_fluid(first) {
+        return RayHit { hit: true, x: x, y: y, z: z, nx: 0, ny: 0, nz: 0, distance: 0, block: first }
+    }
+    while steps < limit + 512 {
+        if t_max_x <= t_max_y && t_max_x <= t_max_z {
+            travelled = t_max_x
+            if travelled > reach {
+                return ray_hit_none()
+            }
+            x = x + step_x
+            t_max_x = t_max_x + delta_x
+            face_x = 0 - step_x
+            face_y = 0
+            face_z = 0
+        } else if t_max_y <= t_max_z {
+            travelled = t_max_y
+            if travelled > reach {
+                return ray_hit_none()
+            }
+            y = y + step_y
+            t_max_y = t_max_y + delta_y
+            face_x = 0
+            face_y = 0 - step_y
+            face_z = 0
+        } else {
+            travelled = t_max_z
+            if travelled > reach {
+                return ray_hit_none()
+            }
+            z = z + step_z
+            t_max_z = t_max_z + delta_z
+            face_x = 0
+            face_y = 0
+            face_z = 0 - step_z
+        }
+        if y < vox_min_y() - 2 || y > vox_max_y() + 2 {
+            return ray_hit_none()
+        }
+        let id = store_block(store, x, y, z)
+        if block_solid(id) && !block_fluid(id) {
+            return RayHit {
+                hit: true,
+                x: x,
+                y: y,
+                z: z,
+                nx: face_x,
+                ny: face_y,
+                nz: face_z,
+                distance: travelled,
+                block: id,
+            }
+        }
+        steps = steps + 1
+    }
+    return ray_hit_none()
+}
+
+// A placement cell is legal when it is inside a chunk, currently replaceable,
+// and does not overlap a solid block. Solids are always one cell, so the
+// collision test is the target cell itself plus the player's box in the app.
+fn block_replaceable(id: Int) -> Bool {
+    if id == 0 { return true }
+    if block_fluid(id) { return true }
+    if id == 26 || id == 27 { return true }
+    return false
+}
