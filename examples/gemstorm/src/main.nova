@@ -8,8 +8,9 @@ import "rules.nova"
 //
 // rules.nova owns every decision; this file owns the screens, the pointer, the
 // animation and the pixels. A click or an arrow key becomes one game_swap call,
-// and the view replays whatever board that call returned: cleared gems pop,
-// survivors slide, refills drop in from above. Nothing here decides a match.
+// and the view replays whatever board that call returned: cleared gems shatter
+// outward, survivors sink back into place, refills drop in from above. Nothing
+// here decides a match.
 //
 // Headless entry points, used by tests/run.sh and the icon:
 //   NOVA_GEMSTORM_CHECK=1           print the rules self-check and exit
@@ -255,20 +256,51 @@ fn lerp_colour(a: Int, b: Int, t: Int) -> Int {
 // The rules resolve a move instantly. The view replays that settle as one short
 // animation built from the board before and the board after, so a player can
 // see which gems fell where and which ones are new.
+//
+// The beat is deliberately sequential: the cleared gems go off first, and only
+// once the blast has thrown its fragments does gravity take over. That is what
+// makes a clear read as "explode outward, then sink back into place" instead
+// of one simultaneous shuffle.
 fn anim_total() -> Int {
-    return 30
+    return 34
 }
 
+// How long a cleared gem holds the frame, swelling white, before it breaks.
+fn pop_flash() -> Int {
+    return 5
+}
+
+// Survivors wait for the blast to land before they start to fall.
 fn slide_delay() -> Int {
-    return 3
+    return 8
 }
 
 fn slide_len() -> Int {
-    return 18
+    return 12
 }
 
-fn pop_life() -> Int {
-    return 10
+// Refills travel from above the board, so they fall further and take longer.
+fn refill_len() -> Int {
+    return 16
+}
+
+// A landed gem squashes for a few ticks before it sits flat, which is the
+// "sink into place" beat at the end of every drop.
+fn settle_len() -> Int {
+    return 4
+}
+
+// A burst outlives the gem that made it: the shockwave and its fragments have
+// to still be moving after the body has gone, or a clear reads as a flicker
+// rather than a hit.
+fn burst_life() -> Int {
+    return 20
+}
+
+// Gem fragments travel about as long as the whole settle, so the last of them
+// lands roughly when the board does.
+fn shard_life() -> Int {
+    return 22
 }
 
 struct Motion {
@@ -277,6 +309,9 @@ struct Motion {
     from_row: Int,
     to_row: Int,
     delay: Int,
+    // Per-gem flight time: a survivor falls a row or two, a refill comes in
+    // from above the frame and needs longer on the way down.
+    len: Int,
 }
 
 struct Pop {
@@ -286,11 +321,38 @@ struct Pop {
     crate: Bool,
 }
 
+// One expanding shockwave at the cell of a cleared gem: a hot core, eight
+// spikes and a diamond ring. Drawn from the same opaque primitives as the
+// board, so it needs no blend mode of its own.
+struct Burst {
+    x: Int,
+    y: Int,
+    ticks: Int,
+    life: Int,
+    colour: Int,
+    power: Int,
+}
+
 struct Anim {
     active: Bool,
     ticks: Int,
     motions: List<Motion>,
     pops: List<Pop>,
+}
+
+// A fragment of a shattered gem: the outward half of a clear. Each shard leaves
+// the cell at speed, tumbles and falls, so the gem visibly comes apart instead
+// of fading where it stood.
+struct Shard {
+    x: Int,
+    y: Int,
+    vx: Int,
+    vy: Int,
+    ticks: Int,
+    life: Int,
+    colour: Int,
+    size: Int,
+    spin: Int,
 }
 
 // Sparks are stored in tenths of a point, so a particle can move less than one
@@ -321,6 +383,7 @@ struct FloatText {
     value: Int,
     ticks: Int,
     life: Int,
+    size: Int,
 }
 
 // ---------- app state ----------
@@ -338,8 +401,13 @@ struct App {
     hint_b: Int,
     hint_ticks: Int,
     shake: Int,
+    shake_power: Int,
     flash: Int,
+    flash_colour: Int,
     floats: List<FloatText>,
+    banner: String,
+    banner_ticks: Int,
+    banner_life: Int,
     notice: String,
     notice_ticks: Int,
     muted: Bool,
@@ -349,6 +417,8 @@ struct App {
     fx_rng: Int,
     anim: Anim,
     particles: List<Particle>,
+    bursts: List<Burst>,
+    shards: List<Shard>,
     // A gem held under the pointer: its index, and where the pointer is, so the
     // gem can follow the cursor to the neighbour it is dropped on.
     drag: Int,
@@ -373,8 +443,13 @@ fn app_new(seed: Int) -> App {
         hint_b: 0 - 1,
         hint_ticks: 0,
         shake: 0,
+        shake_power: 0,
         flash: 0,
+        flash_colour: gui.rgb(255, 255, 255),
         floats: [],
+        banner: "",
+        banner_ticks: 0,
+        banner_life: 1,
         notice: "",
         notice_ticks: 0,
         muted: false,
@@ -384,6 +459,8 @@ fn app_new(seed: Int) -> App {
         fx_rng: rng_seed(seed + 977),
         anim: Anim { active: false, ticks: 0, motions: [], pops: [] },
         particles: [],
+        bursts: [],
+        shards: [],
         drag: 0 - 1,
         drag_x: 0,
         drag_y: 0,
@@ -410,13 +487,20 @@ fn app_new_run(src: App) -> App {
     app.hint_b = 0 - 1
     app.hint_ticks = 0
     app.shake = 0
+    app.shake_power = 0
     app.flash = 0
+    app.flash_colour = gui.rgb(255, 255, 255)
     app.floats = []
+    app.banner = ""
+    app.banner_ticks = 0
+    app.banner_life = 1
     app.gain = 0
     app.chain = 1
     app.power_mode = false
     app.anim = Anim { active: false, ticks: 0, motions: [], pops: [] }
     app.particles = []
+    app.bursts = []
+    app.shards = []
     app.drag = 0 - 1
     app.drag_axis = 0
     return app_notice(app, "run ${app.seed} · ${run_moves()} moves", 130)
@@ -463,13 +547,24 @@ fn app_cue(src: App, kind: Int) -> App {
     } else if kind == cue_reject() {
         gui.sound(150, 50, 9)
     } else if kind == cue_clear() {
-        gui.sound(680, 35, 10)
+        // A thud under a bright ping: the low tone is what makes a clear land
+        // like an impact rather than a menu blip.
+        gui.sound(130, 46, 13)
+        gui.sound(780, 26, 8)
     } else if kind == cue_chain() {
-        gui.sound(920, 45, 10)
+        // Each link of a chain climbs the scale, so x2 and x5 are audibly
+        // different events, not the same cue played again.
+        var pitch = 420 + src.chain * 130
+        if pitch > 1400 {
+            pitch = 1400
+        }
+        gui.sound(110, 52, 13)
+        gui.sound(pitch, 40, 10)
     } else if kind == cue_over() {
         gui.sound(210, 180, 10)
     } else if kind == cue_strike() {
-        gui.sound(290, 90, 12)
+        gui.sound(70, 70, 14)
+        gui.sound(360, 40, 10)
     } else {
         gui.sound(440, 20, 7)
     }
@@ -478,7 +573,7 @@ fn app_cue(src: App, kind: Int) -> App {
 
 // ---------- effects ----------
 
-fn push_float(list: List<FloatText>, index: Int, value: Int) -> List<FloatText> {
+fn push_float(list: List<FloatText>, index: Int, value: Int, size: Int) -> List<FloatText> {
     var out = list
     if value <= 0 {
         return out
@@ -489,6 +584,7 @@ fn push_float(list: List<FloatText>, index: Int, value: Int) -> List<FloatText> 
         value: value,
         ticks: float_life(),
         life: float_life(),
+        size: size,
     })
     if out.len() > 6 {
         var trimmed: List<FloatText> = []
@@ -506,20 +602,79 @@ fn step_floats(list: List<FloatText>) -> List<FloatText> {
     var out: List<FloatText> = []
     for f in list {
         if f.ticks > 1 {
-            out.push(FloatText { x: f.x, y: f.y, value: f.value, ticks: f.ticks - 1, life: f.life })
+            out.push(FloatText { x: f.x, y: f.y, value: f.value, ticks: f.ticks - 1, life: f.life, size: f.size })
         }
     }
     return out
 }
 
+// How far past the board frame effects may draw. Enough that a blast visibly
+// escapes its frame, small enough that it never reaches the side cards.
+fn fx_spill() -> Int {
+    return 18
+}
+
+// The board is hit, not nudged: the offset alternates every tick and its size
+// grows with the hit, so a 3-gem match rocks the frame and a storm strike
+// throws it. It also decays, which is what stops it reading as a glitch.
 fn shake_dx(app: App) -> Int {
     if app.shake <= 0 {
         return 0
     }
-    if app.shake % 2 == 0 {
-        return 3
+    var amplitude = app.shake_power
+    if amplitude > 9 {
+        amplitude = 9
     }
-    return 0 - 3
+    var dx = amplitude * app.shake / 10
+    if dx < 1 {
+        dx = 1
+    }
+    if app.tick % 2 == 0 {
+        return dx
+    }
+    return 0 - dx
+}
+
+fn shake_dy(app: App) -> Int {
+    if app.shake <= 3 {
+        return 0
+    }
+    if app.shake % 3 == 0 {
+        return 0 - shake_dx(app) / 2
+    }
+    return shake_dx(app) / 2
+}
+
+// The whole-screen punch a clear lands with. Every number here is derived from
+// what the rules already reported, so two identical moves always feel the same.
+fn app_blast(src: App, cleared: Int, chain: Int, colour: Int) -> App {
+    var app = src
+    var power = 2 + cleared / 4
+    if chain > 1 {
+        power = power + chain
+    }
+    if power > 9 {
+        power = 9
+    }
+    app.shake_power = power
+    app.shake = 5 + power
+    var flash = 4 + cleared / 2 + chain * 5
+    if flash > 30 {
+        flash = 30
+    }
+    app.flash = flash
+    app.flash_colour = colour
+    return app
+}
+
+// A chain, a big clear and a storm strike each get a shouted label, because a
+// score popup is easy to miss and a banner is not.
+fn app_banner(src: App, text: String) -> App {
+    var app = src
+    app.banner = text
+    app.banner_ticks = 46
+    app.banner_life = 46
+    return app
 }
 
 fn cap_particles(list: List<Particle>, limit: Int) -> List<Particle> {
@@ -535,40 +690,237 @@ fn cap_particles(list: List<Particle>, limit: Int) -> List<Particle> {
     return out
 }
 
-// A clear throws a wide shower: the gem's own colour plus white and gold
-// sparks, so a chain reads as brighter than a single match.
-fn spawn_sparks(list: List<Particle>, col: Int, row: Int, colour: Int, rng: Int) -> SparkStep {
+// Eight directions for a burst, as integer cosines and sines on a 0..10 scale.
+// Integer maths keeps the whole effect inside the language's Int-only core.
+fn dir_cos(k: Int) -> Int {
+    if k == 0 {
+        return 10
+    }
+    if k == 1 {
+        return 7
+    }
+    if k == 2 {
+        return 0
+    }
+    if k == 3 {
+        return 0 - 7
+    }
+    if k == 4 {
+        return 0 - 10
+    }
+    if k == 5 {
+        return 0 - 7
+    }
+    if k == 6 {
+        return 0
+    }
+    return 7
+}
+
+fn dir_sin(k: Int) -> Int {
+    if k == 0 {
+        return 0
+    }
+    if k == 1 {
+        return 7
+    }
+    if k == 2 {
+        return 10
+    }
+    if k == 3 {
+        return 7
+    }
+    if k == 4 {
+        return 0
+    }
+    if k == 5 {
+        return 0 - 7
+    }
+    if k == 6 {
+        return 0 - 10
+    }
+    return 0 - 7
+}
+
+// A clear detonates rather than puffing. Three layers, in the order they hit:
+// a white-hot core that dies in a few ticks, a full ring of facets thrown in
+// eight directions, and gold embers that arc back down under gravity. `power`
+// scales with what was hit, so a storm strike is unmistakably bigger than a
+// three-gem match.
+fn spawn_sparks(list: List<Particle>, col: Int, row: Int, colour: Int, power: Int, rng: Int) -> SparkStep {
+    var out = list
+    var state = rng
+    let cx = board_x() + col * cell() + cell() / 2
+    let cy = board_y() + row * cell() + cell() / 2
+
+    var core = 0
+    while core < 3 + power {
+        let seed = rng_below(state, 11)
+        state = seed.state
+        let life = 4 + seed.value % 4
+        out.push(Particle {
+            x: cx * 10 + (seed.value % 7 - 3) * 9,
+            y: cy * 10 + (seed.value % 5 - 2) * 9,
+            vx: (seed.value % 9 - 4) * 24,
+            vy: (seed.value % 7 - 3) * 20,
+            ticks: life,
+            life: life,
+            colour: gui.rgb(255, 255, 255),
+            size: 5,
+        })
+        core = core + 1
+    }
+
+    var i = 0
+    while i < 6 + power * 4 {
+        let pick = rng_below(state, 8)
+        state = pick.state
+        let speed = rng_below(state, 90)
+        state = speed.state
+        let life = 18 + speed.value % 16
+        let k = pick.value
+        let tenths = 60 + speed.value
+        var tint = colour
+        if i % 5 == 0 {
+            tint = gui.rgb(255, 255, 255)
+        }
+        if i % 7 == 3 {
+            tint = gui.rgb(255, 198, 75)
+        }
+        out.push(Particle {
+            x: (cx + dir_cos(k) * 2) * 10,
+            y: (cy + dir_sin(k) * 2) * 10,
+            vx: dir_cos(k) * tenths / 10,
+            vy: dir_sin(k) * tenths / 10 - 18,
+            ticks: life,
+            life: life,
+            colour: tint,
+            size: 2 + i % 4,
+        })
+        i = i + 1
+    }
+    return SparkStep { particles: cap_particles(out, 900), rng: state }
+}
+
+// The shockwave left behind by a clear: a hot core, eight spikes and a halo,
+// all growing outward while they fade. Kept in its own list so it is drawn over
+// the survivors instead of scrolling away with them.
+fn spawn_burst(list: List<Burst>, col: Int, row: Int, colour: Int, power: Int) -> List<Burst> {
+    var out = list
+    out.push(Burst {
+        x: board_x() + col * cell() + cell() / 2,
+        y: board_y() + row * cell() + cell() / 2,
+        ticks: burst_life(),
+        life: burst_life(),
+        colour: colour,
+        power: power,
+    })
+    if out.len() > 28 {
+        var trimmed: List<Burst> = []
+        var i = out.len() - 28
+        while i < out.len() {
+            trimmed.push(out[i])
+            i = i + 1
+        }
+        return trimmed
+    }
+    return out
+}
+
+fn step_bursts(list: List<Burst>) -> List<Burst> {
+    var out: List<Burst> = []
+    for b in list {
+        if b.ticks > 1 {
+            out.push(Burst { x: b.x, y: b.y, ticks: b.ticks - 1, life: b.life, colour: b.colour, power: b.power })
+        }
+    }
+    return out
+}
+
+fn cap_shards(list: List<Shard>, limit: Int) -> List<Shard> {
+    if list.len() <= limit {
+        return list
+    }
+    var out: List<Shard> = []
+    var start = list.len() - limit
+    while start < list.len() {
+        out.push(list[start])
+        start = start + 1
+    }
+    return out
+}
+
+struct ShardStep {
+    shards: List<Shard>,
+    rng: Int,
+}
+
+// Splitting a gem is the outward half of a clear. Fragments are thrown along
+// the same eight directions as the sparks, but they are big, they are the gem's
+// own colour and they tumble, so the eye follows them out of the cell before it
+// follows the survivors down. `power` scales the count, which is what makes a
+// storm strike visibly throw more of the board than a three-gem match.
+fn spawn_shards(list: List<Shard>, col: Int, row: Int, colour: Int, power: Int, rng: Int) -> ShardStep {
     var out = list
     var state = rng
     let cx = board_x() + col * cell() + cell() / 2
     let cy = board_y() + row * cell() + cell() / 2
     var i = 0
-    while i < 7 {
-        let dx = rng_below(state, 41)
-        state = dx.state
-        let dy = rng_below(state, 33)
-        state = dy.state
-        let life = 22 + dx.value % 20
+    while i < 7 + power * 2 {
+        let pick = rng_below(state, 8)
+        state = pick.state
+        let speed = rng_below(state, 70)
+        state = speed.state
+        let jitter = rng_below(state, 9)
+        state = jitter.state
+        let life = shard_life() - 6 + speed.value % 10
         var tint = colour
-        if i % 4 == 1 {
-            tint = gui.rgb(255, 255, 255)
+        if i % 4 == 0 {
+            tint = s_white()
         }
-        if i % 5 == 2 {
-            tint = gui.rgb(255, 198, 75)
+        if i % 7 == 5 {
+            tint = s_gold()
         }
-        out.push(Particle {
-            x: cx * 10,
-            y: cy * 10,
-            vx: (dx.value - 20) * 9,
-            vy: 0 - (22 + dy.value),
+        let k = pick.value
+        let tenths = 60 + speed.value
+        out.push(Shard {
+            // Start a couple of pixels off centre, across the throw direction,
+            // so the fragments do not all leave from the same point.
+            x: cx * 10 + dir_cos(k) * 20 - dir_sin(k) * jitter.value * 3,
+            y: cy * 10 + dir_sin(k) * 20 + dir_cos(k) * jitter.value * 3,
+            vx: dir_cos(k) * tenths / 10,
+            vy: dir_sin(k) * tenths / 10 - 26,
             ticks: life,
             life: life,
             colour: tint,
-            size: 3 + dx.value % 4,
+            size: 4 + jitter.value % 6,
+            spin: jitter.value % 4,
         })
         i = i + 1
     }
-    return SparkStep { particles: cap_particles(out, 600), rng: state }
+    return ShardStep { shards: cap_shards(out, 260), rng: state }
+}
+
+// Shards lose speed to drag and pick up gravity, so the blast opens out fast and
+// then the pieces rain back down onto the board.
+fn step_shards(list: List<Shard>) -> List<Shard> {
+    var out: List<Shard> = []
+    for p in list {
+        if p.ticks > 1 {
+            out.push(Shard {
+                x: p.x + p.vx,
+                y: p.y + p.vy,
+                vx: p.vx * 9 / 10,
+                vy: p.vy * 9 / 10 + 9,
+                ticks: p.ticks - 1,
+                life: p.life,
+                colour: p.colour,
+                size: p.size,
+                spin: p.spin,
+            })
+        }
+    }
+    return out
 }
 
 // A held gem leaves a thin comet tail, so sliding it feels continuous instead
@@ -655,14 +1007,26 @@ fn build_motions(before: Board, after: Board, cleared: List<Int>) -> List<Motion
                     }
                     if found >= 0 {
                         used[found] = 1
-                        out.push(Motion { value: cell, col: col, from_row: rows[found], to_row: y, delay: slide_delay() })
+                        out.push(Motion {
+                            value: cell,
+                            col: col,
+                            from_row: rows[found],
+                            to_row: y,
+                            delay: slide_delay(),
+                            len: slide_len(),
+                        })
                     } else {
+                        var stagger = spawned * 2
+                        if stagger > 4 {
+                            stagger = 4
+                        }
                         out.push(Motion {
                             value: cell,
                             col: col,
                             from_row: 0 - 1 - spawned,
                             to_row: y,
-                            delay: slide_delay() + spawned * 2,
+                            delay: slide_delay() + stagger,
+                            len: refill_len(),
                         })
                         spawned = spawned + 1
                     }
@@ -679,29 +1043,47 @@ fn app_begin_anim(src: App, before: Game, after: Game) -> App {
     var app = src
     var pops: List<Pop> = []
     var particles = app.particles
+    var bursts = app.bursts
+    var shards = app.shards
     var rng = app.fx_rng
     for index in after.last_cleared {
         let col = index % before.board.width
         let row = index / before.board.width
         if before.board.blocked[index] == 1 {
             pops.push(Pop { value: 0, col: col, row: row, crate: true })
-            let spark = spawn_sparks(particles, col, row, s_crate(), rng)
+            let power = blast_power(app, 0)
+            let spark = spawn_sparks(particles, col, row, s_crate(), power, rng)
             particles = spark.particles
             rng = spark.rng
+            bursts = spawn_burst(bursts, col, row, s_crate(), power)
+            let split = spawn_shards(shards, col, row, s_crate(), power, rng)
+            shards = split.shards
+            rng = split.rng
         } else {
-            let cell = board_cell_at(before.board, index)
-            if cell != 0 {
-                pops.push(Pop { value: cell, col: col, row: row, crate: false })
-                let colour = gem_color(cell)
-                if colour > 0 {
-                    let spark = spawn_sparks(particles, col, row, gem_rgb(colour), rng)
-                    particles = spark.particles
-                    rng = spark.rng
+            let value = board_cell_at(before.board, index)
+            if value != 0 {
+                pops.push(Pop { value: value, col: col, row: row, crate: false })
+                // A prism has no colour of its own (gem_color is 0), but it is
+                // the biggest clear on the board, so it goes off white-hot
+                // instead of silently detonating with no effects at all.
+                var tint = s_white()
+                if !gem_is_prism(value) {
+                    tint = gem_rgb(gem_color(value))
                 }
+                let power = blast_power(app, value)
+                let spark = spawn_sparks(particles, col, row, tint, power, rng)
+                particles = spark.particles
+                rng = spark.rng
+                bursts = spawn_burst(bursts, col, row, tint, power)
+                let split = spawn_shards(shards, col, row, tint, power, rng)
+                shards = split.shards
+                rng = split.rng
             }
         }
     }
     app.particles = particles
+    app.bursts = bursts
+    app.shards = shards
     app.fx_rng = rng
     app.anim = Anim {
         active: true,
@@ -715,6 +1097,43 @@ fn app_begin_anim(src: App, before: Game, after: Game) -> App {
 // The crate tone, kept here so spark colours do not need a Skin argument.
 fn s_crate() -> Int {
     return gui.rgb(150, 112, 72)
+}
+
+fn s_white() -> Int {
+    return gui.rgb(255, 255, 255)
+}
+
+fn s_gold() -> Int {
+    return gui.rgb(255, 198, 75)
+}
+
+// How hard one cleared cell goes off: a plain gem is a pop, a crate or a
+// power-up is a detonation, and a chain makes the whole wave hotter.
+fn blast_power(app: App, value: Int) -> Int {
+    var power = 1
+    if value != 0 && (gem_special(value) != special_none() || gem_is_prism(value)) {
+        power = 3
+    }
+    if app.chain >= 3 {
+        power = power + 1
+    }
+    if power > 5 {
+        power = 5
+    }
+    return power
+}
+
+fn chain_banner(chain: Int) -> String {
+    if chain >= 5 {
+        return "SUPERNOVA x${chain}"
+    }
+    if chain == 4 {
+        return "CHAIN x4"
+    }
+    if chain == 3 {
+        return "CHAIN x3"
+    }
+    return "CHAIN x2"
 }
 
 // ---------- moves ----------
@@ -745,6 +1164,7 @@ fn app_try_swap(src: App, a: Int, b: Int) -> App {
         app.game = after
         app.sel = 0 - 1
         app.shake = 10
+        app.shake_power = 4
         app = app_notice(app, "that pair makes no match", 90)
         return app_cue(app, cue_reject())
     }
@@ -763,15 +1183,31 @@ fn app_try_swap(src: App, a: Int, b: Int) -> App {
     if app.chain < 1 {
         app.chain = 1
     }
-    app.flash = 6
-    app.floats = push_float(app.floats, b, app.gain)
+    let cleared = after.cleared - before.cleared
+    var hit = s_white()
+    if app.chain > 1 {
+        hit = s_gold()
+    }
+    app = app_blast(app, cleared, app.chain, hit)
+    var float_size = 13 + app.chain * 3
+    if cleared >= 8 {
+        float_size = float_size + 4
+    }
+    if float_size > 30 {
+        float_size = 30
+    }
+    app.floats = push_float(app.floats, b, app.gain, float_size)
     app = app_begin_anim(app, before, after)
 
     if app.chain > 1 {
         app = app_notice(app, "chain x${app.chain} · +${app.gain}", 90)
+        app = app_banner(app, chain_banner(app.chain))
         app = app_cue(app, cue_chain())
     } else {
-        app = app_notice(app, "${after.cleared - before.cleared} gems · +${app.gain}", 80)
+        app = app_notice(app, "${cleared} gems · +${app.gain}", 80)
+        if cleared >= 6 {
+            app = app_banner(app, "BIG CLEAR!")
+        }
         app = app_cue(app, cue_for_gain(app.gain))
     }
 
@@ -854,9 +1290,11 @@ fn app_strike(src: App, index: Int) -> App {
     if app.chain < 1 {
         app.chain = 1
     }
-    app.flash = 5
-    app.floats = push_float(app.floats, index, app.gain)
+    let cleared = after.cleared - before.cleared
+    app = app_blast(app, cleared, app.chain + 2, gui.rgb(255, 92, 122))
+    app.floats = push_float(app.floats, index, app.gain, 24)
     app = app_begin_anim(app, before, after)
+    app = app_banner(app, "STORM STRIKE!")
     app = app_notice(app, "storm strike · +${app.gain}", 90)
     return app_cue(app, cue_strike())
 }
@@ -1417,6 +1855,9 @@ fn app_step(src: App) -> App {
     if app.notice_ticks > 0 {
         app.notice_ticks = app.notice_ticks - 1
     }
+    if app.banner_ticks > 0 {
+        app.banner_ticks = app.banner_ticks - 1
+    }
     if app.hint_ticks > 0 {
         app.hint_ticks = app.hint_ticks - 1
     }
@@ -1432,6 +1873,8 @@ fn app_step(src: App) -> App {
     }
     app.floats = step_floats(app.floats)
     app.particles = step_particles(app.particles)
+    app.bursts = step_bursts(app.bursts)
+    app.shards = step_shards(app.shards)
     return app
 }
 
@@ -1492,6 +1935,16 @@ fn cell_frame(x: Int, y: Int, size: Int, inset: Int, colour: Int) {
 
 fn draw_diamond(cx: Int, cy: Int, radius: Int, colour: Int) {
     gui.quad(cx, cy - radius, cx + radius, cy, cx, cy + radius, cx - radius, cy, colour)
+}
+
+// The same diamond at an opacity, for blast light. Diamonds open along a gem's
+// facets, so a detonation reads as a gem going off rather than as a lit panel.
+fn draw_diamond_alpha(cx: Int, cy: Int, radius: Int, colour: Int, alpha: Int) {
+    if radius < 1 || alpha <= 0 {
+        return
+    }
+    gui.triangle_alpha(cx, cy - radius, cx + radius, cy, cx, cy + radius, colour, alpha)
+    gui.triangle_alpha(cx, cy - radius, cx, cy + radius, cx - radius, cy, colour, alpha)
 }
 
 // ---------- gems ----------
@@ -1586,7 +2039,7 @@ fn draw_frost(x: Int, y: Int, size: Int, layers: Int, s: Skin) {
 fn draw_board(app: App, s: Skin) {
     let b = app.game.board
     let bx = board_x() + shake_dx(app)
-    let by = board_y()
+    let by = board_y() + shake_dy(app)
 
     gui.round_rect(bx - 10, by - 10, board_px() + 20, board_px() + 20, 22, s.frame)
     gui.round_rect(bx - 4, by - 4, board_px() + 8, board_px() + 8, 18, s.border)
@@ -1678,7 +2131,17 @@ fn draw_board(app: App, s: Skin) {
     draw_drag(app, s, bx, by)
 
     if app.flash > 0 {
-        gui.round_rect_alpha(bx, by, board_px(), board_px(), 14, s.white, app.flash * 7)
+        // The board takes the hit first; a big enough clear also bleeds a wash
+        // over the whole window, which is what makes it read as an explosion
+        // rather than as one bright cell.
+        var alpha = app.flash * 6
+        if alpha > 150 {
+            alpha = 150
+        }
+        gui.round_rect_alpha(bx, by, board_px(), board_px(), 14, app.flash_colour, alpha)
+        if app.flash > 16 {
+            gui.rect_alpha(0, 0, window_w(), window_h(), app.flash_colour, (app.flash - 16) * 2)
+        }
     }
 }
 
@@ -1783,39 +2246,81 @@ fn draw_anim(app: App, s: Skin, bx: Int, by: Int) {
     let anim = app.anim
     gui.clip(bx, by, board_px(), board_px())
 
-    // Cleared gems flash and shrink where they stood.
+    // The gem holds for a beat and swells white-hot. It never shrinks: a gem is
+    // blown apart, and shrinking reads as being vacuumed away instead. By the
+    // time the flash peaks the fragments have already left the cell.
     for pop in anim.pops {
-        if anim.ticks < pop_life() {
-            let scale = cell() - anim.ticks * cell() / pop_life()
-            if scale > 2 {
-                let ox = bx + pop.col * cell() + (cell() - scale) / 2
-                let oy = by + pop.row * cell() + (cell() - scale) / 2
-                if pop.crate {
-                    draw_crate(ox, oy, scale, s)
-                } else {
-                    draw_gem(ox, oy, scale, gem_color(pop.value), gem_special(pop.value), s)
-                }
-                gui.round_rect_alpha(ox, oy, scale, scale, 6, s.white, 90 - anim.ticks * 8)
+        if anim.ticks < pop_flash() {
+            let grow = anim.ticks * cell() / 40
+            let scale = cell() + grow
+            let ox = bx + pop.col * cell() - grow / 2
+            let oy = by + pop.row * cell() - grow / 2
+            if pop.crate {
+                draw_crate(ox, oy, scale, s)
+            } else {
+                draw_gem(ox, oy, scale, gem_color(pop.value), gem_special(pop.value), s)
             }
+            // A white core inside the gem, not a wash over the whole tile: the
+            // gem keeps its shape while it charges, so a nine-cell strike is a
+            // field of glowing gems rather than a white wall.
+            var heat = 30 + anim.ticks * 40
+            if heat > 210 {
+                heat = 210
+            }
+            let core = scale * 2 / 3
+            gui.round_rect_alpha(ox + scale / 6, oy + scale / 6, core, core, core / 2, s.white, heat)
         }
     }
 
-    // Everything else slides from the row it held to the row it now holds.
+    // Then gravity: every survivor sinks from the row it held to the row it now
+    // holds, and every refill drops in from above the frame.
     for m in anim.motions {
         let age = anim.ticks - m.delay
-        var progress = 100
         if age < 0 {
-            progress = 0
-        } else if age < slide_len() {
-            progress = age * 100 / slide_len()
+            let px = bx + m.col * cell()
+            let py = by + m.from_row * cell()
+            draw_gem(px, py, cell(), gem_color(m.value), gem_special(m.value), s)
+        } else {
+            draw_falling(m, age, bx, by, s)
         }
-        let eased = 100 - (100 - progress) * (100 - progress) / 100
-        let row10 = m.from_row * 10 + (m.to_row - m.from_row) * eased / 10
-        let px = bx + m.col * cell()
-        let py = by + row10 * cell() / 10
-        draw_gem(px, py, cell(), gem_color(m.value), gem_special(m.value), s)
     }
     gui.clip_reset()
+}
+
+// One falling gem: it accelerates, leaves a short smear behind it while it is
+// moving fast, and squashes onto the cell it lands in before sitting flat. The
+// squash is what sells the weight of the drop.
+fn draw_falling(m: Motion, age: Int, bx: Int, by: Int, s: Skin) {
+    var progress = 100
+    if age < m.len {
+        progress = age * 100 / m.len
+        // Gravity, not an ease-out: the gem starts slow and hits hard.
+        progress = progress * progress / 100
+    }
+    let row10 = m.from_row * 10 + (m.to_row - m.from_row) * progress / 100
+    let px = bx + m.col * cell()
+    let py = by + row10 * cell() / 10
+
+    if progress > 20 && progress < 92 {
+        // Two narrow ghosts stacked above the gem: a fall reads as motion, not
+        // as the gem teleporting, without smearing a bright bar over the column.
+        let cx = px + cell() / 2
+        gui.round_rect_alpha(cx - cell() / 4, py - cell() / 5, cell() / 2, cell() - 12, 8, gem_rgb(gem_color(m.value)), 22)
+        gui.round_rect_alpha(cx - cell() / 6, py - cell() / 2, cell() / 3, cell() - 18, 6, gem_rgb(gem_color(m.value)), 10)
+    }
+
+    let settle = age - m.len
+    if settle >= 0 && settle < settle_len() && m.to_row > m.from_row {
+        let squash = settle_len() - settle
+        let size = cell() - squash * 2
+        draw_gem(px, py + squash * 2, size, gem_color(m.value), gem_special(m.value), s)
+        // A pair of bright dashes under the cell: the dust the landing kicks up.
+        let dy = py + cell() - 7
+        gui.round_rect_alpha(px + 6 - squash, dy, 12 + squash, 2, 1, s.white, 70)
+        gui.round_rect_alpha(px + cell() - 18 - squash, dy, 12 + squash, 2, 1, s.white, 70)
+    } else {
+        draw_gem(px, py, cell(), gem_color(m.value), gem_special(m.value), s)
+    }
 }
 
 fn draw_floats(app: App, s: Skin) {
@@ -1823,10 +2328,130 @@ fn draw_floats(app: App, s: Skin) {
         let elapsed = f.life - f.ticks
         let rise = elapsed * 34 / f.life
         let label = "+${f.value}"
-        let x = f.x - gui.text_width(label, 13) / 2
+        let x = f.x - gui.text_fmt_width(label, f.size, gui.font_sans(), gui.style_bold()) / 2
         let y = f.y - 8 - rise
-        gui.text_fmt(x, y, label, 13, lerp_colour(s.gold, s.bg, elapsed * 100 / f.life), gui.font_sans(), gui.style_bold())
+        let ink = lerp_colour(s.gold, s.bg, elapsed * 100 / f.life)
+        gui.text_fmt(x + 2, y + 2, label, f.size, s.frame, gui.font_sans(), gui.style_bold())
+        gui.text_fmt(x, y, label, f.size, ink, gui.font_sans(), gui.style_bold())
     }
+}
+
+// Every cleared cell leaves a shockwave: eight spikes thrown outward, a soft
+// halo and a white core that shrinks as the ring grows. Drawn over the settled
+// board so a survivor is never hidden for longer than the wave itself.
+fn draw_bursts(app: App, s: Skin) {
+    if app.bursts.len() == 0 {
+        return
+    }
+    // A blast is allowed to spill just past the frame. A wave that stops dead
+    // at the border reads as clipped rather than as a hit.
+    let dx = shake_dx(app)
+    let dy = shake_dy(app)
+    gui.clip(board_x() + dx - fx_spill(), board_y() + dy - fx_spill(), board_px() + fx_spill() * 2, board_px() + fx_spill() * 2)
+    for b in app.bursts {
+        let cx = b.x + dx
+        let cy = b.y + dy
+        let age = b.life - b.ticks
+        let t = age * 100 / b.life
+        var radius = cell() / 3 + t * cell() / 110
+        radius = radius * (4 + b.power) / 6
+        // A blast holds full brightness for most of its life and only snuffs
+        // out at the very end. A long linear fade leaves a translucent veil over
+        // a dark board, which reads as grey smoke rather than as light.
+        var flash = 250
+        if t > 70 {
+            flash = 250 - (t - 70) * 8
+        }
+        let hot = lerp_colour(s.white, b.colour, t / 2)
+
+        // 1. The body of the blast: a filled ball of the gem's own colour, so a
+        //    gold gem throws a gold explosion and the board stays legible. This
+        //    is the mass of the hit; without it the rest is only an outline.
+        draw_diamond_alpha(cx, cy, radius * 6 / 10, b.colour, flash * 3 / 4)
+
+        // 2. Eight thin rays. They start near the core and grow out with the
+        //    ring, so the blast has a direction instead of being a blob.
+        var k = 0
+        while k < 8 {
+            let inner = radius * 2 / 10
+            let half = radius / 5 + 2
+            let reach = radius * 7 / 10
+            let ax = cx + dir_cos(k) * inner / 10
+            let ay = cy + dir_sin(k) * inner / 10
+            let tipx = cx + dir_cos(k) * reach / 10
+            let tipy = cy + dir_sin(k) * reach / 10
+            let ox = dir_sin(k) * half / 10
+            let oy = 0 - dir_cos(k) * half / 10
+            gui.triangle_alpha(ax + ox, ay + oy, tipx, tipy, ax - ox, ay - oy, hot, flash * 3 / 4)
+            k = k + 1
+        }
+
+        // 3. The hot core, white and shrinking fast: the moment of the hit.
+        if t < 45 {
+            let core = cell() * (45 - t) / 45
+            draw_diamond_alpha(cx, cy, core, s.white, flash)
+        }
+
+        // 4. The wavefront, a thin ring that overtakes the rays before it breaks
+        //    up. It is what carries the eye outward, and a bigger clear throws a
+        //    second white ring ahead of it.
+        draw_ring(cx, cy, radius * 11 / 10, 3, hot, flash / 2)
+        if b.power >= 3 {
+            draw_ring(cx, cy, radius * 8 / 10, 2, s.white, flash / 2)
+        }
+    }
+    gui.clip_reset()
+}
+
+// One shockwave ring: eight chords of a growing octagon, banded with thin
+// triangles. The GUI core has no stroked circle, and a ring built from the
+// existing primitives needs no blend mode of its own.
+fn draw_ring(cx: Int, cy: Int, radius: Int, thickness: Int, colour: Int, alpha: Int) {
+    if radius < 3 || alpha <= 0 || thickness < 1 {
+        return
+    }
+    var k = 0
+    while k < 8 {
+        let next = (k + 1) % 8
+        let ax = cx + dir_cos(k) * radius / 10
+        let ay = cy + dir_sin(k) * radius / 10
+        let bx = cx + dir_cos(next) * radius / 10
+        let by = cy + dir_sin(next) * radius / 10
+        let ox = (dir_cos(k) + dir_cos(next)) * thickness / 20
+        let oy = (dir_sin(k) + dir_sin(next)) * thickness / 20
+        gui.triangle_alpha(ax, ay, bx, by, bx + ox, by + oy, colour, alpha)
+        gui.triangle_alpha(ax, ay, bx + ox, by + oy, ax + ox, ay + oy, colour, alpha)
+        k = k + 1
+    }
+}
+
+// The shouted label: a chain or a storm strike. It punches in big, drifts up
+// and fades to the backdrop, with a dark drop shadow so gems never swallow it.
+fn draw_banner(app: App, s: Skin) {
+    if app.banner_ticks <= 0 || app.banner.len() == 0 {
+        return
+    }
+    let elapsed = app.banner_life - app.banner_ticks
+    var size = 20 + elapsed * 10
+    if size > 40 {
+        size = 40
+    }
+    if elapsed > 8 {
+        size = 40 - (elapsed - 8) / 6
+        if size < 24 {
+            size = 24
+        }
+    }
+    let label = app.banner
+    let w = gui.text_fmt_width(label, size, gui.font_sans(), gui.style_bold())
+    let cx = board_x() + board_px() / 2
+    let y = 300 - elapsed * 44 / app.banner_life
+    var ink = s.gold
+    if elapsed > 30 {
+        ink = lerp_colour(s.gold, s.bg, (elapsed - 30) * 100 / 16)
+    }
+    gui.text_fmt(cx - w / 2 + 3, y + 3, label, size, s.frame, gui.font_sans(), gui.style_bold())
+    gui.text_fmt(cx - w / 2, y, label, size, ink, gui.font_sans(), gui.style_bold())
 }
 
 // A single white glint orbits every special, so the board keeps moving even
@@ -1879,15 +2504,54 @@ fn draw_twinkles(app: App, s: Skin, bx: Int, by: Int) {
     gui.clip_reset()
 }
 
+// Gem fragments: the outward half of every clear. They are drawn after the
+// shockwave and before the sparks, so the blast's bright glints stay on top of
+// the pieces it threw.
+fn draw_shards(app: App, s: Skin) {
+    if app.shards.len() == 0 {
+        return
+    }
+    let dx = shake_dx(app)
+    let dy = shake_dy(app)
+    gui.clip(board_x() + dx - fx_spill(), board_y() + dy - fx_spill(), board_px() + fx_spill() * 2, board_px() + fx_spill() * 2)
+    for p in app.shards {
+        let age = p.life - p.ticks
+        let colour = lerp_colour(p.colour, s.bg, age * 100 / p.life)
+        let px = p.x / 10 + dx
+        let py = p.y / 10 + dy
+        let size = p.size
+        // Early in flight a fragment is still glowing: the halo behind it makes
+        // the first ticks read as a flash of the gem, not as thrown confetti.
+        if age < 6 {
+            gui.round_rect_alpha(px - size, py - size, size * 2, size * 2, size, p.colour, 70 - age * 10)
+        }
+        // A tumbling facet: the triangle points a different way every couple of
+        // ticks, so no two shards read as the same piece.
+        let spin = (p.spin + age / 2) % 4
+        if spin == 0 {
+            gui.triangle(px, py - size, px + size, py + size, px - size, py + size, colour)
+        } else if spin == 1 {
+            gui.triangle(px + size, py, px - size, py - size, px - size, py + size, colour)
+        } else if spin == 2 {
+            gui.triangle(px, py + size, px - size, py - size, px + size, py - size, colour)
+        } else {
+            gui.triangle(px - size, py, px + size, py - size, px + size, py + size, colour)
+        }
+    }
+    gui.clip_reset()
+}
+
 fn draw_particles(app: App, s: Skin) {
-    // Sparks are board effects, so they stop at the frame instead of drifting
-    // over the score cards.
-    gui.clip(board_x(), board_y(), board_px(), board_px())
+    // Sparks share the board's world, so they take the same shake offset and
+    // stop at the frame's small spill instead of drifting over the score cards.
+    let dx = shake_dx(app)
+    let dy = shake_dy(app)
+    gui.clip(board_x() + dx - fx_spill(), board_y() + dy - fx_spill(), board_px() + fx_spill() * 2, board_px() + fx_spill() * 2)
     for p in app.particles {
         let age = p.life - p.ticks
         let colour = lerp_colour(p.colour, s.bg, age * 100 / p.life)
-        let px = p.x / 10
-        let py = p.y / 10
+        let px = p.x / 10 + dx
+        let py = p.y / 10 + dy
         if p.size >= 4 {
             // Bigger sparks are diamonds with a soft halo, so a clear leaves
             // glints rather than plain squares.
@@ -2186,8 +2850,11 @@ fn draw(app: App) {
     }
     draw_header(app, s)
     draw_board(app, s)
+    draw_bursts(app, s)
+    draw_shards(app, s)
     draw_particles(app, s)
     draw_floats(app, s)
+    draw_banner(app, s)
     draw_left(app, s)
     draw_right(app, s)
     draw_status(app, s)
@@ -2278,7 +2945,7 @@ fn bool_text(value: Bool) -> String {
 
 fn state_line(app: App) -> String {
     let game = app.game
-    return "gemstorm: screen=${screen_name(app.screen)} seed=${app.seed} phase=${game.phase} score=${game.score} moves=${game.moves_left} spent=${game.moves_spent} cleared=${game.cleared} specials=${game.specials_made} combo=${game.best_combo} power=${game.power} rejected=${game.rejected} anim=${app.anim.ticks} drag=${app.drag} axis=${app.drag_axis} gx=${app.drag_x} gy=${app.drag_y} hash=${board_hash(game.board)}"
+    return "gemstorm: screen=${screen_name(app.screen)} seed=${app.seed} phase=${game.phase} score=${game.score} moves=${game.moves_left} spent=${game.moves_spent} cleared=${game.cleared} specials=${game.specials_made} combo=${game.best_combo} power=${game.power} rejected=${game.rejected} anim=${app.anim.ticks} drag=${app.drag} axis=${app.drag_axis} gx=${app.drag_x} gy=${app.drag_y} sparks=${app.particles.len()} bursts=${app.bursts.len()} shards=${app.shards.len()} shake=${app.shake} flash=${app.flash} banner=${app.banner} hash=${board_hash(game.board)}"
 }
 
 // Hint-driven play, used for the soak and the determinism check: every move is
@@ -2421,6 +3088,48 @@ fn scenario_app(name: String) -> App {
         }
         var i = 0
         while i < 8 {
+            app = app_step(app)
+            i = i + 1
+        }
+        return app
+    }
+    if name == "blast" {
+        // A real clear, frozen mid-shatter: fragments in flight, the wavefront
+        // open and the survivors already sinking. The capture proves the whole
+        // outward-then-down beat exists in the frame, not only in the rules.
+        let hint = game_hint(app.game)
+        if hint.len() == 2 {
+            app = app_try_swap(app, hint[0], hint[1])
+        }
+        var i = 0
+        while i < 13 {
+            app = app_step(app)
+            i = i + 1
+        }
+        return app
+    }
+    if name == "settle" {
+        // Frozen while the survivors land: the squash, the dust under the cell
+        // and the last fragments coming down, which is the second half of the
+        // beat a clear has to show.
+        let hint = game_hint(app.game)
+        if hint.len() == 2 {
+            app = app_try_swap(app, hint[0], hint[1])
+        }
+        var i = 0
+        while i < 23 {
+            app = app_step(app)
+            i = i + 1
+        }
+        return app
+    }
+    if name == "storm" {
+        // A storm strike always throws the banner, so it has a fixed label to
+        // assert on while the ring is still expanding.
+        app.game = game_with_power(app.game, 2)
+        app = app_strike(app, board_index(app.game.board, 4, 4))
+        var i = 0
+        while i < 3 {
             app = app_step(app)
             i = i + 1
         }
