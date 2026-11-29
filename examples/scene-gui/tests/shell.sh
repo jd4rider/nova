@@ -771,7 +771,27 @@ echo "$SCRIPT_UNDO"
 echo "$SCRIPT_UNDO" | grep -q "script_caret=4 script_anchor=4 script_selected=0"
 grep -q "^# 3D component script:" "$SCRIPT_UNDO_FILE" || { echo "shell: script undo did not restore the source" >&2; exit 1; }
 if grep -q "^# 3ZD" "$SCRIPT_UNDO_FILE"; then echo "shell: script undo left the typed edit in place" >&2; exit 1; fi
+# The Script view belongs to the open scene, not to the selected asset: two
+# scripts in one document both appear in the header, the hierarchy selection
+# does not replace the edited file, and a pill switches it (Godot's editor).
+SCENE_SCRIPTS=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_ATTACH="Crate 1" NOVA_SCENE_ENTITY="Player" NOVA_SCENE_SHOT=target/script-scene.png ./target/nova/scene-gui)
+echo "$SCENE_SCRIPTS"
+echo "$SCENE_SCRIPTS" | grep -q "script_at=1 script_pills=2"
+echo "$SCENE_SCRIPTS" | grep -q "script_lines=17"
+echo "$SCENE_SCRIPTS" | grep -q "tab=script"
+# Picking the first pill edits the Player's script; its `on timer(0.25)` moves
+# the Player one metre four times in one second of Play, while the Crate keeps
+# its own template.
+TIMER_SRC=$(printf 'on timer(0.25)\n  set self.x = self.x + 1\nend')
+SCRIPT_TIMER=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_ATTACH="Crate 1" NOVA_SCENE_ENTITY="Player" NOVA_SCENE_SCRIPT_PICK=0 NOVA_SCENE_SCRIPT_SRC="$TIMER_SRC" NOVA_SCENE_TICKS=60 NOVA_SCENE_SHOT=target/script-timer.png ./target/nova/scene-gui)
+echo "$SCRIPT_TIMER"
+echo "$SCRIPT_TIMER" | grep -q "step=60"
+echo "$SCRIPT_TIMER" | grep -q "position=4.00, 1.40, 1.00"
+echo "$SCRIPT_TIMER" | grep -q "script_at=0"
+echo "$SCRIPT_TIMER" | grep -q "script_lines=3"
+echo "$SCRIPT_TIMER" | grep -q "script_ok=1"
 echo "shell: Script view caret, selection, drag and undo behaved"
+echo "shell: the Script view belonged to the scene and ran a timer signal"
 
 # Syntax highlighting, completion and Vim mode (ENG-06.003). The same source is
 # captured with colouring off and on, `se` shows a completion list that Tab
