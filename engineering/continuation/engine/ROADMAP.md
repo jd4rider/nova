@@ -15,7 +15,7 @@ never a session.
 | ENG-03 | Scene and asset system | partial | deterministic `nova-scene 5` save/reopen with camera, collider, sprite, stable entity ids, scene id, atlas path and NovaScript blocks verified, plus a save prompt before destructive replacement; no prefab references yet |
 | ENG-04 | Editor shell | partial | Unity-first layout with Godot-style scene tabs (one document per tab, per-document World/selection/camera/history/scripts), editable inspector with undo/redo, persisted panel sizes/visibility, working toolbar/menu/drag tools, Scene camera orbit on right-drag, middle-drag pan and wheel zoom, gizmo handles, local/world space, grouped undo, Scene save/open, a camera component and a Script view with caret/selection/scrolling verified; free docking and tab reordering remain |
 | ENG-05 | 2D vertical slice | partial | Studio's orthographic 2D workspace, `nova-tiles 1` tilemap scene, static/dynamic 2D collision, XY move plane and `nova-atlas 1` sprite-sheet cell drawing verified; no tile painting or standalone export pipeline yet |
-| ENG-06 | Shared scripting ABI | partial | NovaScript compiler and VM with Godot lifecycle sections, per-entity statics, `self.*` bindings, a Script view with caret/selection/scrolling and per-scene-kind templates verified; no reflected properties, functions, arrays or signal hooks yet |
+| ENG-06 | Shared scripting ABI | partial | NovaScript compiler and VM with Godot lifecycle sections, per-entity statics, `self.*` bindings, tagged number/string/array values, `fn` functions with recursion, `break`/`continue`, maths builtins, a Script view with caret/selection/drag-select/scroll and per-scene-kind templates verified; no reflected properties or signal hooks yet |
 | ENG-07 | Compiled Nova scripting | planned | gameplay component runs in editor and export |
 | ENG-08 | NovaScript core | planned | parser/VM with diagnostics and tests |
 | ENG-09 | Visual scripting core | planned | graph compiles and runs headlessly |
@@ -94,7 +94,10 @@ scene-owned atlas path, `nova-scene 5` and a save prompt. ENG-04.009 turns
 every scene into a tab with its own World, selection, camera, history and
 scripts, and ENG-06.001 adds the NovaScript compiler, VM, lifecycle sections,
 per-scene-kind templates and the Script view. ENG-06.002 turns that view into
-a real editor with caret, ⇧ selection, ⌘A, click placement, PageUp/PageDown and
-wheel scrolling. Next is a richer NovaScript (functions, arrays, strings,
-`break`/`continue`, trig, signal-style hooks), then prefabs and tile painting.
+a real editor with caret, ⇧ selection, drag-select, ⌘A, click placement,
+PageUp/PageDown and wheel scrolling. ENG-06.004 gives the language tagged
+values, so scripts now carry strings and arrays and define `fn` functions with
+parameters, locals, returns and recursion, plus `break`/`continue` and maths
+builtins. Next are signal-style hooks (area entered, timer), prefab references
+and overrides on top of Instance Scene, and tile painting.
 Editor panels must be built against real runtime APIs; no mock state.

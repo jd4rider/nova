@@ -314,7 +314,13 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   out of the saved scene, backspaces a one-character selection to
   `# 3 component script:`, and replaces the template with a 77-line buffer to
   require `script_line=76` with a non-zero scroll; ⌘A returns `scroll=0`, and
-  the wheel at `-120` gives `scroll=6`. Installed as Studio 0.16.0.
+  the wheel at `-120` gives `scroll=6`. A left press-drag-release in the text
+  area extends the selection from the press to the release through the live
+  drag path (`script_caret=141 script_anchor=111 script_selected=30` at
+  `4:10`, with the crop changing), and ⌘Z after typing restores the template
+  into a saved scene (`script_caret=4 script_selected=0`, `# 3D component
+  script:` back, no `# 3ZD`). Installed as Studio 0.16.0; drag-select and the
+  script-undo acceptance shipped in 0.17.0.
 - **ENG-06.003 — Syntax highlighting, completion, script undo and Vim mode.**
   DONE. The Script view draws each line as coloured runs: keywords (`on`, `if`,
   `else`, `end`, `set`, `let`, `while`, `print`) purple, lifecycle names
@@ -333,6 +339,28 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   `16:13`, `g,g` at `0:0`, `x` making `script_ok=0` with `undo=1/1`, `u`
   restoring `script_ok=1` with `undo=0/1`, `dd` leaving 16 lines and `i Z Esc`
   returning to NORMAL. Installed as Studio 0.17.0.
+- **ENG-06.004 — NovaScript functions, arrays, strings and builtins.**
+  DONE. Values are tagged, so a variable holds a number (Q16.16), an interned
+  string or an array reference. `fn name(a, b)` … `end` compiles a body past
+  `code_end`; a prescan lets calls precede declarations, calls run on frames
+  that hold parameters and locals, `return` carries any value, arity is
+  checked at compile time and recursion is cut off at 32 frames with `call
+  depth exceeded`. Strings are immutable with literals and escapes, `+`
+  concatenation, `==`/`!=`, `len`, `print` and `str(number)`. Arrays are
+  reference values with literals `[1, 2]`, `a[i]` reads, `a[i] = x` writes,
+  `len` and `push`; counts cross the boundary as Q16.16 and an index must be a
+  whole Q16.16 number, otherwise the script fails with `array index out of
+  range`. `while` gained `break`/`continue`, and `sqrt abs min max sin cos tan
+  floor round` are expressions (trig takes Q16.16 radians). Acceptance:
+  engine suite `57 passed, 0 failed`, including
+  `::novascript_functions_arrays_strings_and_builtins` (parameters, a local,
+  `5! = 120`, call-depth cut-off, array literal/write/push/len `9/4/5`,
+  string concat/len/equality with `print runner 2.00`, break/continue summing
+  `12` and sin+cos at 0) and `::novascript_rejects_bad_v2_scripts` (arity,
+  unknown function, builtin shadowing, duplicate and unclosed `fn`, `return`
+  outside a function, unterminated string, a string pushed into an array, a
+  string stored into a binding, out-of-range index and indexing a number).
+  Studio 0.17.0 runs the same VM unchanged.
 - **ENG-04.011 — Scenes of anything: open, save and instance any entity.**
   DONE. Every hierarchy row is a scene document: double-clicking it, or
   right-click > Open Scene, opens a tab containing that entity with every

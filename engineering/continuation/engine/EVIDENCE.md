@@ -1251,3 +1251,36 @@ $ echo $?
 Studio 0.17.0 installed; `codesign --verify --strict` clean. The new groups run
 through `handle_key`/`handle_text`/`handle_mouse_down_button` and the real
 context-menu hit test; the env hooks only supply the specs.
+
+## ENG-06.004 — NovaScript values, functions and builtins (2026-11-29)
+
+```
+$ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test novascript
+6 passed, 0 failed
+$ ../../examples/nova-tool/target/nova/nova-tool test
+57 passed, 0 failed
+$ cd ../scene-gui && sh tests/shell.sh
+...
+shell: Script view caret, selection, drag and undo behaved
+...
+$ echo $?
+0
+```
+
+| Case | Required |
+|---|---|
+| `fn speed(dir, scale)` called twice on tick | 1 function, `self.vx=2`, `self.vy=-3` |
+| recursive `f(5)` = `5!` | `self.sx=120` |
+| `fn f(n)` returning `f(n + 1)` | script fails with `call depth exceeded` |
+| array literal, `items[1] = 9`, `push`, `len`, `items[0] + items[3]` | `self.x=9 self.y=4 self.z=5` |
+| string concat, `len`, `==`, `print name + " " + str(2)` | log `runner 2.00`, `self.x=6`, `self.y=1` |
+| `while` over 1..5 skipping 3, stopping before 6 | `self.z=12` |
+| `sin(0) + cos(0)` | `1` within two Q16.16 units |
+| 12 malformed v2 scripts | each rejected, with its own message |
+| press-drag `2,2` → `10,4` in the Script view | `script_caret=141 script_anchor=111 script_selected=30` at `4:10`, crop differs from no selection |
+| type `Z` at caret, ⌘Z, save | `script_caret=4 script_selected=0`; saved scene has `# 3D component script:` and no `# 3ZD` |
+
+Studio 0.17.0 was reinstalled from the same tree. The language lives in
+`libraries/nova-engine/src/script.nova` and the Studio only supplies source,
+so the Play path needs no Studio change; the two editor rows drive the real
+`handle_mouse_down`/`handle_drag`/`handle_mouse_up` and `handle_key` paths.
