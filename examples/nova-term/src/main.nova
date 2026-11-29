@@ -12,16 +12,21 @@ import "../../../libraries/nova-term/src/term.nova" as vt
 //   NOVA_TERM_SHOT   write the first frame to a PNG and exit
 //   NOVA_TERM_SCRIPT run a scripted UI test, then exit
 
-fn tab_height() -> Int {
-    return 46
-}
-
 fn status_height() -> Int {
     return 26
 }
 
 fn max_tabs() -> Int {
     return 8
+}
+
+fn sidebar_width() -> Int {
+    return 236
+}
+
+// Room above the grid for the traffic lights and the collapsed-sidebar chip.
+fn top_inset() -> Int {
+    return 30
 }
 
 struct Tab {
@@ -37,6 +42,8 @@ struct App {
     tabs: List<Tab>,
     active: Int,
     theme: gui.Theme,
+    sidebar: Bool,
+    cwd_at: Int,
     theme_name: String,
     palette: vt.Palette,
     size: Int,
@@ -68,6 +75,31 @@ fn palette_for(name: String) -> vt.Palette {
     return vt.tm_palette_dark()
 }
 
+// Where a new session starts: the active session's live directory, falling
+// back to NOVA_TERM_ROOT, HOME, then the launch directory. Reading the child's
+// cwd from the kernel means this works with any prompt.
+fn active_cwd(app: App) -> String {
+    if app.tabs.len() > 0 && app.active >= 0 && app.active < app.tabs.len() {
+        let tab = app.tabs[app.active]
+        let live = gui.pty_cwd(tab.slot)
+        if live.len() > 0 {
+            return live
+        }
+        if tab.cwd.len() > 0 {
+            return tab.cwd
+        }
+    }
+    let root = gui.env("NOVA_TERM_ROOT")
+    if root.len() > 0 {
+        return root
+    }
+    let home = gui.env("HOME")
+    if home.len() > 0 {
+        return home
+    }
+    return gui.cwd()
+}
+
 fn default_shell() -> String {
     let env_shell = gui.env("SHELL")
     if env_shell.len() > 0 {
@@ -84,22 +116,25 @@ fn grid_pad_y() -> Int {
     return 14
 }
 
-// The traffic lights are AppKit's own buttons; reserve their corner instead of
-// painting a tab underneath them.
-fn traffic_inset() -> Int {
-    return 92
+// A collapsed sidebar takes no width; only its open/close chip stays on the
+// top strip, so content can use the whole window.
+fn side_w(app: App) -> Int {
+    if app.sidebar {
+        return sidebar_width()
+    }
+    return 0
 }
 
-fn grid_origin_x() -> Int {
-    return grid_pad_x() + 14
+fn grid_origin_x(app: App) -> Int {
+    return side_w(app) + grid_pad_x() + 14
 }
 
 fn grid_origin_y() -> Int {
-    return tab_height() + grid_pad_y()
+    return top_inset() + grid_pad_y()
 }
 
 fn grid_cols(app: App) -> Int {
-    let cols = (gui.width() - grid_origin_x() - grid_pad_x()) / gui.advance(app.size)
+    let cols = (gui.width() - grid_origin_x(app) - grid_pad_x()) / gui.advance(app.size)
     if cols < 20 {
         return 20
     }
@@ -107,30 +142,44 @@ fn grid_cols(app: App) -> Int {
 }
 
 fn grid_rows(app: App) -> Int {
-    let rows = (gui.height() - tab_height() - status_height() - grid_pad_y() * 2) / vt.tm_cell_height(app.size)
+    let rows = (gui.height() - grid_origin_y() - status_height() - grid_pad_y()) / vt.tm_cell_height(app.size)
     if rows < 4 {
         return 4
     }
     return rows
 }
 
+fn session_row_y(index: Int) -> Int {
+    return 74 + index * 52
+}
+
+fn new_session_y() -> Int {
+    return gui.height() - status_height() - 50
+}
+
 // ---------- tabs ----------
+
+// A slot belongs to the tab that opened it until that tab closes, even after
+// its shell exits. Reusing a dead tab's slot would give two tabs one pty: they
+// would race for the same output and one close would kill the other.
+fn slot_owned(app: App, slot: Int) -> Bool {
+    for tab in app.tabs {
+        if tab.slot == slot {
+            return true
+        }
+    }
+    return false
+}
 
 fn free_slot(app: App) -> Int {
     var slot = 0
     while slot < max_tabs() {
-        var used = false
-        for tab in app.tabs {
-            if tab.slot == slot && gui.pty_running(tab.slot) {
-                used = true
-            }
-        }
-        if !used {
+        if !slot_owned(app, slot) {
             return slot
         }
         slot = slot + 1
     }
-    return 0
+    return 0 - 1
 }
 
 fn spawn(app: App) -> App {
@@ -140,16 +189,14 @@ fn spawn(app: App) -> App {
         return app
     }
     let slot = free_slot(app)
+    if slot < 0 {
+        app.message = "close a session to open another"
+        return app
+    }
     let cols = grid_cols(app)
     let rows = grid_rows(app)
     var tabs = app.tabs
-    var working = gui.env("NOVA_TERM_ROOT")
-    if working.len() == 0 {
-        working = gui.env("HOME")
-    }
-    if working.len() == 0 {
-        working = gui.cwd()
-    }
+    let working = active_cwd(app)
     tabs.push(Tab {
         slot: slot,
         title: "shell",
@@ -272,6 +319,32 @@ fn poll(app: App) -> App {
     return app
 }
 
+// Refresh the directory each session shows. `cd` happens inside the shell, so
+// the app reads the process cwd rather than assuming the spawn directory. A
+// quarter-second cadence keeps this off the per-frame path.
+fn sync_cwd(app: App) -> App {
+    let now = gui.now()
+    if now - app.cwd_at < 250 {
+        return app
+    }
+    var fresh = app
+    fresh.cwd_at = now
+    var tabs = fresh.tabs
+    var i = 0
+    while i < tabs.len() {
+        var tab = tabs[i]
+        let live = gui.pty_cwd(tab.slot)
+        if live.len() > 0 && live != tab.cwd {
+            tab.cwd = live
+            tabs[i] = tab
+            fresh.needs_draw = true
+        }
+        i = i + 1
+    }
+    fresh.tabs = tabs
+    return fresh
+}
+
 fn sync_size(app: App) -> App {
     let cols = grid_cols(app)
     let rows = grid_rows(app)
@@ -312,66 +385,82 @@ fn elide(text: String, size: Int, max_w: Int) -> String {
     return out + "…"
 }
 
-fn tab_width_of(title: String) -> Int {
-    return gui.max(gui.text_width(title, 12) + 62, 132)
+fn short_cwd(path: String) -> String {
+    let home = gui.env("HOME")
+    if home.len() > 0 && path.starts_with(home) {
+        let chars = path.chars()
+        return "~" + vt.tm_slice_join(chars, home.chars().len(), chars.len())
+    }
+    return path
 }
 
-fn draw_tab_bar(app: App) {
+// Sessions live in a left rail, not a top strip: every session can show its
+// title, directory and running state, and the rail collapses to nothing.
+fn draw_sidebar(app: App) {
     let theme = app.theme
-    let window_w = gui.width()
+    let bottom = gui.height() - status_height()
+    if !app.sidebar {
+        /* Keep clear of AppKit's traffic lights, which own the left corner. */
+        gui.round_rect(92, 7, 32, 24, 7, theme.elevated)
+        gui.text(102, 9, "≡", 14, theme.muted)
+        return
+    }
+    let w = sidebar_width()
+    gui.rect(0, 0, w, bottom, theme.panel)
+    gui.line(w - 1, 0, w - 1, bottom, theme.border)
     gui.place_traffic_lights(23)
-    gui.rect(0, 0, window_w, tab_height(), theme.panel)
-    gui.line(0, tab_height() - 1, window_w, tab_height() - 1, theme.border)
-    var x = traffic_inset()
+    gui.round_rect(w - 34, 8, 22, 22, 6, theme.elevated)
+    gui.text(w - 28, 10, "‹", 14, theme.muted)
+    gui.text(16, 50, "SESSIONS", 10, theme.faint)
     var i = 0
     while i < app.tabs.len() {
         let tab = app.tabs[i]
-        let tab_w = tab_width_of(tab.title)
+        let y = session_row_y(i)
         if i == app.active {
-            gui.round_rect(x, 8, tab_w, 30, 8, theme.bg)
-            gui.rect(x + 12, tab_height() - 3, tab_w - 24, 2, theme.accent)
+            gui.round_rect(8, y, w - 16, 46, 8, theme.elevated)
+            gui.rect(8, y + 10, 2, 26, theme.accent)
+        }
+        if gui.pty_running(tab.slot) {
+            gui.rect(22, y + 11, 7, 7, theme.green)
         } else {
-            gui.round_rect(x, 9, tab_w, 28, 8, theme.elevated)
+            gui.rect(22, y + 11, 7, 7, theme.faint)
         }
         var color = theme.muted
         if i == app.active {
             color = theme.fg_bright
         }
-        if gui.pty_running(tab.slot) {
-            gui.rect(x + 14, 21, 6, 6, theme.green)
-        } else {
-            gui.rect(x + 14, 21, 6, 6, theme.faint)
+        gui.text(38, y + 7, elide(tab.title, 12, w - 80), 12, color)
+        gui.text(38, y + 26, elide(short_cwd(tab.cwd), 10, w - 80), 10, theme.faint)
+        if i == app.active {
+            gui.text(w - 26, y + 7, "✕", 11, theme.faint)
         }
-        gui.text(x + 28, 15, elide(tab.title, 12, tab_w - 66), 12, color)
-        gui.text(x + tab_w - 24, 15, "✕", 11, theme.faint)
-        x = x + tab_w + 8
         i = i + 1
     }
-    gui.round_rect(x + 4, 11, 24, 24, 8, theme.elevated)
-    gui.text(x + 11, 14, "+", 13, theme.muted)
-    if x + 44 < window_w - 220 {
-        gui.text(window_w - 168, 16, "⌘T new   ⌘K palette", 11, theme.faint)
-    }
+    let ny = new_session_y()
+    gui.round_rect(8, ny, w - 16, 34, 8, theme.elevated)
+    gui.text(20, ny + 9, "+  New session", 12, theme.muted)
+    gui.text(w - 62, ny + 11, "⌘T", 10, theme.faint)
 }
 
 fn draw_grid(app: App) {
     let pal = app.palette
-    let top = tab_height()
+    let top = top_inset()
     let window_w = gui.width()
     let pad_x = grid_pad_x()
-    let content_h = gui.height() - tab_height() - status_height() - grid_pad_y() * 2
+    let origin_x = grid_origin_x(app)
+    let content_h = gui.height() - grid_origin_y() - status_height() - grid_pad_y()
     gui.rect(0, top, window_w, gui.height() - top - status_height(), pal.bg)
     if app.tabs.len() == 0 || app.active < 0 || app.active >= app.tabs.len() {
         return
     }
     let tab = app.tabs[app.active]
-    let grid_x = grid_origin_x()
+    let grid_x = origin_x
     let grid_y = grid_origin_y()
     vt.tm_draw(tab.term, grid_x, grid_y, window_w - grid_x - pad_x, content_h, app.size, pal)
     if app.has_sel {
         vt.tm_draw_selection(tab.term, grid_x, grid_y, app.size, pal, app.sel_r0, app.sel_c0, app.sel_r1, app.sel_c1)
     }
-    vt.tm_draw_rail(tab.term, pad_x, grid_y, content_h, app.size, pal)
+    vt.tm_draw_rail(tab.term, origin_x - pad_x, grid_y, content_h, app.size, pal)
     var i = 0
     while i < app.hits.len() {
         let row = app.hits[i] - (vt.tm_total_lines(tab.term) - vt.tm_rows(tab.term) - vt.tm_view(tab.term))
@@ -381,10 +470,40 @@ fn draw_grid(app: App) {
             if i == app.hit_at {
                 color = pal.cursor
             }
-            gui.rect(pad_x - 6, y, 3, vt.tm_cell_height(app.size), color)
+            gui.rect(origin_x - pad_x - 6, y, 3, vt.tm_cell_height(app.size), color)
         }
         i = i + 1
     }
+    draw_suggestion(app)
+}
+
+// Warp-style autosuggestion: the rest of a command from this session's
+// history, painted faint after the cursor. It is only a hint; nothing is sent
+// until the right arrow accepts it.
+fn draw_suggestion(app: App) {
+    let hint = suggestion(app)
+    if hint.len() == 0 {
+        return
+    }
+    let term = app.tabs[app.active].term
+    let input = typed_prefix(app)
+    let cx = vt.tm_cursor_x(term)
+    let cy = vt.tm_cursor_y(term)
+    let chars = hint.chars()
+    let rest = vt.tm_slice_join(chars, input.chars().len(), chars.len())
+    if rest.len() == 0 {
+        return
+    }
+    let cw = gui.advance(app.size)
+    let ch = vt.tm_cell_height(app.size)
+    let gx = grid_origin_x(app) + (cx + 1) * cw
+    let available = grid_origin_x(app) + grid_cols(app) * cw - gx
+    if available <= cw {
+        return
+    }
+    gui.clip(grid_origin_x(app), grid_origin_y() + cy * ch, grid_cols(app) * cw, ch)
+    gui.mono(gx, grid_origin_y() + cy * ch + 2, elide(rest, app.size, available), app.size, app.theme.faint)
+    gui.clip_reset()
 }
 
 fn draw_status(app: App) {
@@ -398,7 +517,7 @@ fn draw_status(app: App) {
     var left = 116
     if app.tabs.len() > 0 && app.active >= 0 && app.active < app.tabs.len() {
         let tab = app.tabs[app.active]
-        let where = elide(tab.cwd, 11, 300)
+        let where = elide(short_cwd(tab.cwd), 11, 300)
         gui.text(left, y + 6, where, 11, theme.muted)
         left = left + gui.text_width(where, 11) + 16
     }
@@ -406,17 +525,30 @@ fn draw_status(app: App) {
     left = left + gui.text_width(app.theme_name, 11) + 16
     gui.text(left, y + 6, elide(gui.mono_font(), 11, 220), 11, theme.muted)
     let dims = grid_cols(app)
-    let size_text = "${app.tabs.len()} tabs  ${dims}x${grid_rows(app)}  ${app.size}pt"
+    var count_text = "${app.tabs.len()} sessions"
+    if app.tabs.len() == 1 {
+        count_text = "1 session"
+    }
+    let size_text = count_text + "  ${dims}x${grid_rows(app)}  ${app.size}pt"
     gui.text(window_w - gui.text_width(size_text, 11) - 14, y + 6, size_text, 11, theme.muted)
     if app.message.len() > 0 {
         gui.text(window_w - 380, y + 6, elide(app.message, 11, 240), 11, theme.accent)
     }
 }
 
+fn draw_suggestion_hint(app: App) {
+    if suggestion(app).len() == 0 {
+        return
+    }
+    let y = gui.height() - status_height()
+    gui.text(side_w(app) + 24, y + 6, "→ accept suggestion", 10, app.theme.faint)
+}
+
 fn commands() -> List<Command> {
     var list: List<Command> = []
-    list.push(Command { id: "new", label: "New tab", hint: "⌘T" })
-    list.push(Command { id: "close", label: "Close tab", hint: "⌘W" })
+    list.push(Command { id: "new", label: "New session", hint: "⌘T" })
+    list.push(Command { id: "close", label: "Close session", hint: "⌘W" })
+    list.push(Command { id: "sidebar", label: "Toggle sidebar", hint: "⌘B" })
     list.push(Command { id: "clear", label: "Clear screen", hint: "⌘L" })
     list.push(Command { id: "copy", label: "Copy screen", hint: "⌘C" })
     list.push(Command { id: "paste", label: "Paste clipboard", hint: "⌘V" })
@@ -457,7 +589,11 @@ fn run_command(app: App, id: String) -> App {
     if id == "close" {
         return close_active(app)
     }
-    if app.tabs.len() == 0 {
+    if id == "sidebar" {
+        app.sidebar = !app.sidebar
+        return app
+    }
+    if app.tabs.len() == 0 || app.active < 0 || app.active >= app.tabs.len() {
         return app
     }
     if id == "clear" {
@@ -558,12 +694,13 @@ fn draw(app: App) {
     let theme = app.theme
     gui.clear(theme.bg)
     draw_grid(app)
-    draw_tab_bar(app)
+    draw_sidebar(app)
     draw_status(app)
+    draw_suggestion_hint(app)
     if app.overlay.len() > 0 {
         draw_overlay(app)
     }
-    gui.line(0, tab_height() - 1, gui.width(), tab_height() - 1, theme.border)
+    gui.line(side_w(app), top_inset() - 1, gui.width(), top_inset() - 1, theme.border)
 }
 
 // ---------- input ----------
@@ -577,6 +714,100 @@ fn search(app: App) -> App {
     }
     app.hits = vt.tm_find(app.tabs[app.active].term, app.field)
     app.message = "${app.hits.len()}" + " matches for " + app.field
+    return app
+}
+
+// Where the typed command starts on the cursor line: just past the last prompt
+// marker Nova recognises ($, %, >, ❯ or #). Returns -1 when there is none.
+fn prompt_input_start(chars: List<String>, cursor: Int) -> Int {
+    var start = 0 - 1
+    var i = 0
+    while i + 1 < chars.len() && i + 1 < cursor {
+        let ch = chars[i]
+        let next = chars[i + 1]
+        if next == " " && (ch == "$" || ch == "%" || ch == ">" || ch == "❯" || ch == "#") {
+            start = i + 2
+        }
+        i = i + 1
+    }
+    return start
+}
+
+fn typed_prefix(app: App) -> String {
+    if app.tabs.len() == 0 || app.active < 0 || app.active >= app.tabs.len() {
+        return ""
+    }
+    let term = app.tabs[app.active].term
+    let cy = vt.tm_cursor_y(term)
+    let cx = vt.tm_cursor_x(term)
+    let line = vt.tm_row_string(term, cy)
+    let chars = line.chars()
+    if cx > chars.len() {
+        return ""
+    }
+    let start = prompt_input_start(chars, cx)
+    if start < 0 || start >= cx {
+        return ""
+    }
+    let input = vt.tm_slice_join(chars, start, cx)
+    if input.len() < 2 || input.starts_with(" ") {
+        return ""
+    }
+    return input
+}
+
+// A completion is only offered at a live prompt on the last row, never over a
+// full-screen program, a scrolled view or a text selection.
+fn suggestion(app: App) -> String {
+    if app.tabs.len() == 0 || app.active < 0 || app.active >= app.tabs.len() {
+        return ""
+    }
+    if app.overlay.len() > 0 || app.has_sel {
+        return ""
+    }
+    let term = app.tabs[app.active].term
+    if vt.tm_alt_on(term) || vt.tm_view(term) != 0 {
+        return ""
+    }
+    if vt.tm_last_content_row(term) > vt.tm_cursor_y(term) {
+        return ""
+    }
+    let input = typed_prefix(app)
+    if input.len() == 0 {
+        return ""
+    }
+    for command in vt.tm_history_commands(term) {
+        if command.len() > input.len() && command.starts_with(input) {
+            return command
+        }
+    }
+    return ""
+}
+
+// The bytes the suggestion adds beyond what is already typed.
+fn suggestion_rest(app: App) -> String {
+    let command = suggestion(app)
+    if command.len() == 0 {
+        return ""
+    }
+    let input = typed_prefix(app)
+    let chars = command.chars()
+    return vt.tm_slice_join(chars, input.chars().len(), chars.len())
+}
+
+fn accept_suggestion(app: App) -> App {
+    var app = app
+    if app.tabs.len() == 0 || app.active < 0 || app.active >= app.tabs.len() {
+        return app
+    }
+    let rest = suggestion_rest(app)
+    if rest.len() > 0 {
+        gui.pty_write_text(app.tabs[app.active].slot, rest)
+        app.has_sel = false
+        app.selecting = false
+        app = set_term(app, app.active, vt.tm_scroll_bottom(app.tabs[app.active].term))
+        app.needs_draw = true
+    }
     return app
 }
 
@@ -658,6 +889,11 @@ fn key(app: App, code: Int, mods: Int) -> App {
         if code == 119 {
             return close_active(app)
         }
+        if code == 98 {
+            app.sidebar = !app.sidebar
+            app.needs_draw = true
+            return app
+        }
         if code == 107 {
             app.overlay = "palette"
             app.field = ""
@@ -703,7 +939,10 @@ fn key(app: App, code: Int, mods: Int) -> App {
     if app.tabs.len() == 0 {
         return app
     }
-    let bytes = vt.tm_key_text(code, mods)
+    if code == gui.key_right() && suggestion(app).len() > 0 {
+        return accept_suggestion(app)
+    }
+    let bytes = vt.tm_key_text(app.tabs[app.active].term, code, mods)
     if bytes.len() > 0 {
         app.has_sel = false
         app.selecting = false
@@ -720,6 +959,12 @@ fn selected_text(app: App) -> String {
     return vt.tm_selection_text(app.tabs[app.active].term, app.sel_r0, app.sel_c0, app.sel_r1, app.sel_c1)
 }
 
+fn cell_point(app: App, row: Int, col: Int) -> (Int, Int) {
+    let cw = gui.advance(app.size)
+    let ch = vt.tm_cell_height(app.size)
+    return (grid_origin_x(app) + col * cw + cw / 2, grid_origin_y() + row * ch + ch / 2)
+}
+
 // Maps a point to a screen cell, or (-1, -1) outside the grid.
 fn grid_hit(app: App, mx: Int, my: Int) -> (Int, Int) {
     let cw = gui.advance(app.size)
@@ -727,7 +972,7 @@ fn grid_hit(app: App, mx: Int, my: Int) -> (Int, Int) {
     if cw <= 0 || ch <= 0 || app.tabs.len() == 0 {
         return (0 - 1, 0 - 1)
     }
-    let x = mx - grid_origin_x()
+    let x = mx - grid_origin_x(app)
     let y = my - grid_origin_y()
     if x < 0 || y < 0 {
         return (0 - 1, 0 - 1)
@@ -839,34 +1084,48 @@ fn mouse_press(app: App, mx: Int, my: Int, count: Int, mods: Int) -> App {
         app.needs_draw = true
         return app
     }
-    if my < tab_height() {
-        var x = traffic_inset()
+    let bottom = gui.height() - status_height()
+    if app.sidebar && mx < sidebar_width() && my < bottom {
+        app.needs_draw = true
+        if mx >= sidebar_width() - 34 && mx < sidebar_width() - 12 && my >= 8 && my < 30 {
+            app.sidebar = false
+            return app
+        }
+        if my >= new_session_y() && my < new_session_y() + 34 {
+            return spawn(app)
+        }
         var i = 0
         while i < app.tabs.len() {
-            let width = tab_width_of(app.tabs[i].title)
-            if mx >= x && mx < x + width {
-                if mx > x + width - 30 {
+            let y = session_row_y(i)
+            if my >= y && my < y + 46 {
+                if i == app.active && mx > sidebar_width() - 34 {
                     app.active = i
                     return close_active(app)
                 }
                 app = select_tab(app, i)
                 app.has_sel = false
                 app.selecting = false
-                app.needs_draw = true
                 return app
             }
-            x = x + width + 8
             i = i + 1
-        }
-        if mx >= x + 4 && mx < x + 28 && my >= 11 && my < 35 {
-            return spawn(app)
         }
         if !app.scripting {
             gui.begin_window_drag()
         }
         return app
     }
-    if my >= gui.height() - status_height() {
+    if !app.sidebar && mx >= 92 && mx < 124 && my >= 7 && my < 31 {
+        app.sidebar = true
+        app.needs_draw = true
+        return app
+    }
+    if my < grid_origin_y() {
+        if !app.scripting {
+            gui.begin_window_drag()
+        }
+        return app
+    }
+    if my >= bottom {
         return app
     }
     let hit = grid_hit(app, mx, my)
@@ -1130,6 +1389,30 @@ fn run_script(app: App, path: String) -> App {
             if cmd == "newtab" {
                 app = spawn(app)
             }
+            if cmd == "sidebar" {
+                app.sidebar = !app.sidebar
+            }
+            if cmd == "shiftenter" {
+                if app.tabs.len() > 0 {
+                    let bytes = vt.tm_key_text(app.tabs[app.active].term, gui.key_enter(), 2)
+                    gui.pty_write_text(app.tabs[app.active].slot, bytes)
+                }
+            }
+            if cmd == "right" {
+                app = key(app, gui.key_right(), 0)
+            }
+            if cmd == "clickcell" && words.len() >= 3 {
+                let point = cell_point(app, to_int(words[1]), to_int(words[2]))
+                app = mouse_press(app, point.0, point.1, 1, 0)
+            }
+            if cmd == "dblclickcell" && words.len() >= 3 {
+                let point = cell_point(app, to_int(words[1]), to_int(words[2]))
+                app = mouse_press(app, point.0, point.1, 2, 0)
+            }
+            if cmd == "dragcell" && words.len() >= 3 {
+                let point = cell_point(app, to_int(words[1]), to_int(words[2]))
+                app = drag(app, point.0, point.1, 0)
+            }
             if cmd == "type" && words.len() >= 2 {
                 if app.tabs.len() > 0 {
                     var payload = ""
@@ -1300,6 +1583,54 @@ fn run_script(app: App, path: String) -> App {
             if cmd == "assert_tabs" && words.len() >= 2 {
                 println(truth(app.tabs.len() == to_int(words[1])) + " " + trimmed)
             }
+            if cmd == "assert_active" && words.len() >= 2 {
+                println(truth(app.active == to_int(words[1])) + " " + trimmed)
+            }
+            if cmd == "assert_sidebar" && words.len() >= 2 {
+                var want = false
+                if words[1] == "1" {
+                    want = true
+                }
+                var same = false
+                if app.sidebar && want {
+                    same = true
+                }
+                if !app.sidebar && !want {
+                    same = true
+                }
+                println(truth(same) + " " + trimmed)
+            }
+            if cmd == "suggest" {
+                println("SUGGEST[" + suggestion(app) + "]")
+            }
+            if cmd == "assert_no_suggestion" {
+                println(truth(suggestion(app).len() == 0) + " " + trimmed)
+            }
+            if cmd == "assert_rest" && words.len() >= 2 {
+                println(truth(suggestion_rest(app) == words[1]) + " " + trimmed)
+            }
+            if cmd == "assert_suggestion" && words.len() >= 2 {
+                var want = ""
+                var k = 1
+                while k < words.len() {
+                    if k > 1 {
+                        want = want + " "
+                    }
+                    want = want + words[k]
+                    k = k + 1
+                }
+                println(truth(suggestion(app) == want) + " " + trimmed)
+            }
+            if cmd == "assert_key_hex" && words.len() >= 4 {
+                if app.tabs.len() > 0 {
+                    let bytes = vt.tm_key_text(app.tabs[app.active].term, to_int(words[1]), to_int(words[2]))
+                    var hex = ""
+                    for b in bytes.bytes() {
+                        hex = hex + hex2(b)
+                    }
+                    println(truth(hex == words[3]) + " " + trimmed)
+                }
+            }
             if cmd == "assert_view" && words.len() >= 2 {
                 var view = 0
                 if app.tabs.len() > 0 {
@@ -1351,6 +1682,18 @@ fn run_script(app: App, path: String) -> App {
                 }
                 println(truth(ok) + " " + trimmed)
             }
+            if cmd == "cwdnow" {
+                if app.tabs.len() > 0 {
+                    println("CWD[" + gui.pty_cwd(app.tabs[app.active].slot) + "]")
+                }
+            }
+            if cmd == "assert_tab_cwd_is" && words.len() >= 2 {
+                var ok = false
+                if app.tabs.len() > 0 && app.active >= 0 && app.active < app.tabs.len() {
+                    ok = gui.pty_cwd(app.tabs[app.active].slot) == words[1]
+                }
+                println(truth(ok) + " " + trimmed)
+            }
             if cmd == "assert_lit" {
                 let made = Tab { slot: 3, title: "probe", term: vt.tm_new(20, 4), cols: 20, rows: 4, cwd: "/tmp/probe" }
                 println(truth(made.cwd == "/tmp/probe") + " " + trimmed)
@@ -1388,6 +1731,8 @@ fn main() {
         tabs: [],
         active: 0,
         theme: theme,
+        sidebar: true,
+        cwd_at: 0,
         theme_name: "Dark+",
         palette: vt.tm_palette_dark(),
         size: 13,
@@ -1430,6 +1775,7 @@ fn main() {
         app.quit = true
     }
     while !app.quit {
+        app = sync_cwd(app)
         app = sync_size(app)
         app = poll(app)
         gui.pump()

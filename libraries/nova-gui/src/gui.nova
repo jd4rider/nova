@@ -136,6 +136,7 @@ extern "C" fn nova_pty_write_text(slot: Int, text: String) -> Int
 extern "C" fn nova_pty_resize(slot: Int, cols: Int, rows: Int)
 extern "C" fn nova_pty_clear(slot: Int)
 extern "C" fn nova_pty_status(slot: Int) -> Int
+extern "C" fn nova_pty_cwd(slot: Int) -> String
 extern "C" fn nova_pty_close(slot: Int)
 extern "C" fn nova_gui_mono_font() -> String
 extern "C" fn nova_gui_set_mono_font(family: String) -> Int
@@ -1005,6 +1006,11 @@ fn pty_clear(slot: Int) {
 // Exit code of the slot's last process, or -1 while it is still running.
 fn pty_status(slot: Int) -> Int {
     return nova_pty_status(slot)
+}
+
+// Live working directory of the slot's shell ("" when it is not running).
+fn pty_cwd(slot: Int) -> String {
+    return nova_pty_cwd(slot)
 }
 
 fn pty_close(slot: Int) {

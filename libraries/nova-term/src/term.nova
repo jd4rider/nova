@@ -57,11 +57,13 @@ fn tm_i_mlen() -> Int { return 27 }
 fn tm_i_mcount() -> Int { return 28 }
 fn tm_i_mouse() -> Int { return 29 }
 fn tm_i_mousesgr() -> Int { return 30 }
+fn tm_i_kitty() -> Int { return 31 }
+fn tm_i_mok() -> Int { return 32 }
 
 // 27 is the alternate-screen base row: 0 for the main screen, `rows` for alt.
 fn tm_i_abase() -> Int { return tm_i_mlen() }
 
-fn tm_register_count() -> Int { return 31 }
+fn tm_register_count() -> Int { return 33 }
 fn tm_param_slots() -> Int { return 16 }
 
 // String registers: title, OSC payload, private marker, final byte.
@@ -313,6 +315,8 @@ fn tm_resize(t: Term, width: Int, height: Int) -> Term {
     tm_set_reg(fresh, tm_i_cursor(), tm_reg(t, tm_i_cursor()))
     tm_set_reg(fresh, tm_i_mouse(), tm_reg(t, tm_i_mouse()))
     tm_set_reg(fresh, tm_i_mousesgr(), tm_reg(t, tm_i_mousesgr()))
+    tm_set_reg(fresh, tm_i_kitty(), tm_reg(t, tm_i_kitty()))
+    tm_set_reg(fresh, tm_i_mok(), tm_reg(t, tm_i_mok()))
     tm_set_str(fresh, tm_s_title(), tm_str_reg(t, tm_s_title()))
     tm_set_reg(fresh, tm_i_scount(), tm_reg(t, tm_i_scount()))
     tm_set_reg(fresh, tm_i_shead(), tm_reg(t, tm_i_shead()))
@@ -388,14 +392,69 @@ fn tm_clear_physical(t: Term, slot: Int) {
     }
 }
 
-fn tm_row_text(t: Term, row: Int) -> String {
+fn tm_row_string(t: Term, row: Int) -> String {
     var out = ""
     var col = 0
     while col < tm_cols(t) {
         out = out + tm_cell_at(t, row, col).ch
         col = col + 1
     }
-    return out.trim()
+    return out
+}
+
+fn tm_row_text(t: Term, row: Int) -> String {
+    return tm_row_string(t, row).trim()
+}
+
+// The command a scrollback line holds, or "" when the line does not start with
+// a prompt this terminal recognises. Suggestions and prompt marks share the
+// same heuristic: without shell integration there is no authoritative prompt.
+fn tm_command_of_line(line: String) -> String {
+    let chars = line.chars()
+    if chars.len() < 3 {
+        return ""
+    }
+    if chars[1] == " " && (chars[0] == "$" || chars[0] == "%" || chars[0] == ">" || chars[0] == "❯" || chars[0] == "#") {
+        return tm_slice_join(chars, 2, chars.len())
+    }
+    return ""
+}
+
+// The last row that holds text. A live prompt is the last thing on screen; if
+// output exists below the cursor, the cursor is not at a prompt.
+fn tm_last_content_row(t: Term) -> Int {
+    var row = tm_rows(t) - 1
+    while row >= 0 {
+        if tm_row_text(t, row).len() > 0 {
+            return row
+        }
+        row = row - 1
+    }
+    return 0
+}
+
+// Newest-first commands above the cursor: first the rows still on screen,
+// then the scrollback ring. Scanning both means a fresh window can suggest
+// from what has already been typed, not only after 35 lines scrolled off.
+fn tm_history_commands(t: Term) -> List<String> {
+    var out: List<String> = []
+    var row = tm_reg(t, tm_i_cy()) - 1
+    while row >= 0 {
+        let command = tm_command_of_line(tm_row_text(t, row))
+        if command.len() > 0 {
+            out.push(command)
+        }
+        row = row - 1
+    }
+    var i = tm_reg(t, tm_i_scount()) - 1
+    while i >= 0 {
+        let command = tm_command_of_line(tm_scroll_line(t, i))
+        if command.len() > 0 {
+            out.push(command)
+        }
+        i = i - 1
+    }
+    return out
 }
 
 fn tm_screen_text(t: Term) -> String {
@@ -924,6 +983,10 @@ fn tm_alt_leave(t: Term) {
      * not leave the shell receiving mouse reports. */
     tm_set_reg(t, tm_i_mouse(), 0)
     tm_set_reg(t, tm_i_mousesgr(), 0)
+    /* Key protocols are per-program too. A TUI that exits without popping its
+     * kitty flags must not leave the shell receiving CSI u for every key. */
+    tm_set_reg(t, tm_i_kitty(), 0)
+    tm_set_reg(t, tm_i_mok(), 0)
 }
 
 fn tm_rstrip(line: String) -> String {
@@ -1049,7 +1112,16 @@ fn tm_dispatch_csi(t: Term) {
         tm_region_scroll_down(t, tm_param(t, 0, 1))
     }
     if fin == "m" {
-        tm_apply_sgr(t)
+        /* `CSI > 4 ; Ps m` is xterm's modifyOtherKeys, not SGR; applying it as
+         * SGR would underline and dim the screen on a protocol handshake. */
+        let private = tm_str_reg(t, tm_s_private())
+        if private == ">" && tm_param_raw(t, 0) == 4 {
+            tm_set_reg(t, tm_i_mok(), tm_param_raw(t, 1))
+        } else if private == "?" && tm_param_raw(t, 0) == 4 {
+            tm_append_reply(t, tm_escape() + "[>4;" + tm_reg(t, tm_i_mok()).to_string() + "m")
+        } else if private == "" {
+            tm_apply_sgr(t)
+        }
     }
     if fin == "r" {
         tm_set_scroll_region(t)
@@ -1059,8 +1131,24 @@ fn tm_dispatch_csi(t: Term) {
         tm_set_reg(t, tm_i_sy(), tm_reg(t, tm_i_cy()))
     }
     if fin == "u" {
-        tm_set_reg(t, tm_i_cx(), tm_reg(t, tm_i_sx()))
-        tm_set_reg(t, tm_i_cy(), tm_reg(t, tm_i_sy()))
+        /* CSI u is three different things. With a private marker it is the
+         * kitty keyboard protocol: query, push, pop and set flags. Bare CSI u
+         * stays the DEC restore-cursor it has always been. */
+        let private = tm_str_reg(t, tm_s_private())
+        if private == "?" {
+            /* Flag 1 only: modified keys are unambiguous, no event types or
+             * associated text, which this encoder does not produce. */
+            tm_append_reply(t, tm_escape() + "[?1u")
+        } else if private == ">" {
+            tm_set_reg(t, tm_i_kitty(), tm_param_raw(t, 0))
+        } else if private == "=" {
+            tm_set_reg(t, tm_i_kitty(), tm_param_raw(t, 0))
+        } else if private == "<" {
+            tm_set_reg(t, tm_i_kitty(), 0)
+        } else {
+            tm_set_reg(t, tm_i_cx(), tm_reg(t, tm_i_sx()))
+            tm_set_reg(t, tm_i_cy(), tm_reg(t, tm_i_sy()))
+        }
     }
     if fin == "n" {
         let private = tm_str_reg(t, tm_s_private())
@@ -1285,7 +1373,12 @@ fn tm_partial_start(chars: List<String>) -> Int {
 // Feeds raw pty bytes into the screen. The Term is mutated in place; the return
 // value is the same Term so callers can chain.
 fn tm_feed(term: Term, chunk: String) -> Term {
-    let pending = tm_str_reg(term, tm_s_pending())
+    var pending = tm_str_reg(term, tm_s_pending())
+    /* A malformed stream can leave a partial OSC open forever. Holding it
+     * across reads is correct; holding megabytes of it is not. */
+    if pending.len() > 65536 {
+        pending = ""
+    }
     let data = pending + chunk
     let all = data.chars()
     var keep = all.len() - tm_utf8_tail(all)
@@ -1346,7 +1439,7 @@ fn tm_feed(term: Term, chunk: String) -> Term {
                 tm_set_reg(term, tm_i_state(), 0)
                 tm_clear_params(term)
                 tm_set_str(term, tm_s_private(), "")
-            } else if ch == "!" || ch == ">" || ch == " " {
+            } else if ch == "!" || ch == ">" || ch == "<" || ch == "=" || ch == " " {
                 tm_set_str(term, tm_s_private(), tm_str_reg(term, tm_s_private()) + ch)
             }
         } else if state == 1 {
@@ -1693,24 +1786,53 @@ fn tm_code_of_text(code: Int) -> String {
     return ""
 }
 
-// The bytes one key press sends, packed the way the host reports modifiers:
-// 1 command, 2 shift, 4 option, 8 control.
-fn tm_key_text(code: Int, mods: Int) -> String {
-    let command = mods % 2 == 1
-    let control = mods / 8 % 2 == 1
-    let option = mods / 4 % 2 == 1
-    if code == 13 {
-        return "\r"
+// The child's key protocol is opt-in. Kitty's CSI u and xterm's
+// modifyOtherKeys both exist so a terminal can report "Shift+Enter" instead of
+// the same CR a plain Enter sends; neither is on until a program asks for it.
+fn tm_kitty_on(t: Term) -> Bool {
+    return tm_reg(t, tm_i_kitty()) > 0
+}
+
+fn tm_modify_other_on(t: Term) -> Bool {
+    return tm_reg(t, tm_i_mok()) > 0
+}
+
+// Kitty's modifier parameter is 1 plus the bit mask: shift 1, alt 2, ctrl 4,
+// super 8. The host packs command/shift/option/control for us.
+fn tm_mod_mask(mods: Int) -> Int {
+    var mask = 1
+    if mods % 2 == 1 {
+        mask = mask + 8
     }
-    if code == 9 {
-        return "\t"
+    if mods / 2 % 2 == 1 {
+        mask = mask + 1
     }
-    if code == 127 {
-        return char_string(127)
+    if mods / 4 % 2 == 1 {
+        mask = mask + 2
     }
-    if code == 27 {
-        return tm_escape()
+    if mods / 8 % 2 == 1 {
+        mask = mask + 4
     }
+    return mask
+}
+
+fn tm_csi_u(code: Int, mods: Int) -> String {
+    return tm_escape() + "[" + code.to_string() + ";" + tm_mod_mask(mods).to_string() + "u"
+}
+
+// The same key in whichever protocol the child enabled, or "" when it enabled
+// neither and the caller must fall back to legacy bytes.
+fn tm_modified_text(t: Term, code: Int, mods: Int) -> String {
+    if tm_kitty_on(t) {
+        return tm_csi_u(code, mods)
+    }
+    if tm_modify_other_on(t) {
+        return tm_escape() + "[27;" + tm_mod_mask(mods).to_string() + ";" + code.to_string() + "~"
+    }
+    return ""
+}
+
+fn tm_named_key(code: Int) -> String {
     if code == 1001 {
         return tm_escape() + "[A"
     }
@@ -1735,11 +1857,112 @@ fn tm_key_text(code: Int, mods: Int) -> String {
     if code == 1008 {
         return tm_escape() + "[6~"
     }
-    if code == 1010 {
-        return tm_escape() + "[3~"
+    return tm_escape() + "[3~"
+}
+
+// Arrows, Home/End and the paging keys keep their functional CSI form under
+// kitty; only the modifier parameter is added.
+fn tm_named_modified(code: Int, mods: Int) -> String {
+    let m = tm_mod_mask(mods).to_string()
+    if code == 1001 {
+        return tm_escape() + "[1;" + m + "A"
     }
+    if code == 1002 {
+        return tm_escape() + "[1;" + m + "B"
+    }
+    if code == 1003 {
+        return tm_escape() + "[1;" + m + "C"
+    }
+    if code == 1004 {
+        return tm_escape() + "[1;" + m + "D"
+    }
+    if code == 1005 {
+        return tm_escape() + "[1;" + m + "H"
+    }
+    if code == 1006 {
+        return tm_escape() + "[1;" + m + "F"
+    }
+    if code == 1007 {
+        return tm_escape() + "[5;" + m + "~"
+    }
+    if code == 1008 {
+        return tm_escape() + "[6;" + m + "~"
+    }
+    return tm_escape() + "[3;" + m + "~"
+}
+
+// The bytes one key press sends, packed the way the host reports modifiers:
+// 1 command, 2 shift, 4 option, 8 control.
+//
+// Shift+Enter is the important one: a TUI uses it for "newline, do not send",
+// and a bare CR cannot carry the shift bit. When the child enabled no extended
+// protocol, LF is the fallback — every chat TUI reads it as a line break and a
+// shell reads it as accept-line, so nothing is typed into the prompt.
+fn tm_key_text(t: Term, code: Int, mods: Int) -> String {
+    let command = mods % 2 == 1
+    let shift = mods / 2 % 2 == 1
+    let option = mods / 4 % 2 == 1
+    let control = mods / 8 % 2 == 1
+    let modified = shift || option || control
     if command {
         return ""
+    }
+    if code == 13 {
+        if shift || control {
+            let encoded = tm_modified_text(t, 13, mods)
+            if encoded.len() > 0 {
+                return encoded
+            }
+            return "\n"
+        }
+        if option {
+            let encoded = tm_modified_text(t, 13, mods)
+            if encoded.len() > 0 {
+                return encoded
+            }
+            return tm_escape() + "\r"
+        }
+        return "\r"
+    }
+    if code == 9 {
+        if shift {
+            let encoded = tm_modified_text(t, 9, mods)
+            if encoded.len() > 0 {
+                return encoded
+            }
+            return tm_escape() + "[Z"
+        }
+        if control || option {
+            let encoded = tm_modified_text(t, 9, mods)
+            if encoded.len() > 0 {
+                return encoded
+            }
+        }
+        return "\t"
+    }
+    if code == 127 {
+        if modified {
+            let encoded = tm_modified_text(t, 127, mods)
+            if encoded.len() > 0 {
+                return encoded
+            }
+        }
+        return char_string(127)
+    }
+    if code == 27 {
+        if modified {
+            let encoded = tm_modified_text(t, 27, mods)
+            if encoded.len() > 0 {
+                return encoded
+            }
+        }
+        return tm_escape()
+    }
+    if code >= 1001 && code <= 1010 {
+        if modified && (tm_kitty_on(t) || tm_modify_other_on(t)) {
+            return tm_named_modified(code, mods)
+        }
+        return tm_named_key(code)
     }
     if control {
         if code >= 97 && code <= 122 {

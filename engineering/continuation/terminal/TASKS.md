@@ -38,7 +38,11 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 - TERM-01.003 — Job control, Ctrl-C/Ctrl-Z, foreground groups, password
   prompts: **TODO**. No scripted evidence yet.
 - TERM-01.004 — Close vs terminate policy: **TODO**. Closing a tab sends
-  `SIGHUP` immediately; no running-job confirmation.
+  `SIGHUP` then `SIGTERM`; no running-job confirmation.
+- TERM-01.005 — Slot ownership and reader generations: **VERIFIED**. A slot is
+  owned by its tab until it closes, the reader thread owns its master fd, and
+  a generation counter stops a corpse from touching a reused slot. The
+  `slot-churn` case closes and immediately reopens while switching sessions.
 
 ## TERM-02 — Streaming parser
 
@@ -77,7 +81,11 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 ## TERM-05 — Input
 
 - TERM-05.001 — Key encoding: **PARTIAL**. Arrows, Home/End, PageUp/Down,
-  Delete, F-keys, Ctrl and Option are encoded; application modes are ignored.
+  Delete, F-keys, Ctrl and Option are encoded. Kitty CSI u (query, push, set,
+  pop) and xterm modifyOtherKeys are negotiated, modified keys use them, and
+  Shift+Enter reports distinctly from Enter (LF when no protocol is enabled).
+  Application cursor/keypad modes are still ignored; no live TUI keybinding
+  was driven.
 - TERM-05.002 — Mouse reporting: **PARTIAL**. Modes 1000/1002/1003 and SGR
   (`1006`) plus X10 fallback cover left press, release, drag and wheel; twelve
   fixtures pin the bytes and modifiers. Right/middle buttons and a physical
@@ -112,10 +120,13 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 
 ## TERM-08 — Tabs and splits
 
-- TERM-08.001 — Independent tabs: **VERIFIED** for create, close and count
-  (scripted 1 → 2 → 1). Independent output per tab follows from per-slot ptys.
-  The first tab starts at 92 px so AppKit's traffic lights keep their corner;
-  only the `+` control creates a tab and empty strip presses drag the window.
+- TERM-08.001 — Independent sessions: **VERIFIED** for create, close, count and
+  switching (scripted 1 → 2 → 1). Sessions live in a collapsible left rail with
+  title, directory, running state and close control; `Cmd+B`, the chevron and
+  the collapsed chip toggle it, and the mouse case clicks each control. The
+  rail reserves AppKit's traffic-light corner; empty rail space drags the
+  window. A new session starts in the active session's live directory
+  (`nova_pty_cwd`, canonical path) and session cwds refresh for display.
 - TERM-08.002 — Split panes: **TODO**.
 - TERM-08.003 — Multiple windows: **BLOCKED** by the single-window GUI host.
 
@@ -127,6 +138,11 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 
 - TERM-10.001 — Literal scrollback search: **PARTIAL**. `tm_find` exists; the
   find bar, match navigation and regex are TODO.
+- TERM-10.003 — Inline history suggestion: **PARTIAL**. A matching command from
+  the rows above the cursor or the scrollback ring is painted faint after the
+  cursor and accepted with the right arrow; the `suggest` case pins the match
+  and the exact remainder. Prompt detection is a shape heuristic and there is
+  no shell-integration history yet.
 - TERM-10.002 — OSC 8 links: **TODO**.
 
 ## TERM-11 — Shell integration

@@ -20,6 +20,8 @@
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
 #include <pthread.h>
+#include <poll.h>
+#include <libproc.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <termios.h>
@@ -2767,6 +2769,15 @@ nova_str nova_fs_cwd(void) {
 
 #define NOVA_PTY_SLOTS 8
 
+/* The app polls every frame, so pending output is normally tiny. A command
+ * like `yes` can still outrun the parser; the buffer is bounded so a flood
+ * costs dropped output instead of the process' memory. */
+#define NOVA_PTY_PENDING_CAP (4u * 1024u * 1024u)
+
+/* One poll hands the parser at most this much. Parsing in one giant burst is
+ * what makes a heavy build log freeze input and frames. */
+#define NOVA_PTY_POLL_MAX (32u * 1024u)
+
 typedef struct {
     pthread_mutex_t lock;
     char *buffer;
@@ -2777,6 +2788,10 @@ typedef struct {
     int master;
     int exit_code;
     pid_t pid;
+    /* Incremented for every session started in this slot. A reader thread
+     * remembers its own value and may only clear state that still belongs to
+     * it, so a closed session cannot stomp a tab that reused the slot. */
+    unsigned long generation;
 } nova_pty_slot;
 
 static nova_pty_slot nova_pty_pool[NOVA_PTY_SLOTS];
@@ -2793,6 +2808,7 @@ static void nova_pty_setup(void) {
         nova_pty_pool[i].master = -1;
         nova_pty_pool[i].exit_code = -1;
         nova_pty_pool[i].pid = 0;
+        nova_pty_pool[i].generation = 0;
     }
 }
 
@@ -2802,8 +2818,24 @@ static nova_pty_slot *nova_pty_get(int64_t slot) {
     return &nova_pty_pool[slot];
 }
 
-static void nova_pty_append(nova_pty_slot *term, const char *data, size_t len) {
+static void nova_pty_append(nova_pty_slot *term, unsigned long generation, const char *data, size_t len) {
     pthread_mutex_lock(&term->lock);
+    if (term->generation != generation) {
+        /* A newer session owns this slot; this reader belongs to a corpse. */
+        pthread_mutex_unlock(&term->lock);
+        return;
+    }
+    if (term->length + len + 1 > NOVA_PTY_PENDING_CAP) {
+        /* Drop the oldest bytes, keeping the newest half. The parser may see
+         * one torn escape at the join; that is better than unbounded growth. */
+        size_t drop = term->length + len - NOVA_PTY_PENDING_CAP / 2;
+        if (drop > term->length) drop = term->length;
+        if (drop > 0 && term->buffer) {
+            memmove(term->buffer, term->buffer + drop, term->length - drop);
+            term->length -= drop;
+            term->seen = term->seen > drop ? term->seen - drop : 0;
+        }
+    }
     if (term->length + len + 1 > term->capacity) {
         size_t cap = term->capacity ? term->capacity : 8192;
         while (cap < term->length + len + 1) cap *= 2;
@@ -2825,21 +2857,44 @@ struct nova_pty_job {
     nova_pty_slot *term;
     int master;
     pid_t pid;
+    unsigned long generation;
 };
 
+/* The reader thread owns its master fd for its whole life. Closing a tab only
+ * signals the child and forgets the slot; it never closes an fd the reader may
+ * still be using, because a recycled fd number would let two sessions read the
+ * same stream. */
 static void *nova_pty_worker(void *arg) {
     struct nova_pty_job *job = (struct nova_pty_job *)arg;
     char chunk[8192];
     const char *trace = getenv("NOVA_PTY_TRACE");
     int trace_fd = trace ? open(trace, O_WRONLY | O_CREAT | O_APPEND, 0600) : -1;
     for (;;) {
+        struct pollfd watch;
+        watch.fd = job->master;
+        watch.events = POLLIN;
+        watch.revents = 0;
+        int ready = poll(&watch, 1, 100);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) {
+            /* No bytes for 100 ms: stop if the tab was closed or the slot was
+             * handed to a new session while we were blocked. */
+            pthread_mutex_lock(&job->term->lock);
+            int stale = job->term->generation != job->generation || !job->term->active;
+            pthread_mutex_unlock(&job->term->lock);
+            if (stale) break;
+            continue;
+        }
         ssize_t got = read(job->master, chunk, sizeof(chunk));
         if (got > 0) {
             if (trace_fd >= 0) {
                 ssize_t ignored = write(trace_fd, chunk, (size_t)got);
                 (void)ignored;
             }
-            nova_pty_append(job->term, chunk, (size_t)got);
+            nova_pty_append(job->term, job->generation, chunk, (size_t)got);
         } else if (got == 0) {
             break;
         } else if (errno == EINTR) {
@@ -2851,16 +2906,20 @@ static void *nova_pty_worker(void *arg) {
             break;
         }
     }
+    if (trace_fd >= 0) close(trace_fd);
     close(job->master);
     int status = 0;
     waitpid(job->pid, &status, 0);
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     pthread_mutex_lock(&job->term->lock);
-    job->term->active = 0;
-    job->term->master = -1;
-    job->term->exit_code = code;
+    /* Only the newest session in this slot may publish its exit state. */
+    if (job->term->generation == job->generation) {
+        job->term->active = 0;
+        job->term->master = -1;
+        job->term->exit_code = code;
+        nova_gui_exit_status = code;
+    }
     pthread_mutex_unlock(&job->term->lock);
-    nova_gui_exit_status = code;
     free(job);
     return NULL;
 }
@@ -2991,19 +3050,25 @@ int64_t nova_pty_open(int64_t slot, nova_str command, nova_str cwd, int64_t cols
     term->seen = 0;
     term->exit_code = -1;
     if (term->buffer) term->buffer[0] = '\0';
+    term->generation += 1;
     term->active = 1;
     term->master = master;
     term->pid = pid;
+    unsigned long generation = term->generation;
     pthread_mutex_unlock(&term->lock);
     struct nova_pty_job *job = (struct nova_pty_job *)malloc(sizeof(struct nova_pty_job));
     if (!job) {
         close(master);
+        pthread_mutex_lock(&term->lock);
         term->active = 0;
+        term->master = -1;
+        pthread_mutex_unlock(&term->lock);
         return 0;
     }
     job->term = term;
     job->master = master;
     job->pid = pid;
+    job->generation = generation;
     pthread_t thread;
     if (pthread_create(&thread, NULL, nova_pty_worker, job) != 0) {
         close(master);
@@ -3017,7 +3082,8 @@ int64_t nova_pty_open(int64_t slot, nova_str command, nova_str cwd, int64_t cols
     return 1;
 }
 
-/* Returns only the bytes produced since the last poll. */
+/* Returns only the bytes produced since the last poll, capped so one burst
+ * cannot turn a frame into a multi-second parse. */
 nova_str nova_pty_poll(int64_t slot) {
     nova_pty_slot *term = nova_pty_get(slot);
     if (!term) return nova_gui_empty();
@@ -3028,6 +3094,8 @@ nova_str nova_pty_poll(int64_t slot) {
     size_t len = 0;
     if (to > from && term->buffer) {
         len = to - from;
+        if (len > NOVA_PTY_POLL_MAX) len = NOVA_PTY_POLL_MAX;
+        to = from + len;
         copy = (char *)malloc(len + 1);
         if (copy) {
             memcpy(copy, term->buffer + from, len);
@@ -3053,30 +3121,57 @@ int64_t nova_pty_running(int64_t slot) {
     return active;
 }
 
-/* One byte: 13 Enter, 127 Backspace, ASCII, or a UTF-8 lead byte. */
-int64_t nova_pty_write(int64_t slot, int64_t code) {
+/* A non-blocking master can accept a short write; a paste must not be
+ * truncated at the first EAGAIN, so retry until it is all in or the pty is
+ * persistently full. */
+static int nova_pty_write_all(int fd, const char *data, size_t len) {
+    size_t done = 0;
+    int waits = 0;
+    while (done < len) {
+        ssize_t wrote = write(fd, data + done, len - done);
+        if (wrote > 0) {
+            done += (size_t)wrote;
+            waits = 0;
+            continue;
+        }
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && waits < 100) {
+            waits++;
+            struct timespec pause = {0, 1000000};
+            nanosleep(&pause, NULL);
+            continue;
+        }
+        break;
+    }
+    return done == len ? 1 : 0;
+}
+
+static int nova_pty_writable(int64_t slot, int *master) {
     nova_pty_slot *term = nova_pty_get(slot);
     if (!term) return 0;
     pthread_mutex_lock(&term->lock);
-    int master = term->master;
+    int ok = term->active && term->master >= 0;
+    *master = term->master;
     pthread_mutex_unlock(&term->lock);
-    if (master < 0) return 0;
+    return ok;
+}
+
+/* One byte: 13 Enter, 127 Backspace, ASCII, or a UTF-8 lead byte. */
+int64_t nova_pty_write(int64_t slot, int64_t code) {
+    int master = -1;
+    if (!nova_pty_writable(slot, &master)) return 0;
     unsigned char byte = (unsigned char)(code & 0xFF);
-    ssize_t wrote = write(master, &byte, 1);
-    return wrote == 1 ? 1 : 0;
+    return nova_pty_write_all(master, (const char *)&byte, 1);
 }
 
 /* Writes a whole UTF-8 string, e.g. an escape sequence, a paste or a tab. */
 int64_t nova_pty_write_text(int64_t slot, nova_str text) {
-    nova_pty_slot *term = nova_pty_get(slot);
-    if (!term || text.len <= 0) return 0;
-    pthread_mutex_lock(&term->lock);
-    int master = term->master;
-    pthread_mutex_unlock(&term->lock);
-    if (master < 0) return 0;
-    ssize_t wrote = write(master, text.ptr, (size_t)text.len);
-    nova_gui_trace("pty write slot=%lld len=%lld wrote=%lld", (long long)slot, (long long)text.len, (long long)wrote);
-    return wrote == text.len ? 1 : 0;
+    if (text.len <= 0) return 0;
+    int master = -1;
+    if (!nova_pty_writable(slot, &master)) return 0;
+    int ok = nova_pty_write_all(master, text.ptr, (size_t)text.len);
+    nova_gui_trace("pty write slot=%lld len=%lld ok=%d", (long long)slot, (long long)text.len, ok);
+    return ok;
 }
 
 void nova_pty_resize(int64_t slot, int64_t cols, int64_t rows) {
@@ -3085,8 +3180,9 @@ void nova_pty_resize(int64_t slot, int64_t cols, int64_t rows) {
     pthread_mutex_lock(&term->lock);
     int master = term->master;
     pid_t pid = term->pid;
+    int active = term->active;
     pthread_mutex_unlock(&term->lock);
-    if (master < 0) return;
+    if (!active || master < 0) return;
     struct winsize size;
     size.ws_row = (unsigned short)(rows > 0 ? rows : 24);
     size.ws_col = (unsigned short)(cols > 0 ? cols : 80);
@@ -3107,6 +3203,29 @@ void nova_pty_clear(int64_t slot) {
 }
 
 /* Exit code of the last process in the slot, or -1 while it runs. */
+/* The live working directory of the shell in a slot. Read from the kernel
+ * instead of scraping the prompt, so a new session can open where the active
+ * one is even with no shell integration. */
+nova_str nova_pty_cwd(int64_t slot) {
+    nova_pty_slot *term = nova_pty_get(slot);
+    if (!term) return nova_gui_empty();
+    pthread_mutex_lock(&term->lock);
+    pid_t pid = term->pid;
+    int active = term->active;
+    pthread_mutex_unlock(&term->lock);
+    if (!active || pid <= 0) return nova_gui_empty();
+    struct proc_vnodepathinfo info;
+    int got = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof(info));
+    if (got <= 0) return nova_gui_empty();
+    const char *cwd = info.pvi_cdir.vip_path;
+    size_t length = strlen(cwd);
+    char *copy = (char *)malloc(length + 1);
+    if (!copy) return nova_gui_empty();
+    memcpy(copy, cwd, length + 1);
+    nova_str result = {copy, (int64_t)length};
+    return result;
+}
+
 int64_t nova_pty_status(int64_t slot) {
     nova_pty_slot *term = nova_pty_get(slot);
     if (!term) return -1;
@@ -3116,20 +3235,23 @@ int64_t nova_pty_status(int64_t slot) {
     return code;
 }
 
-/* Asks the child to go away: SIGTERM, then the slot is reusable. */
+/* Asks the child to go away and retires the slot. The master fd is left to
+ * its reader thread: closing it here could recycle the number into another
+ * session while that thread is still reading, which aliases two ptys. */
 void nova_pty_close(int64_t slot) {
     nova_pty_slot *term = nova_pty_get(slot);
     if (!term) return;
     pthread_mutex_lock(&term->lock);
     pid_t pid = term->pid;
-    int master = term->master;
-    pthread_mutex_unlock(&term->lock);
-    if (pid > 0) kill(pid, SIGHUP);
-    if (master >= 0) close(master);
-    pthread_mutex_lock(&term->lock);
+    int was_active = term->active;
     term->active = 0;
     term->master = -1;
+    term->generation += 1;
     pthread_mutex_unlock(&term->lock);
+    if (was_active && pid > 0) {
+        kill(pid, SIGHUP);
+        kill(pid, SIGTERM);
+    }
 }
 
 /* The original single-terminal API, kept as slot 0 for existing callers. */

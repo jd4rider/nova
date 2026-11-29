@@ -81,21 +81,63 @@ assert_has row-one
 SCRIPT
 run_case altscreen "$WORK/alt.txt"
 
+# The session rail replaces the top tab strip. Collapse it, reopen it, spawn
+# from its footer, switch rows, then check pixel→cell selection on the grid.
 cat > "$WORK/mouse.txt" <<'SCRIPT'
 assert_tabs 1
+assert_sidebar 1
 click 700 20
 assert_tabs 1
-click 248 20
+click 210 18
+assert_sidebar 0
+click 108 18
+assert_sidebar 1
+click 100 657
 assert_tabs 2
-feed hello world
-dblclick 92 66
+click 100 90
+assert_active 0
+feed <E>[2J<E>[1;1Hhello world
+dblclickcell 0 8
 assert_sel_has world
-click 32 66
-drag 120 66
+clickcell 0 0
+dragcell 0 10
 release
 assert_sel_has hello
 SCRIPT
 run_case mouse "$WORK/mouse.txt"
+
+# Shift+Enter must be distinguishable from Enter. With no extended protocol
+# negotiated it falls back to LF (the one byte chat TUIs read as a newline);
+# kitty CSI u and xterm modifyOtherKeys are honoured once a child enables them.
+cat > "$WORK/keys.txt" <<'SCRIPT'
+assert_key_hex 13 0 0d
+assert_key_hex 13 2 0a
+feed <E>[?u
+assert_reply_hex 1b5b3f3175
+assert_key_hex 13 2 0a
+feed <E>[>1u
+assert_key_hex 13 2 1b5b31333b3275
+assert_key_hex 13 8 1b5b31333b3575
+assert_key_hex 9 2 1b5b393b3275
+feed <E>[<u
+assert_key_hex 13 2 0a
+feed <E>[>4;2m
+assert_key_hex 13 2 1b5b32373b323b31337e
+feed <E>[?4m
+assert_reply_hex 1b5b3e343b326d
+SCRIPT
+run_case keys "$WORK/keys.txt"
+
+# Warp-style autosuggestion from this session's history; right arrow accepts.
+cat > "$WORK/suggest.txt" <<'SCRIPT'
+wait 1200
+feed <E>[2J
+feed $ echo zzcomplete<N>$ echo zzcomp
+assert_suggestion echo zzcomplete
+assert_rest lete
+right
+SCRIPT
+run_case suggest "$WORK/suggest.txt"
 
 cat > "$WORK/font.txt" <<'SCRIPT'
 fontname
@@ -186,7 +228,7 @@ run_case mouse-report "$WORK/mouse-report.txt"
     printf 'wait 900\n'
     printf 'feed <E>[2J\n'
     i=1
-    while [ "$i" -le 35 ]; do
+    while [ "$i" -le 40 ]; do
         printf 'feed line%s<N>\n' "$i"
         i=$((i + 1))
     done
@@ -217,6 +259,45 @@ feed <E>[18t
 assert_reply_has 8;
 SCRIPT
 run_case replies "$WORK/replies.txt"
+
+# Closing and immediately reopening a session reuses its pty slot. The old
+# reader thread must not clear or close the new session's state.
+cat > "$WORK/churn.txt" <<'SCRIPT'
+assert_tabs 1
+newtab
+cmd close
+newtab
+cmd close
+newtab
+assert_tabs 2
+click 100 90
+assert_active 0
+assert_tabs 2
+SCRIPT
+run_case slot-churn "$WORK/churn.txt"
+
+# A new session inherits the active session's live directory, read from the
+# child process, not the directory the first session was spawned in.
+cat > "$WORK/cwd.txt" <<'SCRIPT'
+wait 1000
+type cd /private/tmp
+enter
+wait 600
+newtab
+wait 400
+assert_tab_cwd_is /private/tmp
+SCRIPT
+run_case new-session-cwd "$WORK/cwd.txt"
+
+# Sustained output must stream in bounded slices and leave the parser alive.
+cat > "$WORK/stream.txt" <<'SCRIPT'
+wait 900
+type seq 1 50000
+enter
+wait 3000
+assert_has 50000
+SCRIPT
+run_case stream "$WORK/stream.txt"
 
 cat > "$WORK/home.txt" <<'SCRIPT'
 assert_home

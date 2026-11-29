@@ -1,15 +1,76 @@
 # Nova Terminal checkpoint
 
-Updated: 2026-11-27
+Updated: 2026-11-29
 Repository / branch: `nova` / `main`
-Active milestone: TERM-02 streaming parser / TERM-05 input
+Active milestone: TERM-05 input / TERM-08 sessions / TERM-10 navigation
 Active task: TERM-02.001 chunk-invariance fixtures (partial UTF-8/CSI/OSC
 buffering landed; the full byte-split corpus remains)
-Status: IN_PROGRESS — TERM-00 is VERIFIED; the core write-path and control-byte
-defects it found are repaired, pty sizing and DSR/DA probes work, and the app
-is installed.
+Status: IN_PROGRESS — TERM-00 is VERIFIED; the app now has a collapsible
+session sidebar, extended key reporting (Shift+Enter), inline history
+suggestions, and pty slot generation so a closed session cannot corrupt a
+reused slot. `term-ui.sh` 68/0.
 
-## What changed in this session
+## 2026-11-29 session — pty safety, Shift+Enter, sidebar, suggestions
+
+- `runtime/gui.m` (host pty pool)
+  - Each slot carries a generation counter and the reader thread remembers the
+    generation it was started for. A closed tab's reader can no longer clear
+    `active`/`master` or publish an exit code for a newer session that reused
+    the slot; it also stops appending to that slot's buffer.
+  - The reader thread now owns its master fd for its whole life. `nova_pty_close`
+    only signals (SIGHUP then SIGTERM) and retires the slot; it no longer closes
+    an fd the reader may still hold. Closing and immediately reopening a tab was
+    the remaining crash path: the old reader could read (or double-close) a
+    recycled fd number, aliasing two ptys.
+  - Pending output is bounded at 4 MB, dropping the oldest bytes, and one poll
+    returns at most 32 KB. A flood now costs dropped output and a short parse
+    slice, not unbounded memory or a multi-second frozen frame.
+  - Writes are retried across short writes/EAGAIN (a paste is no longer
+    truncated) and are rejected when the slot is inactive.
+- `libraries/nova-term/src/term.nova`
+  - Kitty keyboard protocol: answers `CSI ? u` with `CSI ? 1 u`, honours push
+    (`CSI > flags u`), set and pop, and encodes modified Enter/Tab/Escape/
+    Backspace as CSI u plus modified arrows/paging in functional CSI form.
+  - xterm modifyOtherKeys: honours `CSI > 4 ; Ps m`, answers `CSI ? 4 m`, and
+    encodes modified Enter in `CSI 27;mod;13~` form.
+  - Shift+Enter (and Ctrl+Enter) without either protocol sends LF: every chat
+    TUI at hand reads LF as a newline and a shell reads it as accept-line, so a
+    bare CR can no longer submit a FreeBuff-style prompt. Alt+Enter sends
+    `ESC CR`. Existing plain-key bytes are unchanged.
+  - Leaving the alternate screen clears key protocols as well as mouse modes;
+    resize carries the protocol registers.
+  - `tm_history_commands` returns prompt-marked commands newest-first from the
+    rows above the cursor and then the scrollback ring;
+    `tm_last_content_row` distinguishes a live prompt from output. The pending
+    partial escape/UTF-8 register is capped at 64 KB.
+- `examples/nova-term/src/main.nova`
+  - The top tab strip is replaced by a collapsible left session rail: title,
+    directory, running dot and close control per session, a New Session footer,
+    and a collapse chevron. `Cmd+B`, the chevron or the collapsed chip toggle
+    it; collapsed sessions get the full window width.
+  - The rail reserves the traffic-light corner, and the collapsed chip starts
+    at x=92 so it never sits under them.
+  - Warp-style inline suggestion: the remainder of a matching command from this
+    session's history is painted faint after the cursor (only at a live prompt,
+    never over the alternate screen, a scrolled view or a selection). Right
+    arrow accepts it by writing the remainder to the pty.
+  - A slot belongs to its tab until that tab closes, even after the shell exits,
+    so a dead session cannot have its pty reused by a second tab. Spawning with
+    all eight slots owned says so instead of sharing slot 0.
+  - A new session starts in the active session's live directory: the host
+    exposes the child's cwd (`nova_pty_cwd` via `proc_pidinfo`), so `cd` in one
+    session followed by New Session opens the same place without shell
+    integration or prompt scraping. Session cwds also refresh every 250 ms for
+    the rail and status bar. The path is the kernel's canonical one (`/tmp`
+    reports as `/private/tmp` on macOS).
+- `examples/nova-term/tests/term-ui.sh`
+  - New cases: `keys` (protocol handshake and Shift+Enter bytes), `suggest`
+    (history match and exact remainder), `slot-churn` (close and immediately
+    reopen while switching sessions) and `stream` (`seq 1 50000` through the
+    parser). The mouse case now drives the rail and uses cell-based clicks.
+  - `passed 68, failed 0`.
+
+## 2026-11-27 session
 
 - `libraries/nova-term/src/term.nova`
   - Replaced `var xs = t.field` mutation (which clones under current Nova list
@@ -161,6 +222,13 @@ is installed.
   host-click automation fixture are not covered. No splits, multi-window, IME
   automation, reflow, search UI, persistence, shell-integration installer or
   TUI compatibility suite yet.
+- Suggestions and prompt marks are a prompt-shape heuristic (`$`, `%`, `>`,
+  `❯`, `#`); without shell integration a prompt in another shape offers no
+  suggestion, and command history comes from this session, not the shell's
+  history file.
+- Shift+Enter is verified byte-for-byte through the parser and the encoder, but
+  no live FreeBuff/opencode session was driven to confirm its own keybinding;
+  the LF fallback is the compatibility claim that was checked.
 - Scripted tests cover the parser and one real shell, not interactive vim,
   tmux, SSH or job control.
 - The installed bundle is ad-hoc signed, not Developer ID signed/notarized.

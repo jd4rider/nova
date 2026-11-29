@@ -216,3 +216,24 @@ waited out), and the full Browser suite rather than the address slice.
   scripted cell dump.
 - Performance, idle CPU, sustained output and memory endurance.
 - Developer ID signing and notarization.
+
+## 2026-11-29 session — pty safety, key protocols, sidebar, suggestions
+
+| Command | Result |
+|---|---|
+| `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool check)` | PASS: no errors |
+| `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool build)` | PASS: built `target/nova/nova-term` |
+| `sh examples/nova-term/tests/term-ui.sh` | PASS: `passed 69, failed 0` |
+| `keys` case | PASS: `13/0 → 0d`, `13/2 → 0a` with no protocol; `CSI ? u → ESC[?1u`; with kitty pushed, Shift+Enter `1b5b31333b3275`, Ctrl+Enter `1b5b31333b3575`, Shift+Tab `1b5b393b3275`; after pop, LF again; modifyOtherKeys `>4;2m` → `ESC[27;2;13~`, query answered `ESC[>4;2m` |
+| `suggest` case | PASS: history `echo zzcomplete` + typed `echo zzcomp` yields that suggestion; remainder `lete` |
+| `slot-churn` case | PASS: close/reopen across session switches keeps two live sessions |
+| `new-session-cwd` case | PASS: `cd /private/tmp` then New Session starts there (`proc_pidinfo` cwd) |
+| `stream` case | PASS: `seq 1 50000` fully reaches the screen through 32 KB poll slices |
+| `mouse` case | PASS: rail collapse/reopen clicks, New Session footer click, row switch, cell-based word/drag selection |
+| `NOVA_TERM_SCRIPT` frame run | `FRAME draw=8 present=3` at 1120x720, 13pt, with the rail open |
+| `NOVA_GUI_TRACE` idle | no late-`alloca` crash; the compiler invariant is unchanged and `term-ui.sh` covers the churn path |
+
+Not verified: a live FreeBuff/opencode session driven with Shift+Enter (encoder
+bytes are pinned, but the client's own binding was not exercised), a session
+left idle for hours after the pty generation change, and RSS under a sustained
+flood above the 4 MB pending cap.
