@@ -2,27 +2,39 @@
 //
 // A script is line oriented text with two optional sections:
 //
-//   let dir = 1
+//   fn speed(dir)
+//     return dir * 2
+//   end
+//
+//   let names = [1, 2, 3]
+//   let label = "runner"
 //   on start
-//     set dir = 1
+//     push(names, 4)
 //   end
 //   on tick
-//     set self.vx = dir * 2
-//     if self.x > 3
-//       set dir = -1
-//     end
-//     print self.x
+//     set self.vx = speed(1)
+//     print label + " " + str(len(names))
 //   end
 //
 // `let` declares a persistent variable (zeroed on the first run); `set`
 // assigns a persistent variable or a `self.` binding. Statements are
-// assignment, `print`, `if`/`else`/`end` and `while`/`end`. Expressions are
-// Q16.16 numbers, names, `+ - * / %`, comparisons, `&&`, `||`, unary minus and
-// parentheses.
+// assignment (including `name[index] = value`), `print`, `if`/`else`/`end`,
+// `while`/`end` with `break`/`continue`, `return` inside a function, a bare
+// call such as `push(names, 1)`, and `fn name(a, b)`/`end` at top level.
+//
+// Expressions are Q16.16 numbers, strings ("text" with \n, \t, \" and \\),
+// array literals `[1, 2]`, names, `name[index]`, calls, `+ - * / %`,
+// comparisons, `&&`, `||`, unary minus and parentheses. `+` concatenates when
+// either side is a string, and `str(value)` converts a number to text.
+// Builtins: sqrt, abs, min, max, sin, cos, tan, floor, round, len, push, str.
+// Angles are radians, like `radians()`/the rest of the engine math.
 //
 // The compiler emits a flat instruction list, so the VM never walks a tree at
-// run time and a jump is an integer index. `on start` runs once, `on tick`
-// runs once per fixed step. A script with no section headers is all `on tick`.
+// run time and a jump is an integer index. Function bodies are compiled after
+// the section code (`code_end`), so a section can never fall into a body.
+// Frames hold parameters and locals, and call depth is bounded so recursion
+// cannot exhaust the host stack. `on start` runs once, `on tick` runs once per
+// fixed step. A script with no section headers is all `on tick`.
 //
 // Everything here is pure: no I/O, no globals, no wall clock. The VM writes
 // through the World setters, so a script can never corrupt a component column,
@@ -34,6 +46,11 @@
 //   self.vx self.vy self.vz   velocity
 //   self.sx self.sy self.sz   scale
 // Read-only: time (seconds), step (step count), dt (fixed step), gravity.
+//
+// Limits: arrays and strings are values, but array elements are numbers only;
+// assigning one array to another shares it, because an array is a reference;
+// there is no garbage collector for the text and array tables, so a script that
+// builds a new string every tick grows them.
 
 import "core.nova"
 import "math.nova"
@@ -51,6 +68,10 @@ fn script_tok_name() -> Int {
 
 fn script_tok_op() -> Int {
     return 3
+}
+
+fn script_tok_str() -> Int {
+    return 4
 }
 
 struct ScriptTok {
@@ -128,6 +149,35 @@ fn script_tokenize(line: String) -> List<ScriptTok> {
                 i = i + 1
             }
             toks.push(ScriptTok { kind: script_tok_name(), value: 0, text: text })
+        } else if ch == "\"" {
+            var text = ""
+            var closed = false
+            i = i + 1
+            while i < chars.len() && !closed {
+                let c = chars[i]
+                if c == "\"" {
+                    closed = true
+                    i = i + 1
+                } else if c == "\\" && i + 1 < chars.len() {
+                    let escape = chars[i + 1]
+                    if escape == "n" {
+                        text = text + "\n"
+                    } else if escape == "t" {
+                        text = text + "\t"
+                    } else {
+                        text = text + escape
+                    }
+                    i = i + 2
+                } else {
+                    text = text + c
+                    i = i + 1
+                }
+            }
+            if closed {
+                toks.push(ScriptTok { kind: script_tok_str(), value: 0, text: text })
+            } else {
+                toks.push(ScriptTok { kind: script_tok_op(), value: 0, text: "unterminated string" })
+            }
         } else {
             var op = ch
             if i + 1 < chars.len() {
@@ -226,23 +276,75 @@ fn op_or() -> Int {
     return 20
 }
 
+fn op_load_local() -> Int {
+    return 21
+}
+
+fn op_store_local() -> Int {
+    return 22
+}
+
+fn op_push_str() -> Int {
+    return 23
+}
+
+fn op_load_index() -> Int {
+    return 24
+}
+
+fn op_store_index() -> Int {
+    return 25
+}
+
+fn op_make_array() -> Int {
+    return 26
+}
+
+fn op_call() -> Int {
+    return 27
+}
+
+fn op_ret() -> Int {
+    return 28
+}
+
+fn op_builtin() -> Int {
+    return 29
+}
+
+fn op_drop() -> Int {
+    return 30
+}
+
 struct ScriptOp {
     code: Int,
     value: Int,
     text: String,
 }
 
+// One compiled function. `body_start` is patched after the section code has
+// been laid out, so a jump can never land in a body by accident.
+struct ScriptFn {
+    name: String,
+    params: List<String>,
+    locals: List<String>,
+    body_start: Int,
+}
+
 struct ScriptProgram {
     ops: List<ScriptOp>,
     // Index of the first `on tick` instruction; `[0, tick_start)` is `on start`.
     tick_start: Int,
+    // `[0, code_end)` is section code; every function body lives past it.
+    code_end: Int,
     statics: List<String>,
+    functions: List<ScriptFn>,
     ok: Bool,
     error: String,
 }
 
 fn script_program_invalid(reason: String) -> ScriptProgram {
-    return ScriptProgram { ops: [], tick_start: 0, statics: [], ok: false, error: reason }
+    return ScriptProgram { ops: [], tick_start: 0, code_end: 0, statics: [], functions: [], ok: false, error: reason }
 }
 
 fn script_op(code: Int, value: Int, text: String) -> ScriptOp {
@@ -262,6 +364,173 @@ fn script_ops_set(ops: List<ScriptOp>, index: Int, code: Int, value: Int, text: 
     }
     next[index] = ScriptOp { code: code, value: value, text: text }
     return next
+}
+
+// ---------- builtins ----------
+
+fn script_builtin_id(name: String) -> Int {
+    if name == "sqrt" {
+        return 1
+    }
+    if name == "abs" {
+        return 2
+    }
+    if name == "min" {
+        return 3
+    }
+    if name == "max" {
+        return 4
+    }
+    if name == "sin" {
+        return 5
+    }
+    if name == "cos" {
+        return 6
+    }
+    if name == "tan" {
+        return 7
+    }
+    if name == "floor" {
+        return 8
+    }
+    if name == "round" {
+        return 9
+    }
+    if name == "len" {
+        return 10
+    }
+    if name == "push" {
+        return 11
+    }
+    if name == "str" {
+        return 12
+    }
+    return 0
+}
+
+fn script_builtin_arity(id: Int) -> Int {
+    if id == 3 || id == 4 || id == 11 {
+        return 2
+    }
+    if id > 0 {
+        return 1
+    }
+    return 0
+}
+
+// ---------- function declarations ----------
+
+// A function signature found by the pre-scan. Compiling the bodies in a second
+// pass is what lets a call appear above the declaration it calls.
+struct ScriptFnSpec {
+    name: String,
+    params: List<String>,
+    header: Int,
+    end: Int,
+}
+
+struct ScriptPrescan {
+    ok: Bool,
+    error: String,
+    specs: List<ScriptFnSpec>,
+}
+
+fn script_prescan_fail(reason: String) -> ScriptPrescan {
+    return ScriptPrescan { ok: false, error: reason, specs: [] }
+}
+
+// Parses `fn name(a, b)`. An empty name means the line is not a declaration.
+fn script_fn_header(line: String) -> ScriptFnSpec {
+    let toks = script_tokenize(line)
+    if toks.len() < 4 || toks[0].kind != script_tok_name() || toks[0].text != "fn" {
+        return ScriptFnSpec { name: "", params: [], header: 0 - 1, end: 0 - 1 }
+    }
+    if toks[1].kind != script_tok_name() || toks[2].text != "(" {
+        return ScriptFnSpec { name: "", params: [], header: 0 - 1, end: 0 - 1 }
+    }
+    var params: List<String> = []
+    var i = 3
+    while i < toks.len() && toks[i].text != ")" {
+        if toks[i].text == "," {
+            i = i + 1
+        } else if toks[i].kind != script_tok_name() {
+            return ScriptFnSpec { name: "", params: [], header: 0 - 1, end: 0 - 1 }
+        } else {
+            params.push(toks[i].text)
+            i = i + 1
+        }
+    }
+    if i >= toks.len() || i + 1 != toks.len() {
+        return ScriptFnSpec { name: "", params: [], header: 0 - 1, end: 0 - 1 }
+    }
+    return ScriptFnSpec { name: toks[1].text, params: params, header: 0 - 1, end: 0 - 1 }
+}
+
+fn script_spec_index(specs: List<ScriptFnSpec>, name: String) -> Int {
+    var i = 0
+    while i < specs.len() {
+        if specs[i].name == name {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn script_first_word(line: String) -> String {
+    let toks = script_tokenize(line)
+    if toks.len() == 0 {
+        return ""
+    }
+    return toks[0].text
+}
+
+// Finds every top-level `fn` block and its matching `end`. Nested functions,
+// duplicate names, builtin names and unclosed bodies are rejected before any
+// statement is compiled.
+fn script_prescan(lines: List<String>) -> ScriptPrescan {
+    var specs: List<ScriptFnSpec> = []
+    var i = 0
+    while i < lines.len() {
+        let header = script_fn_header(script_strip_comment(lines[i]).trim())
+        if header.name.len() == 0 {
+            i = i + 1
+        } else if script_builtin_id(header.name) > 0 {
+            return script_prescan_fail("fn ${header.name} shadows a builtin")
+        } else if script_spec_index(specs, header.name) >= 0 {
+            return script_prescan_fail("duplicate fn ${header.name}")
+        } else {
+            var depth = 0
+            var close = 0 - 1
+            var j = i + 1
+            while j < lines.len() && close < 0 {
+                let body = script_strip_comment(lines[j]).trim()
+                let word = script_first_word(body)
+                if word == "fn" {
+                    return script_prescan_fail("nested fn on line ${j + 1}")
+                }
+                if word == "if" || word == "while" {
+                    depth = depth + 1
+                } else if word == "end" {
+                    if depth > 0 {
+                        depth = depth - 1
+                    } else {
+                        close = j
+                    }
+                }
+                j = j + 1
+            }
+            if close < 0 {
+                return script_prescan_fail("unclosed fn ${header.name}")
+            }
+            var spec = header
+            spec.header = i
+            spec.end = close
+            specs.push(spec)
+            i = close + 1
+        }
+    }
+    return ScriptPrescan { ok: true, error: "", specs: specs }
 }
 
 // ---------- expression compiler ----------
@@ -345,8 +614,114 @@ fn script_op_code(text: String) -> Int {
     return 0
 }
 
-// Unary and primary: number, name, `-expr`, `(expr)`.
-fn script_parse_unary(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>) -> ScriptExpr {
+fn script_local_index(locals: List<String>, name: String) -> Int {
+    var i = 0
+    while i < locals.len() {
+        if locals[i] == name {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+// A local is addressed as `#slot`; a static or binding by its own name.
+fn script_local_spec(slot: Int) -> String {
+    return "#${slot}"
+}
+
+fn script_spec_slot(spec: String) -> Int {
+    let chars = spec.chars()
+    if chars.len() < 2 || chars[0] != "#" {
+        return 0 - 1
+    }
+    var value = 0
+    var i = 1
+    while i < chars.len() {
+        let code = chars[i].bytes()[0]
+        if code < 48 || code > 57 {
+            return 0 - 1
+        }
+        value = value * 10 + (code - 48)
+        i = i + 1
+    }
+    return value
+}
+
+fn script_emit_name(ops: List<ScriptOp>, name: String, locals: List<String>, load: Bool) -> List<ScriptOp> {
+    let slot = script_local_index(locals, name)
+    if slot >= 0 {
+        if load {
+            return script_ops_push(ops, script_op(op_load_local(), slot, ""))
+        }
+        return script_ops_push(ops, script_op(op_store_local(), slot, ""))
+    }
+    if load {
+        return script_ops_push(ops, script_op(op_load(), 0, name))
+    }
+    return script_ops_push(ops, script_op(op_store(), 0, name))
+}
+
+fn script_spec_for(name: String, locals: List<String>) -> String {
+    let slot = script_local_index(locals, name)
+    if slot >= 0 {
+        return script_local_spec(slot)
+    }
+    return name
+}
+
+// `name(args)`: a builtin if the name matches one, otherwise a user function
+// resolved by the pre-scan. Arity is checked here, not at run time.
+fn script_parse_call(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>, locals: List<String>, fn_specs: List<ScriptFnSpec>) -> ScriptExpr {
+    let name = toks[at].text
+    var args: List<ScriptExpr> = []
+    var current = ops
+    var cursor = at + 2
+    if cursor < toks.len() && toks[cursor].text == ")" {
+        cursor = cursor + 1
+    } else {
+        var looping = true
+        while looping {
+            let arg = script_parse_expr(toks, cursor, current, 0, locals, fn_specs)
+            if !arg.ok {
+                return arg
+            }
+            args.push(arg)
+            current = arg.ops
+            cursor = arg.at
+            if cursor >= toks.len() {
+                return script_expr_fail(current, cursor, "missing )")
+            }
+            if toks[cursor].text == "," {
+                cursor = cursor + 1
+            } else if toks[cursor].text == ")" {
+                cursor = cursor + 1
+                looping = false
+            } else {
+                return script_expr_fail(current, cursor, "expected , or )")
+            }
+        }
+    }
+    let builtin = script_builtin_id(name)
+    if builtin > 0 {
+        if args.len() != script_builtin_arity(builtin) {
+            return script_expr_fail(current, at, "${name} takes ${script_builtin_arity(builtin)} argument(s)")
+        }
+        return ScriptExpr { ok: true, error: "", ops: script_ops_push(current, script_op(op_builtin(), builtin * 16 + args.len(), name)), at: cursor }
+    }
+    let index = script_spec_index(fn_specs, name)
+    if index < 0 {
+        return script_expr_fail(current, at, "unknown function ${name}")
+    }
+    if args.len() != fn_specs[index].params.len() {
+        return script_expr_fail(current, at, "${name} takes ${fn_specs[index].params.len()} argument(s)")
+    }
+    return ScriptExpr { ok: true, error: "", ops: script_ops_push(current, script_op(op_call(), index, name)), at: cursor }
+}
+
+// Unary and primary: number, string, array literal, name, call, index,
+// `-expr`, `(expr)`.
+fn script_parse_unary(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>, locals: List<String>, fn_specs: List<ScriptFnSpec>) -> ScriptExpr {
     if at >= toks.len() {
         return script_expr_fail(ops, at, "expected a value")
     }
@@ -354,18 +729,65 @@ fn script_parse_unary(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>) -> Sc
     if tok.kind == script_tok_num() {
         return ScriptExpr { ok: true, error: "", ops: script_ops_push(ops, script_op(op_push(), tok.value, "")), at: at + 1 }
     }
+    if tok.kind == script_tok_str() {
+        return ScriptExpr { ok: true, error: "", ops: script_ops_push(ops, script_op(op_push_str(), 0, tok.text)), at: at + 1 }
+    }
     if tok.kind == script_tok_name() {
-        return ScriptExpr { ok: true, error: "", ops: script_ops_push(ops, script_op(op_load(), 0, tok.text)), at: at + 1 }
+        if at + 1 < toks.len() && toks[at + 1].text == "(" {
+            return script_parse_call(toks, at, ops, locals, fn_specs)
+        }
+        if at + 1 < toks.len() && toks[at + 1].text == "[" {
+            let index = script_parse_expr(toks, at + 2, ops, 0, locals, fn_specs)
+            if !index.ok {
+                return index
+            }
+            if index.at >= toks.len() || toks[index.at].text != "]" {
+                return script_expr_fail(index.ops, index.at, "missing ]")
+            }
+            let spec = script_spec_for(tok.text, locals)
+            return ScriptExpr { ok: true, error: "", ops: script_ops_push(index.ops, script_op(op_load_index(), 0, spec)), at: index.at + 1 }
+        }
+        return ScriptExpr { ok: true, error: "", ops: script_emit_name(ops, tok.text, locals, true), at: at + 1 }
     }
     if tok.kind == script_tok_op() && tok.text == "-" {
-        let inner = script_parse_unary(toks, at + 1, ops)
+        let inner = script_parse_unary(toks, at + 1, ops, locals, fn_specs)
         if !inner.ok {
             return inner
         }
         return ScriptExpr { ok: true, error: "", ops: script_ops_push(inner.ops, script_op(op_neg(), 0, "")), at: inner.at }
     }
+    if tok.kind == script_tok_op() && tok.text == "[" {
+        var current = ops
+        var count = 0
+        if at + 1 < toks.len() && toks[at + 1].text == "]" {
+            return ScriptExpr { ok: true, error: "", ops: script_ops_push(current, script_op(op_make_array(), 0, "")), at: at + 2 }
+        }
+        var cursor = at + 1
+        var looping = true
+        while looping {
+            let item = script_parse_expr(toks, cursor, current, 0, locals, fn_specs)
+            if !item.ok {
+                return item
+            }
+            current = item.ops
+            cursor = item.at
+            count = count + 1
+            if cursor >= toks.len() {
+                return script_expr_fail(current, cursor, "missing ]")
+            }
+            if toks[cursor].text == "," {
+                cursor = cursor + 1
+            } else if toks[cursor].text == "]" {
+                cursor = cursor + 1
+                looping = false
+            } else {
+                return script_expr_fail(current, cursor, "expected , or ]")
+            }
+        }
+        return ScriptExpr { ok: true, error: "", ops: script_ops_push(current, script_op(op_make_array(), count, "")), at: cursor }
+    }
     if tok.kind == script_tok_op() && tok.text == "(" {
-        let inner = script_parse_expr(toks, at + 1, ops, 0)
+        let inner = script_parse_expr(toks, at + 1, ops, 0, locals, fn_specs)
         if !inner.ok {
             return inner
         }
@@ -377,8 +799,8 @@ fn script_parse_unary(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>) -> Sc
     return script_expr_fail(ops, at, "unexpected ${tok.text}")
 }
 
-fn script_parse_expr(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>, min_precedence: Int) -> ScriptExpr {
-    let lhs = script_parse_unary(toks, at, ops)
+fn script_parse_expr(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>, min_precedence: Int, locals: List<String>, fn_specs: List<ScriptFnSpec>) -> ScriptExpr {
+    let lhs = script_parse_unary(toks, at, ops, locals, fn_specs)
     if !lhs.ok {
         return lhs
     }
@@ -393,7 +815,7 @@ fn script_parse_expr(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>, min_pr
             if tok.kind != script_tok_op() || precedence < 1 || precedence < min_precedence {
                 looping = false
             } else {
-                let rhs = script_parse_expr(toks, current.at + 1, current.ops, precedence + 1)
+                let rhs = script_parse_expr(toks, current.at + 1, current.ops, precedence + 1, locals, fn_specs)
                 if !rhs.ok {
                     return rhs
                 }
@@ -465,197 +887,399 @@ fn script_header_level(line: String) -> Int {
 fn script_strip_comment(line: String) -> String {
     let chars = line.chars()
     var text = ""
+    var in_string = false
     var i = 0
     while i < chars.len() {
-        if chars[i] == "#" {
+        if chars[i] == "\"" {
+            in_string = !in_string
+            text = text + chars[i]
+        } else if chars[i] == "#" && !in_string {
             return text
+        } else if chars[i] == "\\" && in_string && i + 1 < chars.len() {
+            text = text + chars[i] + chars[i + 1]
+            i = i + 1
+        } else {
+            text = text + chars[i]
         }
-        text = text + chars[i]
         i = i + 1
     }
     return text
 }
 
-// Compiles the whole source. Any diagnostic rejects the program whole: a
-// half-compiled script would leave the VM in an undefined state.
-fn script_compile(source: String) -> ScriptProgram {
-    let lines = source.split("\n")
-    var ops: List<ScriptOp> = []
-    var statics: List<String> = []
+// The compiler state, threaded by value so every helper returns the whole
+// result rather than mutating a shared buffer.
+struct ScriptCompile {
+    ok: Bool,
+    error: String,
+    ops: List<ScriptOp>,
+    statics: List<String>,
+    locals: List<String>,
+    tick_start: Int,
+    saw_header: Bool,
+    tick_seen: Bool,
+}
+
+fn script_compile_empty() -> ScriptCompile {
+    return ScriptCompile { ok: true, error: "", ops: [], statics: [], locals: [], tick_start: 0, saw_header: false, tick_seen: false }
+}
+
+fn script_compile_fail(state: ScriptCompile, reason: String) -> ScriptCompile {
+    return ScriptCompile { ok: false, error: reason, ops: state.ops, statics: state.statics, locals: state.locals, tick_start: state.tick_start, saw_header: state.saw_header, tick_seen: state.tick_seen }
+}
+
+// Compiles `lines[from, to)`. Top level (`in_fn` false) owns the sections and
+// skips the function bodies the pre-scan found; a function body is a plain
+// block that stops before its `end`.
+fn script_compile_body(lines: List<String>, from: Int, to: Int, seed: ScriptCompile, in_fn: Bool, specs: List<ScriptFnSpec>) -> ScriptCompile {
+    var state = seed
+    var section = 2
     var kinds: List<Int> = []
     var marks: List<Int> = []
     var loops: List<Int> = []
-    var section = 2
-    var tick_start = 0
-    var saw_header = false
-    var tick_seen = false
-    var ok = true
-    var error = ""
-    var i = 0
-    while i < lines.len() && ok {
-        let raw = script_strip_comment(lines[i]).trim()
-        let level = script_header_level(raw)
-        if level == 0 - 1 {
-            ok = false
-            error = "unknown section on line ${i + 1} · use on start or on tick"
-        } else if level == 1 || level == 2 {
-            if kinds.len() > 0 {
-                ok = false
-                error = "unclosed block before line ${i + 1}"
-            } else if level == 1 {
-                section = 1
-                saw_header = true
-            } else {
-                if !tick_seen {
-                    tick_start = ops.len()
-                    tick_seen = true
+    var breaks: List<List<Int>> = []
+    var i = from
+    while i < to && state.ok {
+        var skip_to = 0 - 1
+        if !in_fn {
+            var s = 0
+            while s < specs.len() {
+                if specs[s].header == i {
+                    skip_to = specs[s].end
                 }
-                section = 2
-                saw_header = true
-            }
-        } else if raw.len() > 0 {
-            let toks = script_tokenize(raw)
-            if toks.len() > 0 {
-                let first = toks[0]
-                if first.kind == script_tok_name() && first.text == "end" {
-                    if kinds.len() == 0 {
-                        // No open if/while: this closes the section body.
-                        // Sections are prose, not indentation, so `end` is
-                        // accepted and ignored here.
-                    } else {
-                        let kind = kinds[kinds.len() - 1]
-                        let mark = marks[marks.len() - 1]
-                        if kind == 2 {
-                            // Loop back to the condition, then exit here.
-                            ops = script_ops_push(ops, script_op(op_jmp(), loops[loops.len() - 1], ""))
-                            ops = script_ops_set(ops, mark, op_jz(), ops.len(), "")
-                            var next_loops: List<Int> = []
-                            var n = 0
-                            while n < loops.len() - 1 {
-                                next_loops.push(loops[n])
-                                n = n + 1
-                            }
-                            loops = next_loops
-                        } else if kind == 3 {
-                            // if/else: the mark holds the jump over the else
-                            // body; the condition already jumps into it.
-                            ops = script_ops_set(ops, mark, op_jmp(), ops.len(), "")
-                        } else {
-                            // Plain if: the mark is still the conditional jump
-                            // over the body, so it keeps the jz opcode.
-                            ops = script_ops_set(ops, mark, op_jz(), ops.len(), "")
-                        }
-                        var next_kinds: List<Int> = []
-                        var next_marks: List<Int> = []
-                        var m = 0
-                        while m < kinds.len() - 1 {
-                            next_kinds.push(kinds[m])
-                            next_marks.push(marks[m])
-                            m = m + 1
-                        }
-                        kinds = next_kinds
-                        marks = next_marks
-                    }
-                } else if first.kind == script_tok_name() && first.text == "else" {
-                    if kinds.len() == 0 || kinds[kinds.len() - 1] != 1 {
-                        ok = false
-                        error = "else without if on line ${i + 1}"
-                    } else {
-                        let mark = marks[marks.len() - 1]
-                        ops = script_ops_set(ops, mark, op_jz(), ops.len(), "")
-                        ops = script_ops_push(ops, script_op(op_jmp(), 0, ""))
-                        marks[marks.len() - 1] = ops.len() - 1
-                        kinds[kinds.len() - 1] = 3
-                    }
-                } else if first.kind == script_tok_name() && first.text == "if" {
-                    let parsed = script_parse_expr(toks, 1, ops, 0)
-                    if !parsed.ok {
-                        ok = false
-                        error = "${parsed.error} on line ${i + 1}"
-                    } else if parsed.at != toks.len() {
-                        ok = false
-                        error = "trailing tokens after if on line ${i + 1}"
-                    } else {
-                        ops = script_ops_push(parsed.ops, script_op(op_jz(), 0, ""))
-                        kinds.push(1)
-                        marks.push(ops.len() - 1)
-                    }
-                } else if first.kind == script_tok_name() && first.text == "while" {
-                    let loop_start = ops.len()
-                    let parsed = script_parse_expr(toks, 1, ops, 0)
-                    if !parsed.ok {
-                        ok = false
-                        error = "${parsed.error} on line ${i + 1}"
-                    } else if parsed.at != toks.len() {
-                        ok = false
-                        error = "trailing tokens after while on line ${i + 1}"
-                    } else {
-                        ops = script_ops_push(parsed.ops, script_op(op_jz(), 0, ""))
-                        kinds.push(2)
-                        marks.push(ops.len() - 1)
-                        loops.push(loop_start)
-                    }
-                } else if first.kind == script_tok_name() && (first.text == "set" || first.text == "let") {
-                    if toks.len() < 4 || toks[1].kind != script_tok_name() || toks[2].text != "=" {
-                        ok = false
-                        error = "expected ${first.text} name = value on line ${i + 1}"
-                    } else {
-                        let parsed = script_parse_expr(toks, 3, ops, 0)
-                        if !parsed.ok {
-                            ok = false
-                            error = "${parsed.error} on line ${i + 1}"
-                        } else if parsed.at != toks.len() {
-                            ok = false
-                            error = "trailing tokens on line ${i + 1}"
-                        } else {
-                            let name = toks[1].text
-                            ops = script_ops_push(parsed.ops, script_op(op_store(), 0, name))
-                            if first.text == "let" && !script_has_name(statics, name) {
-                                statics.push(name)
-                            }
-                        }
-                    }
-                } else if first.kind == script_tok_name() && first.text == "print" {
-                    let parsed = script_parse_expr(toks, 1, ops, 0)
-                    if !parsed.ok {
-                        ok = false
-                        error = "${parsed.error} on line ${i + 1}"
-                    } else if parsed.at != toks.len() {
-                        ok = false
-                        error = "trailing tokens after print on line ${i + 1}"
-                    } else {
-                        ops = script_ops_push(parsed.ops, script_op(op_print(), 0, ""))
-                    }
-                } else {
-                    ok = false
-                    error = "unknown statement on line ${i + 1} · ${first.text}"
-                }
+                s = s + 1
             }
         }
-        i = i + 1
+        if skip_to >= 0 {
+            i = skip_to + 1
+        } else {
+            let raw = script_strip_comment(lines[i]).trim()
+            let level = script_header_level(raw)
+            if level == 0 - 1 && !in_fn {
+                state = script_compile_fail(state, "unknown section on line ${i + 1} · use on start or on tick")
+                i = to
+            } else if level == 1 || level == 2 {
+                if in_fn || kinds.len() > 0 {
+                    state = script_compile_fail(state, if in_fn { "on section inside fn on line ${i + 1}" } else { "unclosed block before line ${i + 1}" })
+                    i = to
+                } else if level == 1 {
+                    section = 1
+                    state.saw_header = true
+                    i = i + 1
+                } else {
+                    if !state.tick_seen {
+                        state.tick_start = state.ops.len()
+                        state.tick_seen = true
+                    }
+                    section = 2
+                    state.saw_header = true
+                    i = i + 1
+                }
+            } else if raw.len() > 0 {
+                let toks = script_tokenize(raw)
+                if toks.len() == 0 {
+                    i = i + 1
+                } else {
+                    let first = toks[0]
+                    if first.kind == script_tok_name() && first.text == "end" {
+                        if kinds.len() == 0 {
+                            if in_fn {
+                                // A body is compiled up to its closing `end`, so
+                                // an extra one is a real error there.
+                                state = script_compile_fail(state, "end without a block on line ${i + 1}")
+                                i = to
+                            } else {
+                                // At top level `end` may close the prose section
+                                // body instead of a block, as it always has.
+                                i = i + 1
+                            }
+                        } else {
+                            let kind = kinds[kinds.len() - 1]
+                            let mark = marks[marks.len() - 1]
+                            if kind == 2 {
+                                state.ops = script_ops_push(state.ops, script_op(op_jmp(), loops[loops.len() - 1], ""))
+                                state.ops = script_ops_set(state.ops, mark, op_jz(), state.ops.len(), "")
+                                let sites = breaks[breaks.len() - 1]
+                                var s = 0
+                                while s < sites.len() {
+                                    state.ops = script_ops_set(state.ops, sites[s], op_jmp(), state.ops.len(), "")
+                                    s = s + 1
+                                }
+                                var next_loops: List<Int> = []
+                                var n = 0
+                                while n < loops.len() - 1 {
+                                    next_loops.push(loops[n])
+                                    n = n + 1
+                                }
+                                loops = next_loops
+                                var next_breaks: List<List<Int>> = []
+                                var b = 0
+                                while b < breaks.len() - 1 {
+                                    next_breaks.push(breaks[b])
+                                    b = b + 1
+                                }
+                                breaks = next_breaks
+                            } else if kind == 3 {
+                                state.ops = script_ops_set(state.ops, mark, op_jmp(), state.ops.len(), "")
+                            } else {
+                                state.ops = script_ops_set(state.ops, mark, op_jz(), state.ops.len(), "")
+                            }
+                            var next_kinds: List<Int> = []
+                            var next_marks: List<Int> = []
+                            var m = 0
+                            while m < kinds.len() - 1 {
+                                next_kinds.push(kinds[m])
+                                next_marks.push(marks[m])
+                                m = m + 1
+                            }
+                            kinds = next_kinds
+                            marks = next_marks
+                            i = i + 1
+                        }
+                    } else if first.kind == script_tok_name() && first.text == "else" {
+                        if kinds.len() == 0 || kinds[kinds.len() - 1] != 1 {
+                            state = script_compile_fail(state, "else without if on line ${i + 1}")
+                            i = to
+                        } else {
+                            let mark = marks[marks.len() - 1]
+                            state.ops = script_ops_set(state.ops, mark, op_jz(), state.ops.len(), "")
+                            state.ops = script_ops_push(state.ops, script_op(op_jmp(), 0, ""))
+                            marks[marks.len() - 1] = state.ops.len() - 1
+                            kinds[kinds.len() - 1] = 3
+                            i = i + 1
+                        }
+                    } else if first.kind == script_tok_name() && first.text == "if" {
+                        let parsed = script_parse_expr(toks, 1, state.ops, 0, state.locals, specs)
+                        if !parsed.ok {
+                            state = script_compile_fail(state, "${parsed.error} on line ${i + 1}")
+                            i = to
+                        } else if parsed.at != toks.len() {
+                            state = script_compile_fail(state, "trailing tokens after if on line ${i + 1}")
+                            i = to
+                        } else {
+                            state.ops = script_ops_push(parsed.ops, script_op(op_jz(), 0, ""))
+                            kinds.push(1)
+                            marks.push(state.ops.len() - 1)
+                            i = i + 1
+                        }
+                    } else if first.kind == script_tok_name() && first.text == "while" {
+                        let loop_start = state.ops.len()
+                        let parsed = script_parse_expr(toks, 1, state.ops, 0, state.locals, specs)
+                        if !parsed.ok {
+                            state = script_compile_fail(state, "${parsed.error} on line ${i + 1}")
+                            i = to
+                        } else if parsed.at != toks.len() {
+                            state = script_compile_fail(state, "trailing tokens after while on line ${i + 1}")
+                            i = to
+                        } else {
+                            state.ops = script_ops_push(parsed.ops, script_op(op_jz(), 0, ""))
+                            kinds.push(2)
+                            marks.push(state.ops.len() - 1)
+                            loops.push(loop_start)
+                            var no_sites: List<Int> = []
+                            breaks.push(no_sites)
+                            i = i + 1
+                        }
+                    } else if first.kind == script_tok_name() && first.text == "break" {
+                        if loops.len() == 0 {
+                            state = script_compile_fail(state, "break outside while on line ${i + 1}")
+                            i = to
+                        } else {
+                            state.ops = script_ops_push(state.ops, script_op(op_jmp(), 0, ""))
+                            var sites = breaks[breaks.len() - 1]
+                            sites.push(state.ops.len() - 1)
+                            breaks[breaks.len() - 1] = sites
+                            i = i + 1
+                        }
+                    } else if first.kind == script_tok_name() && first.text == "continue" {
+                        if loops.len() == 0 {
+                            state = script_compile_fail(state, "continue outside while on line ${i + 1}")
+                            i = to
+                        } else {
+                            state.ops = script_ops_push(state.ops, script_op(op_jmp(), loops[loops.len() - 1], ""))
+                            i = i + 1
+                        }
+                    } else if first.kind == script_tok_name() && first.text == "return" {
+                        if !in_fn {
+                            state = script_compile_fail(state, "return outside fn on line ${i + 1}")
+                            i = to
+                        } else if toks.len() == 1 {
+                            state.ops = script_ops_push(state.ops, script_op(op_push(), 0, ""))
+                            state.ops = script_ops_push(state.ops, script_op(op_ret(), 0, ""))
+                            i = i + 1
+                        } else {
+                            let parsed = script_parse_expr(toks, 1, state.ops, 0, state.locals, specs)
+                            if !parsed.ok {
+                                state = script_compile_fail(state, "${parsed.error} on line ${i + 1}")
+                                i = to
+                            } else if parsed.at != toks.len() {
+                                state = script_compile_fail(state, "trailing tokens after return on line ${i + 1}")
+                                i = to
+                            } else {
+                                state.ops = script_ops_push(parsed.ops, script_op(op_ret(), 0, ""))
+                                i = i + 1
+                            }
+                        }
+                    } else if first.kind == script_tok_name() && (first.text == "let" || first.text == "set") {
+                        if toks.len() < 3 || toks[1].kind != script_tok_name() {
+                            state = script_compile_fail(state, "expected ${first.text} name = value on line ${i + 1}")
+                            i = to
+                        } else if toks[2].text == "[" {
+                            let parsed_index = script_parse_expr(toks, 3, state.ops, 0, state.locals, specs)
+                            if !parsed_index.ok {
+                                state = script_compile_fail(state, "${parsed_index.error} on line ${i + 1}")
+                                i = to
+                            } else if parsed_index.at + 1 >= toks.len() || toks[parsed_index.at].text != "]" || toks[parsed_index.at + 1].text != "=" {
+                                state = script_compile_fail(state, "expected ] = on line ${i + 1}")
+                                i = to
+                            } else {
+                                let parsed_value = script_parse_expr(toks, parsed_index.at + 2, parsed_index.ops, 0, state.locals, specs)
+                                if !parsed_value.ok {
+                                    state = script_compile_fail(state, "${parsed_value.error} on line ${i + 1}")
+                                    i = to
+                                } else if parsed_value.at != toks.len() {
+                                    state = script_compile_fail(state, "trailing tokens on line ${i + 1}")
+                                    i = to
+                                } else {
+                                    let spec = script_spec_for(toks[1].text, state.locals)
+                                    state.ops = script_ops_push(parsed_value.ops, script_op(op_store_index(), 0, spec))
+                                    i = i + 1
+                                }
+                            }
+                        } else if toks[2].text != "=" {
+                            state = script_compile_fail(state, "expected ${first.text} name = value on line ${i + 1}")
+                            i = to
+                        } else {
+                            let parsed = script_parse_expr(toks, 3, state.ops, 0, state.locals, specs)
+                            if !parsed.ok {
+                                state = script_compile_fail(state, "${parsed.error} on line ${i + 1}")
+                                i = to
+                            } else if parsed.at != toks.len() {
+                                state = script_compile_fail(state, "trailing tokens on line ${i + 1}")
+                                i = to
+                            } else {
+                                let name = toks[1].text
+                                if in_fn {
+                                    var slot = script_local_index(state.locals, name)
+                                    if slot < 0 && first.text == "let" {
+                                        var locals = state.locals
+                                        locals.push(name)
+                                        state.locals = locals
+                                        slot = locals.len() - 1
+                                    }
+                                    if slot >= 0 {
+                                        state.ops = script_ops_push(parsed.ops, script_op(op_store_local(), slot, ""))
+                                    } else {
+                                        state.ops = script_ops_push(parsed.ops, script_op(op_store(), 0, name))
+                                    }
+                                } else {
+                                    if first.text == "let" && !script_has_name(state.statics, name) {
+                                        var statics = state.statics
+                                        statics.push(name)
+                                        state.statics = statics
+                                    }
+                                    state.ops = script_ops_push(parsed.ops, script_op(op_store(), 0, name))
+                                }
+                                i = i + 1
+                            }
+                        }
+                    } else if first.kind == script_tok_name() && first.text == "print" {
+                        let parsed = script_parse_expr(toks, 1, state.ops, 0, state.locals, specs)
+                        if !parsed.ok {
+                            state = script_compile_fail(state, "${parsed.error} on line ${i + 1}")
+                            i = to
+                        } else if parsed.at != toks.len() {
+                            state = script_compile_fail(state, "trailing tokens after print on line ${i + 1}")
+                            i = to
+                        } else {
+                            state.ops = script_ops_push(parsed.ops, script_op(op_print(), 0, ""))
+                            i = i + 1
+                        }
+                    } else if first.kind == script_tok_name() && toks.len() > 1 && toks[1].text == "(" {
+                        let parsed = script_parse_expr(toks, 0, state.ops, 0, state.locals, specs)
+                        if !parsed.ok {
+                            state = script_compile_fail(state, "${parsed.error} on line ${i + 1}")
+                            i = to
+                        } else if parsed.at != toks.len() {
+                            state = script_compile_fail(state, "trailing tokens on line ${i + 1}")
+                            i = to
+                        } else {
+                            state.ops = script_ops_push(parsed.ops, script_op(op_drop(), 0, ""))
+                            i = i + 1
+                        }
+                    } else {
+                        state = script_compile_fail(state, "unknown statement on line ${i + 1} · ${first.text}")
+                        i = to
+                    }
+                }
+            } else {
+                i = i + 1
+            }
+        }
     }
-    if ok && kinds.len() > 0 {
-        ok = false
-        error = "unclosed block · missing end"
+    if state.ok && kinds.len() > 0 {
+        state = script_compile_fail(state, "unclosed block · missing end")
     }
-    if !saw_header {
+    return state
+}
+
+// Compiles the whole source. Any diagnostic rejects the program whole: a
+// script never runs half of its statements.
+fn script_compile(source: String) -> ScriptProgram {
+    let lines = source.split("\n")
+    let scan = script_prescan(lines)
+    if !scan.ok {
+        return script_program_invalid(scan.error)
+    }
+    // Section code first, so `code_end` is the boundary a section stops at.
+    var top = script_compile_body(lines, 0, lines.len(), script_compile_empty(), false, scan.specs)
+    if !top.ok {
+        return ScriptProgram { ops: [], tick_start: 0, code_end: 0, statics: top.statics, functions: [], ok: false, error: top.error }
+    }
+    var code_end = top.ops.len()
+    var functions: List<ScriptFn> = []
+    var index = 0
+    while index < scan.specs.len() {
+        let spec = scan.specs[index]
+        var seed = script_compile_empty()
+        seed.ops = top.ops
+        // Parameters occupy the first local slots; declarations append after
+        // them, so a body compiles against the same slot numbering the call
+        // fills.
+        seed.locals = spec.params
+        var body = script_compile_body(lines, spec.header + 1, spec.end, seed, true, scan.specs)
+        if !body.ok {
+            return ScriptProgram { ops: [], tick_start: 0, code_end: 0, statics: top.statics, functions: [], ok: false, error: body.error }
+        }
+        // A body that falls off the end returns zero rather than running into
+        // the next function.
+        body.ops = script_ops_push(body.ops, script_op(op_push(), 0, ""))
+        body.ops = script_ops_push(body.ops, script_op(op_ret(), 0, ""))
+        functions.push(ScriptFn { name: spec.name, params: spec.params, locals: body.locals, body_start: top.ops.len() })
+        top.ops = body.ops
+        index = index + 1
+    }
+    var tick_start = top.tick_start
+    if !top.saw_header {
         // A headerless script is all tick, including the top-level `let`
         // initialisers (they run on the first tick).
         tick_start = 0
-    } else if !tick_seen {
-        tick_start = ops.len()
+    } else if !top.tick_seen {
+        tick_start = code_end
     }
-    if !ok {
-        return ScriptProgram { ops: [], tick_start: 0, statics: statics, ok: false, error: error }
-    }
-    return ScriptProgram { ops: ops, tick_start: tick_start, statics: statics, ok: true, error: "" }
+    return ScriptProgram { ops: top.ops, tick_start: tick_start, code_end: code_end, statics: top.statics, functions: functions, ok: true, error: "" }
 }
 
 // ---------- runtime ----------
 
+// Persistent variable storage. `kinds` says how to read a value: 0 number,
+// 1 index into `texts`, 2 index into `arrays`. Strings are immutable and
+// interned, arrays are references, and both tables grow with the run.
 struct ScriptState {
     names: List<String>,
     values: List<Int>,
+    kinds: List<Int>,
+    texts: List<String>,
+    arrays: List<List<Int>>,
 }
 
 struct ScriptRun {
@@ -669,13 +1293,15 @@ struct ScriptRun {
 fn script_state_new(program: ScriptProgram) -> ScriptState {
     var names: List<String> = []
     var values: List<Int> = []
+    var kinds: List<Int> = []
     var i = 0
     while i < program.statics.len() {
         names.push(program.statics[i])
         values.push(0)
+        kinds.push(0)
         i = i + 1
     }
-    return ScriptState { names: names, values: values }
+    return ScriptState { names: names, values: values, kinds: kinds, texts: [], arrays: [] }
 }
 
 fn script_state_index(state: ScriptState, name: String) -> Int {
@@ -691,6 +1317,7 @@ fn script_state_index(state: ScriptState, name: String) -> Int {
 
 struct ScriptValue {
     ok: Bool,
+    kind: Int,
     value: Int,
     error: String,
 }
@@ -715,124 +1342,227 @@ fn script_number_text(value: Int) -> String {
     return "${sign}${whole}.${pad}${fraction}"
 }
 
+fn script_text_value(state: ScriptState, value: Int) -> String {
+    if value >= 0 && value < state.texts.len() {
+        return state.texts[value]
+    }
+    return ""
+}
+
+struct ScriptInterned {
+    state: ScriptState,
+    index: Int,
+}
+
+fn script_intern(state: ScriptState, text: String) -> ScriptInterned {
+    var texts = state.texts
+    texts.push(text)
+    var next = state
+    next.texts = texts
+    return ScriptInterned { state: next, index: texts.len() - 1 }
+}
+
+fn script_text_of(state: ScriptState, kind: Int, value: Int) -> String {
+    if kind == 1 {
+        return script_text_value(state, value)
+    }
+    if kind == 2 {
+        var out = "["
+        if value >= 0 && value < state.arrays.len() {
+            let items = state.arrays[value]
+            var i = 0
+            while i < items.len() {
+                if i > 0 {
+                    out = out + ", "
+                }
+                out = out + script_number_text(items[i])
+                i = i + 1
+            }
+        }
+        return out + "]"
+    }
+    return script_number_text(value)
+}
+
 // Reads a binding for one entity. Columns are always indexed through the
 // handle, never through a raw slot.
 fn script_read(world: World, state: ScriptState, id: EntityId, name: String) -> ScriptValue {
     let statics = script_state_index(state, name)
     if statics >= 0 {
-        return ScriptValue { ok: true, value: state.values[statics], error: "" }
+        return ScriptValue { ok: true, kind: state.kinds[statics], value: state.values[statics], error: "" }
     }
     if !world_has(world, id) {
-        return ScriptValue { ok: false, value: 0, error: "script entity is gone" }
+        return ScriptValue { ok: false, kind: 0, value: 0, error: "script entity is gone" }
     }
     if name == "self.x" {
-        return ScriptValue { ok: true, value: world_position(world, id).x, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_position(world, id).x, error: "" }
     }
     if name == "self.y" {
-        return ScriptValue { ok: true, value: world_position(world, id).y, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_position(world, id).y, error: "" }
     }
     if name == "self.z" {
-        return ScriptValue { ok: true, value: world_position(world, id).z, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_position(world, id).z, error: "" }
     }
     if name == "self.vx" {
-        return ScriptValue { ok: true, value: world_velocity(world, id).x, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_velocity(world, id).x, error: "" }
     }
     if name == "self.vy" {
-        return ScriptValue { ok: true, value: world_velocity(world, id).y, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_velocity(world, id).y, error: "" }
     }
     if name == "self.vz" {
-        return ScriptValue { ok: true, value: world_velocity(world, id).z, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_velocity(world, id).z, error: "" }
     }
     if name == "self.sx" {
-        return ScriptValue { ok: true, value: world_scale(world, id).x, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_scale(world, id).x, error: "" }
     }
     if name == "self.sy" {
-        return ScriptValue { ok: true, value: world_scale(world, id).y, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_scale(world, id).y, error: "" }
     }
     if name == "self.sz" {
-        return ScriptValue { ok: true, value: world_scale(world, id).z, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_scale(world, id).z, error: "" }
     }
     if name == "time" {
-        return ScriptValue { ok: true, value: fx_ratio(world_step(world), 60), error: "" }
+        return ScriptValue { ok: true, kind: 0, value: fx_ratio(world_step(world), 60), error: "" }
     }
     if name == "step" {
-        return ScriptValue { ok: true, value: world_step(world), error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world_step(world), error: "" }
     }
     if name == "dt" || name == "delta" {
-        return ScriptValue { ok: true, value: fx_ratio(1, 60), error: "" }
+        return ScriptValue { ok: true, kind: 0, value: fx_ratio(1, 60), error: "" }
     }
     if name == "gravity" {
-        return ScriptValue { ok: true, value: world.gravity, error: "" }
+        return ScriptValue { ok: true, kind: 0, value: world.gravity, error: "" }
     }
-    return ScriptValue { ok: false, value: 0, error: "unknown name ${name}" }
+    return ScriptValue { ok: false, kind: 0, value: 0, error: "unknown name ${name}" }
 }
 
 struct ScriptStored {
     world: World,
     state: ScriptState,
+    error: String,
 }
 
-fn script_store(world: World, state: ScriptState, id: EntityId, name: String, value: Int) -> ScriptStored {
+fn script_binding_name(name: String) -> Bool {
+    return name == "self.x" || name == "self.y" || name == "self.z" || name == "self.vx" || name == "self.vy" || name == "self.vz" || name == "self.sx" || name == "self.sy" || name == "self.sz" || name == "time" || name == "step" || name == "dt" || name == "delta" || name == "gravity"
+}
+
+fn script_store(world: World, state: ScriptState, id: EntityId, name: String, kind: Int, value: Int) -> ScriptStored {
     var next_state = state
     let known = script_state_index(state, name)
     if known >= 0 {
         var values = state.values
+        var kinds = state.kinds
         values[known] = value
-        next_state = ScriptState { names: state.names, values: values }
-        return ScriptStored { world: world, state: next_state }
+        kinds[known] = kind
+        next_state = state
+        next_state.values = values
+        next_state.kinds = kinds
+        return ScriptStored { world: world, state: next_state, error: "" }
     }
-    if !world_has(world, id) {
-        return ScriptStored { world: world, state: state }
+    if script_binding_name(name) {
+        if kind != 0 {
+            return ScriptStored { world: world, state: state, error: "${name} needs a number" }
+        }
+        if !world_has(world, id) {
+            return ScriptStored { world: world, state: state, error: "script entity is gone" }
+        }
+        var next_world = world
+        if name == "self.x" {
+            let at = world_position(world, id)
+            next_world = world_set_position(world, id, vec3(value, at.y, at.z))
+        } else if name == "self.y" {
+            let at = world_position(world, id)
+            next_world = world_set_position(world, id, vec3(at.x, value, at.z))
+        } else if name == "self.z" {
+            let at = world_position(world, id)
+            next_world = world_set_position(world, id, vec3(at.x, at.y, value))
+        } else if name == "self.vx" {
+            let at = world_velocity(world, id)
+            next_world = world_set_velocity(world, id, vec3(value, at.y, at.z))
+        } else if name == "self.vy" {
+            let at = world_velocity(world, id)
+            next_world = world_set_velocity(world, id, vec3(at.x, value, at.z))
+        } else if name == "self.vz" {
+            let at = world_velocity(world, id)
+            next_world = world_set_velocity(world, id, vec3(at.x, at.y, value))
+        } else if name == "self.sx" {
+            let at = world_scale(world, id)
+            next_world = world_set_scale(world, id, vec3(value, at.y, at.z))
+        } else if name == "self.sy" {
+            let at = world_scale(world, id)
+            next_world = world_set_scale(world, id, vec3(at.x, value, at.z))
+        } else if name == "self.sz" {
+            let at = world_scale(world, id)
+            next_world = world_set_scale(world, id, vec3(at.x, at.y, value))
+        } else {
+            // Read-only bindings are ignored rather than allowed to shadow the
+            // clock; a script that writes them is almost always a mistake.
+            return ScriptStored { world: world, state: state, error: "" }
+        }
+        return ScriptStored { world: next_world, state: state, error: "" }
     }
-    var next_world = world
-    if name == "self.x" {
-        let at = world_position(world, id)
-        next_world = world_set_position(world, id, vec3(value, at.y, at.z))
-    } else if name == "self.y" {
-        let at = world_position(world, id)
-        next_world = world_set_position(world, id, vec3(at.x, value, at.z))
-    } else if name == "self.z" {
-        let at = world_position(world, id)
-        next_world = world_set_position(world, id, vec3(at.x, at.y, value))
-    } else if name == "self.vx" {
-        let at = world_velocity(world, id)
-        next_world = world_set_velocity(world, id, vec3(value, at.y, at.z))
-    } else if name == "self.vy" {
-        let at = world_velocity(world, id)
-        next_world = world_set_velocity(world, id, vec3(at.x, value, at.z))
-    } else if name == "self.vz" {
-        let at = world_velocity(world, id)
-        next_world = world_set_velocity(world, id, vec3(at.x, at.y, value))
-    } else if name == "self.sx" {
-        let at = world_scale(world, id)
-        next_world = world_set_scale(world, id, vec3(value, at.y, at.z))
-    } else if name == "self.sy" {
-        let at = world_scale(world, id)
-        next_world = world_set_scale(world, id, vec3(at.x, value, at.z))
-    } else if name == "self.sz" {
-        let at = world_scale(world, id)
-        next_world = world_set_scale(world, id, vec3(at.x, at.y, value))
-    } else if name == "time" || name == "step" || name == "dt" || name == "delta" || name == "gravity" {
-        // Read-only bindings are ignored rather than allowed to shadow the
-        // clock; a script that writes them is almost always a mistake.
-        return ScriptStored { world: world, state: state }
-    } else {
-        var names = state.names
-        var values = state.values
-        names.push(name)
-        values.push(value)
-        return ScriptStored { world: world, state: ScriptState { names: names, values: values } }
-    }
-    return ScriptStored { world: next_world, state: state }
+    var names = state.names
+    var values = state.values
+    var kinds = state.kinds
+    names.push(name)
+    values.push(value)
+    kinds.push(kind)
+    next_state = state
+    next_state.names = names
+    next_state.values = values
+    next_state.kinds = kinds
+    return ScriptStored { world: world, state: next_state, error: "" }
 }
 
 fn script_budget() -> Int {
     return 20000
 }
 
-// Runs one section: 1 is `on start`, 2 is `on tick`. The instruction list is
-// shared, so a jump inside one section can never leave it (the compiler closes
-// every block before a header).
+fn script_call_depth() -> Int {
+    return 32
+}
+
+// One call frame: where to return, plus the parameter and local slots. A frame
+// is a value, so recursion is just a list of them.
+struct ScriptFrame {
+    ret_pc: Int,
+    values: List<Int>,
+    kinds: List<Int>,
+}
+
+struct ScriptPopped {
+    ok: Bool,
+    value: Int,
+    kind: Int,
+    values: List<Int>,
+    kinds: List<Int>,
+}
+
+fn script_pop(values: List<Int>, kinds: List<Int>) -> ScriptPopped {
+    if values.len() == 0 || kinds.len() == 0 {
+        return ScriptPopped { ok: false, value: 0, kind: 0, values: values, kinds: kinds }
+    }
+    var kept: List<Int> = []
+    var kept_kinds: List<Int> = []
+    var i = 0
+    while i < values.len() - 1 {
+        kept.push(values[i])
+        kept_kinds.push(kinds[i])
+        i = i + 1
+    }
+    return ScriptPopped { ok: true, value: values[values.len() - 1], kind: kinds[kinds.len() - 1], values: kept, kinds: kept_kinds }
+}
+
+fn script_push_value(values: List<Int>, kinds: List<Int>, value: Int, kind: Int) -> ScriptPopped {
+    var next_values = values
+    var next_kinds = kinds
+    next_values.push(value)
+    next_kinds.push(kind)
+    return ScriptPopped { ok: true, value: value, kind: kind, values: next_values, kinds: next_kinds }
+}
+
+// Runs one section: 1 is `on start`, 2 is `on tick`. Section code stops at
+// `code_end`, so a function body is only entered through a call.
 fn script_run(program: ScriptProgram, state: ScriptState, world: World, id: EntityId, section: Int) -> ScriptRun {
     if !program.ok {
         return ScriptRun { world: world, state: state, ok: false, error: program.error, log: "" }
@@ -843,28 +1573,47 @@ fn script_run(program: ScriptProgram, state: ScriptState, world: World, id: Enti
         return ScriptRun { world: world, state: state, ok: false, error: "script entity is gone", log: "" }
     }
     var from = program.tick_start
-    var to = program.ops.len()
+    var to = program.code_end
     if section == 1 {
         from = 0
         to = program.tick_start
     }
     var pc = from
     var stack: List<Int> = []
+    var skind: List<Int> = []
+    var frames: List<ScriptFrame> = []
     var next_world = world
     var next_state = state
     var log = ""
     var ok = true
     var error = ""
     var steps = 0
-    while pc < to && ok {
-        if steps >= script_budget() {
+    var looping = true
+    while looping && ok {
+        if frames.len() == 0 && (pc >= to || pc < 0) {
+            // The section bound only applies at top level: a call runs in the
+            // body region past `code_end` until its `ret` restores the pc.
+            looping = false
+        } else if pc < 0 || pc >= program.ops.len() {
+            ok = false
+            error = "jump outside the program"
+        } else if steps >= script_budget() {
             ok = false
             error = "step budget exceeded · a loop never exits"
         } else {
             let op = program.ops[pc]
             steps = steps + 1
             if op.code == op_push() {
-                stack.push(op.value)
+                let pushed = script_push_value(stack, skind, op.value, 0)
+                stack = pushed.values
+                skind = pushed.kinds
+                pc = pc + 1
+            } else if op.code == op_push_str() {
+                let interned = script_intern(next_state, op.text)
+                next_state = interned.state
+                let pushed = script_push_value(stack, skind, interned.index, 1)
+                stack = pushed.values
+                skind = pushed.kinds
                 pc = pc + 1
             } else if op.code == op_load() {
                 let value = script_read(next_world, next_state, id, op.text)
@@ -872,152 +1621,537 @@ fn script_run(program: ScriptProgram, state: ScriptState, world: World, id: Enti
                     ok = false
                     error = value.error
                 } else {
-                    stack.push(value.value)
+                    let pushed = script_push_value(stack, skind, value.value, value.kind)
+                    stack = pushed.values
+                    skind = pushed.kinds
                     pc = pc + 1
                 }
+            } else if op.code == op_load_local() {
+                if frames.len() == 0 {
+                    ok = false
+                    error = "local read outside fn"
+                } else {
+                    let frame = frames[frames.len() - 1]
+                    if op.value < 0 || op.value >= frame.values.len() {
+                        ok = false
+                        error = "local slot out of range"
+                    } else {
+                        let pushed = script_push_value(stack, skind, frame.values[op.value], frame.kinds[op.value])
+                        stack = pushed.values
+                        skind = pushed.kinds
+                        pc = pc + 1
+                    }
+                }
             } else if op.code == op_store() {
-                if stack.len() < 1 {
+                let taken = script_pop(stack, skind)
+                if !taken.ok {
                     ok = false
                     error = "store with an empty stack"
                 } else {
-                    let value = stack[stack.len() - 1]
-                    var keep: List<Int> = []
-                    var n = 0
-                    while n < stack.len() - 1 {
-                        keep.push(stack[n])
-                        n = n + 1
-                    }
-                    stack = keep
-                    let stored = script_store(next_world, next_state, id, op.text, value)
+                    stack = taken.values
+                    skind = taken.kinds
+                    let stored = script_store(next_world, next_state, id, op.text, taken.kind, taken.value)
                     next_world = stored.world
                     next_state = stored.state
+                    if stored.error.len() > 0 {
+                        ok = false
+                        error = stored.error
+                    } else {
+                        pc = pc + 1
+                    }
+                }
+            } else if op.code == op_store_local() {
+                let taken = script_pop(stack, skind)
+                if !taken.ok || frames.len() == 0 {
+                    ok = false
+                    error = "local write outside fn"
+                } else {
+                    stack = taken.values
+                    skind = taken.kinds
+                    var frame = frames[frames.len() - 1]
+                    if op.value < 0 || op.value >= frame.values.len() {
+                        ok = false
+                        error = "local slot out of range"
+                    } else {
+                        frame.values[op.value] = taken.value
+                        frame.kinds[op.value] = taken.kind
+                        frames[frames.len() - 1] = frame
+                        pc = pc + 1
+                    }
+                }
+            } else if op.code == op_load_index() {
+                let index = script_pop(stack, skind)
+                if !index.ok {
+                    ok = false
+                    error = "index with an empty stack"
+                } else {
+                    stack = index.values
+                    skind = index.kinds
+                    let slot = script_spec_slot(op.text)
+                    var array_id = 0 - 1
+                    var found = true
+                    if slot >= 0 {
+                        if frames.len() == 0 {
+                            found = false
+                        } else {
+                            let frame = frames[frames.len() - 1]
+                            if frame.kinds[slot] != 2 {
+                                found = false
+                            } else {
+                                array_id = frame.values[slot]
+                            }
+                        }
+                    } else {
+                        let at = script_state_index(next_state, op.text)
+                        if at < 0 || next_state.kinds[at] != 2 {
+                            found = false
+                        } else {
+                            array_id = next_state.values[at]
+                        }
+                    }
+                    if !found || index.kind != 0 {
+                        ok = false
+                        error = "${op.text} is not an array"
+                    } else if array_id < 0 || array_id >= next_state.arrays.len() {
+                        ok = false
+                        error = "array is gone"
+                    } else {
+                        let items = next_state.arrays[array_id]
+                        let at = script_index_int(index.value)
+                        if at < 0 || at >= items.len() {
+                            ok = false
+                            error = "array index out of range"
+                        } else {
+                            let pushed = script_push_value(stack, skind, items[at], 0)
+                            stack = pushed.values
+                            skind = pushed.kinds
+                            pc = pc + 1
+                        }
+                    }
+                }
+            } else if op.code == op_store_index() {
+                let value = script_pop(stack, skind)
+                if !value.ok {
+                    ok = false
+                    error = "indexed store with an empty stack"
+                } else {
+                    let index = script_pop(value.values, value.kinds)
+                    if !index.ok {
+                        ok = false
+                        error = "indexed store with an empty stack"
+                    } else {
+                        stack = index.values
+                        skind = index.kinds
+                        let slot = script_spec_slot(op.text)
+                        var array_id = 0 - 1
+                        var found = true
+                        if slot >= 0 {
+                            if frames.len() == 0 {
+                                found = false
+                            } else {
+                                let frame = frames[frames.len() - 1]
+                                if frame.kinds[slot] != 2 {
+                                    found = false
+                                } else {
+                                    array_id = frame.values[slot]
+                                }
+                            }
+                        } else {
+                            let at = script_state_index(next_state, op.text)
+                            if at < 0 || next_state.kinds[at] != 2 {
+                                found = false
+                            } else {
+                                array_id = next_state.values[at]
+                            }
+                        }
+                        if !found || index.kind != 0 {
+                            ok = false
+                            error = "${op.text} is not an array"
+                        } else if value.kind != 0 {
+                            ok = false
+                            error = "array elements are numbers"
+                        } else if array_id < 0 || array_id >= next_state.arrays.len() {
+                            ok = false
+                            error = "array is gone"
+                        } else {
+                            var arrays = next_state.arrays
+                            var items = arrays[array_id]
+                            let at = script_index_int(index.value)
+                            if at < 0 || at >= items.len() {
+                                ok = false
+                                error = "array index out of range"
+                            } else {
+                                items[at] = value.value
+                                arrays[array_id] = items
+                                next_state.arrays = arrays
+                                pc = pc + 1
+                            }
+                        }
+                    }
+                }
+            } else if op.code == op_make_array() {
+                if stack.len() < op.value {
+                    ok = false
+                    error = "array literal with too few values"
+                } else {
+                    var items: List<Int> = []
+                    var n = 0
+                    while n < op.value {
+                        let item = script_pop(stack, skind)
+                        if item.kind != 0 {
+                            ok = false
+                            error = "array elements are numbers"
+                        }
+                        stack = item.values
+                        skind = item.kinds
+                        items.push(item.value)
+                        n = n + 1
+                    }
+                    // Popping read the elements backwards; put them back in
+                    // source order.
+                    var ordered: List<Int> = []
+                    var r = items.len() - 1
+                    while r >= 0 {
+                        ordered.push(items[r])
+                        r = r - 1
+                    }
+                    var arrays = next_state.arrays
+                    arrays.push(ordered)
+                    next_state.arrays = arrays
+                    let pushed = script_push_value(stack, skind, arrays.len() - 1, 2)
+                    stack = pushed.values
+                    skind = pushed.kinds
+                    if ok {
+                        pc = pc + 1
+                    }
+                }
+            } else if op.code == op_call() {
+                if op.value < 0 || op.value >= program.functions.len() {
+                    ok = false
+                    error = "call to a missing fn"
+                } else if frames.len() >= script_call_depth() {
+                    ok = false
+                    error = "call depth exceeded"
+                } else {
+                    let callee = program.functions[op.value]
+                    let argc = callee.params.len()
+                    if stack.len() < argc {
+                        ok = false
+                        error = "${callee.name} called with too few values"
+                    } else {
+                        var args: List<Int> = []
+                        var arg_kinds: List<Int> = []
+                        var n = 0
+                        while n < argc {
+                            let arg = script_pop(stack, skind)
+                            stack = arg.values
+                            skind = arg.kinds
+                            args.push(arg.value)
+                            arg_kinds.push(arg.kind)
+                            n = n + 1
+                        }
+                        var ordered: List<Int> = []
+                        var ordered_kinds: List<Int> = []
+                        var r = args.len() - 1
+                        while r >= 0 {
+                            ordered.push(args[r])
+                            ordered_kinds.push(arg_kinds[r])
+                            r = r - 1
+                        }
+                        var locals: List<Int> = ordered
+                        var local_kinds: List<Int> = ordered_kinds
+                        var fill = locals.len()
+                        while fill < callee.locals.len() {
+                            locals.push(0)
+                            local_kinds.push(0)
+                            fill = fill + 1
+                        }
+                        frames.push(ScriptFrame { ret_pc: pc + 1, values: locals, kinds: local_kinds })
+                        pc = callee.body_start
+                    }
+                }
+            } else if op.code == op_ret() {
+                let value = script_pop(stack, skind)
+                if !value.ok || frames.len() == 0 {
+                    ok = false
+                    error = "return outside fn"
+                } else {
+                    stack = value.values
+                    skind = value.kinds
+                    let frame = frames[frames.len() - 1]
+                    var next_frames: List<ScriptFrame> = []
+                    var f = 0
+                    while f < frames.len() - 1 {
+                        next_frames.push(frames[f])
+                        f = f + 1
+                    }
+                    frames = next_frames
+                    let pushed = script_push_value(stack, skind, value.value, value.kind)
+                    stack = pushed.values
+                    skind = pushed.kinds
+                    pc = frame.ret_pc
+                }
+            } else if op.code == op_builtin() {
+                let id = op.value / 16
+                let argc = op.value % 16
+                var values: List<Int> = []
+                var value_kinds: List<Int> = []
+                var ok_args = true
+                var n = 0
+                while n < argc {
+                    let arg = script_pop(stack, skind)
+                    if !arg.ok {
+                        ok_args = false
+                    }
+                    stack = arg.values
+                    skind = arg.kinds
+                    values.push(arg.value)
+                    value_kinds.push(arg.kind)
+                    n = n + 1
+                }
+                var ordered: List<Int> = []
+                var ordered_kinds: List<Int> = []
+                var r = values.len() - 1
+                while r >= 0 {
+                    ordered.push(values[r])
+                    ordered_kinds.push(value_kinds[r])
+                    r = r - 1
+                }
+                if !ok_args {
+                    ok = false
+                    error = "${op.text} with too few values"
+                } else if id == 10 {
+                    // len: string length in characters, or array length.
+                    var count = 0
+                    if ordered_kinds[0] == 1 {
+                        count = script_text_value(next_state, ordered[0]).chars().len()
+                    } else if ordered_kinds[0] == 2 {
+                        count = next_state.arrays[ordered[0]].len()
+                    } else {
+                        count = 0
+                    }
+                    let pushed = script_push_value(stack, skind, script_fx_count(count), 0)
+                    stack = pushed.values
+                    skind = pushed.kinds
                     pc = pc + 1
+                } else if id == 11 {
+                    // push(array, value) appends and returns the new length.
+                    if ordered_kinds[0] != 2 || ordered_kinds[1] != 0 {
+                        ok = false
+                        error = "push needs an array and a number"
+                    } else if ordered[0] < 0 || ordered[0] >= next_state.arrays.len() {
+                        ok = false
+                        error = "array is gone"
+                    } else {
+                        var arrays = next_state.arrays
+                        var items = arrays[ordered[0]]
+                        items.push(ordered[1])
+                        arrays[ordered[0]] = items
+                        next_state.arrays = arrays
+                        let pushed = script_push_value(stack, skind, script_fx_count(items.len()), 0)
+                        stack = pushed.values
+                        skind = pushed.kinds
+                        pc = pc + 1
+                    }
+                } else if id == 12 {
+                    let interned = script_intern(next_state, script_text_of(next_state, ordered_kinds[0], ordered[0]))
+                    next_state = interned.state
+                    let pushed = script_push_value(stack, skind, interned.index, 1)
+                    stack = pushed.values
+                    skind = pushed.kinds
+                    pc = pc + 1
+                } else if ordered_kinds[0] != 0 {
+                    ok = false
+                    error = "${op.text} needs a number"
+                } else {
+                    var result = 0
+                    if id == 1 {
+                        if ordered[0] < 0 {
+                            ok = false
+                            error = "sqrt of a negative value"
+                        } else {
+                            result = fx_sqrt(ordered[0])
+                        }
+                    } else if id == 2 {
+                        result = fx_abs(ordered[0])
+                    } else if id == 3 {
+                        if ordered_kinds[1] != 0 {
+                            ok = false
+                            error = "min needs numbers"
+                        } else {
+                            result = fx_min(ordered[0], ordered[1])
+                        }
+                    } else if id == 4 {
+                        if ordered_kinds[1] != 0 {
+                            ok = false
+                            error = "max needs numbers"
+                        } else {
+                            result = fx_max(ordered[0], ordered[1])
+                        }
+                    } else if id == 5 {
+                        result = fx_sin(ordered[0])
+                    } else if id == 6 {
+                        result = fx_cos(ordered[0])
+                    } else if id == 7 {
+                        result = fx_tan(ordered[0])
+                    } else if id == 8 {
+                        result = fx_floor_int(ordered[0])
+                    } else if id == 9 {
+                        result = fx_round_int(ordered[0])
+                    } else {
+                        ok = false
+                        error = "unknown builtin ${op.text}"
+                    }
+                    if ok {
+                        let pushed = script_push_value(stack, skind, result, 0)
+                        stack = pushed.values
+                        skind = pushed.kinds
+                        pc = pc + 1
+                    }
                 }
             } else if op.code == op_neg() {
-                if stack.len() < 1 {
+                let taken = script_pop(stack, skind)
+                if !taken.ok {
                     ok = false
                     error = "negate with an empty stack"
+                } else if taken.kind != 0 {
+                    ok = false
+                    error = "negate needs a number"
                 } else {
-                    let value = stack[stack.len() - 1]
-                    stack[stack.len() - 1] = 0 - value
+                    let pushed = script_push_value(taken.values, taken.kinds, 0 - taken.value, 0)
+                    stack = pushed.values
+                    skind = pushed.kinds
                     pc = pc + 1
                 }
             } else if op.code >= op_add() && op.code <= op_ne() {
-                if stack.len() < 2 {
+                let b = script_pop(stack, skind)
+                let a = script_pop(b.values, b.kinds)
+                if !a.ok || !b.ok {
                     ok = false
                     error = "operator with too few values"
                 } else {
-                    let b = stack[stack.len() - 1]
-                    let a = stack[stack.len() - 2]
+                    stack = a.values
+                    skind = a.kinds
                     var result = 0
-                    var keep: List<Int> = []
-                    var n = 0
-                    while n < stack.len() - 2 {
-                        keep.push(stack[n])
-                        n = n + 1
-                    }
-                    stack = keep
-                    if op.code == op_add() {
-                        result = a + b
+                    var result_kind = 0
+                    if op.code == op_eq() || op.code == op_ne() {
+                        var equal = false
+                        if a.kind == b.kind {
+                            if a.kind == 1 {
+                                equal = script_text_value(next_state, a.value) == script_text_value(next_state, b.value)
+                            } else if a.kind == 2 {
+                                equal = a.value == b.value
+                            } else {
+                                equal = a.value == b.value
+                            }
+                        }
+                        if op.code == op_ne() {
+                            equal = !equal
+                        }
+                        result = script_bool(equal)
+                    } else if op.code == op_add() && (a.kind == 1 || b.kind == 1) {
+                        let text = script_text_of(next_state, a.kind, a.value) + script_text_of(next_state, b.kind, b.value)
+                        let interned = script_intern(next_state, text)
+                        next_state = interned.state
+                        result = interned.index
+                        result_kind = 1
+                    } else if a.kind != 0 || b.kind != 0 {
+                        ok = false
+                        error = "operator needs numbers"
+                    } else if op.code == op_add() {
+                        result = a.value + b.value
                     } else if op.code == op_sub() {
-                        result = a - b
+                        result = a.value - b.value
                     } else if op.code == op_mul() {
-                        result = fx_mul(a, b)
+                        result = fx_mul(a.value, b.value)
                     } else if op.code == op_div() {
-                        if b == 0 {
+                        if b.value == 0 {
                             ok = false
                             error = "division by zero"
                         } else {
-                            result = fx_div(a, b)
+                            result = fx_div(a.value, b.value)
                         }
                     } else if op.code == op_mod() {
-                        if b == 0 {
+                        if b.value == 0 {
                             ok = false
                             error = "modulo by zero"
                         } else {
-                            result = a % b
+                            result = a.value % b.value
                         }
                     } else if op.code == op_lt() {
-                        result = script_bool(a < b)
+                        result = script_bool(a.value < b.value)
                     } else if op.code == op_le() {
-                        result = script_bool(a <= b)
+                        result = script_bool(a.value <= b.value)
                     } else if op.code == op_gt() {
-                        result = script_bool(a > b)
+                        result = script_bool(a.value > b.value)
                     } else if op.code == op_ge() {
-                        result = script_bool(a >= b)
-                    } else if op.code == op_eq() {
-                        result = script_bool(a == b)
-                    } else if op.code == op_ne() {
-                        result = script_bool(a != b)
+                        result = script_bool(a.value >= b.value)
                     }
                     if ok {
-                        stack.push(result)
+                        let pushed = script_push_value(stack, skind, result, result_kind)
+                        stack = pushed.values
+                        skind = pushed.kinds
                         pc = pc + 1
                     }
                 }
             } else if op.code == op_and() || op.code == op_or() {
-                if stack.len() < 2 {
+                let b = script_pop(stack, skind)
+                let a = script_pop(b.values, b.kinds)
+                if !a.ok || !b.ok {
                     ok = false
                     error = "operator with too few values"
                 } else {
-                    let b = stack[stack.len() - 1]
-                    let a = stack[stack.len() - 2]
                     var result = 0
                     if op.code == op_and() {
-                        result = script_bool(a != 0 && b != 0)
+                        result = script_bool(a.value != 0 && b.value != 0)
                     } else {
-                        result = script_bool(a != 0 || b != 0)
+                        result = script_bool(a.value != 0 || b.value != 0)
                     }
-                    var keep: List<Int> = []
-                    var n = 0
-                    while n < stack.len() - 2 {
-                        keep.push(stack[n])
-                        n = n + 1
-                    }
-                    keep.push(result)
-                    stack = keep
+                    let pushed = script_push_value(a.values, a.kinds, result, 0)
+                    stack = pushed.values
+                    skind = pushed.kinds
                     pc = pc + 1
                 }
             } else if op.code == op_jmp() {
                 pc = op.value
             } else if op.code == op_jz() {
-                if stack.len() < 1 {
+                let value = script_pop(stack, skind)
+                if !value.ok {
                     ok = false
                     error = "condition with an empty stack"
                 } else {
-                    let value = stack[stack.len() - 1]
-                    var keep: List<Int> = []
-                    var n = 0
-                    while n < stack.len() - 1 {
-                        keep.push(stack[n])
-                        n = n + 1
-                    }
-                    stack = keep
-                    if value == 0 {
+                    stack = value.values
+                    skind = value.kinds
+                    if value.value == 0 {
                         pc = op.value
                     } else {
                         pc = pc + 1
                     }
                 }
             } else if op.code == op_print() {
-                if stack.len() < 1 {
+                let value = script_pop(stack, skind)
+                if !value.ok {
                     ok = false
                     error = "print with an empty stack"
                 } else {
-                    let value = stack[stack.len() - 1]
-                    var keep: List<Int> = []
-                    var n = 0
-                    while n < stack.len() - 1 {
-                        keep.push(stack[n])
-                        n = n + 1
-                    }
-                    stack = keep
-                    let text = script_number_text(value)
+                    stack = value.values
+                    skind = value.kinds
+                    let text = script_text_of(next_state, value.kind, value.value)
                     if log.len() == 0 {
                         log = text
                     } else if log.len() < 400 {
                         log = log + " · " + text
                     }
+                    pc = pc + 1
+                }
+            } else if op.code == op_drop() {
+                let value = script_pop(stack, skind)
+                if !value.ok {
+                    ok = false
+                    error = "drop with an empty stack"
+                } else {
+                    stack = value.values
+                    skind = value.kinds
                     pc = pc + 1
                 }
             } else {
@@ -1034,6 +2168,20 @@ fn script_bool(value: Bool) -> Int {
         return 1
     }
     return 0
+}
+
+// Arrays are indexed and counted in whole elements, while every number in a
+// script is Q16.16. An index must therefore be an exact multiple of one, and
+// `len`/`push` report a count as a Q16.16 number.
+fn script_index_int(value: Int) -> Int {
+    if value < 0 || value % 65536 != 0 {
+        return 0 - 1
+    }
+    return value / 65536
+}
+
+fn script_fx_count(count: Int) -> Int {
+    return count * 65536
 }
 
 fn script_line_count(source: String) -> Int {

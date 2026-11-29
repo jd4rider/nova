@@ -959,6 +959,162 @@ fn novascript_accepts_godot_lifecycle_headers() {
     assert(!alias_bad.ok)
 }
 
+// ---------- NovaScript v2 (ENG-06.003) ----------
+
+@test
+fn novascript_functions_arrays_strings_and_builtins() {
+    var world = world_new(0)
+    let body = world_spawn(world, 2)
+    world = body.world
+
+    // A function with parameters, a local and a return value. The call is an
+    // expression, so it can feed a binding or another expression.
+    let source = "fn speed(dir, scale)\n  let rate = dir * scale\n  return rate\nend\non tick\n  set self.vx = speed(1, 2)\n  set self.vy = speed(-1, 3)\nend\n"
+    let program = script_compile(source)
+    if !program.ok {
+        panic("fn compile: ${program.error}")
+    }
+    if program.functions.len() != 1 {
+        panic("fn count ${program.functions.len()}")
+    }
+    let run = script_run(program, script_state_new(program), world, body.id, 2)
+    if !run.ok {
+        panic("fn run: ${run.error}")
+    }
+    if world_velocity(run.world, body.id).x != fx(2) {
+        panic("fn vx ${world_velocity(run.world, body.id).x}")
+    }
+    if world_velocity(run.world, body.id).y != fx(-3) {
+        panic("fn vy ${world_velocity(run.world, body.id).y}")
+    }
+
+    // Recursion works because frames are values; a runaway recursion is cut
+    // off by the call-depth limit rather than the host stack.
+    let fact = script_compile("fn f(n)\n  if n <= 1\n    return 1\n  end\n  return n * f(n - 1)\nend\nset self.sx = f(5)")
+    if !fact.ok {
+        panic("fact compile: ${fact.error}")
+    }
+    let fact_run = script_run(fact, script_state_new(fact), world, body.id, 2)
+    if !fact_run.ok {
+        panic("fact run: ${fact_run.error}")
+    }
+    if world_scale(fact_run.world, body.id).x != fx(120) {
+        panic("fact sx ${world_scale(fact_run.world, body.id).x}")
+    }
+
+    let deep = script_compile("fn f(n)\n  return f(n + 1)\nend\nset self.sx = f(0)")
+    if !deep.ok {
+        panic("deep compile: ${deep.error}")
+    }
+    let deep_run = script_run(deep, script_state_new(deep), world, body.id, 2)
+    if deep_run.ok {
+        panic("deep recursion was not cut off")
+    }
+    if deep_run.error != "call depth exceeded" {
+        panic("deep error: ${deep_run.error}")
+    }
+
+    // Arrays: literal, element write, push and len; the array survives in the
+    // static table between statements.
+    let arrays = script_compile("let items = [1, 2, 3]\nset items[1] = 9\npush(items, 4)\nset self.x = items[1]\nset self.y = len(items)\nset self.z = items[0] + items[3]")
+    if !arrays.ok {
+        panic("arrays compile: ${arrays.error}")
+    }
+    let arr_run = script_run(arrays, script_state_new(arrays), world, body.id, 2)
+    if !arr_run.ok {
+        panic("arrays run: ${arr_run.error}")
+    }
+    if world_position(arr_run.world, body.id).x != fx(9) {
+        panic("arrays x ${world_position(arr_run.world, body.id).x}")
+    }
+    if world_position(arr_run.world, body.id).y != fx(4) {
+        panic("arrays y ${world_position(arr_run.world, body.id).y}")
+    }
+    if world_position(arr_run.world, body.id).z != fx(5) {
+        panic("arrays z ${world_position(arr_run.world, body.id).z}")
+    }
+
+    // Strings: literal, concat with a number, len, equality and print.
+    let strings = script_compile("let name = \"run\"\nset name = name + \"ner\"\nprint name + \" \" + str(2)\nset self.x = len(name)\nif name == \"runner\"\n  set self.y = 1\nend")
+    if !strings.ok {
+        panic("strings compile: ${strings.error}")
+    }
+    let str_run = script_run(strings, script_state_new(strings), world, body.id, 2)
+    if !str_run.ok {
+        panic("strings run: ${str_run.error}")
+    }
+    if str_run.log != "runner 2.00" {
+        let at = script_state_index(str_run.state, "name")
+        panic("strings log: [${str_run.log}] name kind ${str_run.state.kinds[at]} value ${str_run.state.values[at]} texts ${str_run.state.texts.len()}")
+    }
+    same(world_position(str_run.world, body.id).x, fx(6))
+    same(world_position(str_run.world, body.id).y, fx(1))
+
+    // break/continue, and the trig builtins in Q16.16 radians.
+    let control = script_compile("let n = 0\nwhile n < 10\n  set n = n + 1\n  if n == 3\n    continue\n  end\n  if n == 6\n    break\n  end\n  set self.z = self.z + n\nend\nset self.sx = sin(0) + cos(0)")
+    if !control.ok {
+        panic("control compile: ${control.error}")
+    }
+    let ctl_run = script_run(control, script_state_new(control), world, body.id, 2)
+    if !ctl_run.ok {
+        panic("control run: ${ctl_run.error}")
+    }
+    // 1 + 2 + 4 + 5: 3 is skipped and the loop stops before 6. sin(0) + cos(0)
+    // is 1 within the trig approximation's one-unit rounding.
+    same(world_position(ctl_run.world, body.id).z, fx(12))
+    if !near(world_scale(ctl_run.world, body.id).x, fx(1), 2) {
+        panic("trig ${world_scale(ctl_run.world, body.id).x}")
+    }
+}
+
+@test
+fn novascript_rejects_bad_v2_scripts() {
+    // Arity, unknown functions, builtin shadowing, duplicate and unclosed
+    // declarations, and statements that only exist inside a function or loop.
+    assert(!script_compile("fn f(a)\n  return a\nend\nset self.x = f()").ok)
+    assert(!script_compile("fn f(a)\n  return a\nend\nset self.x = f(1, 2)").ok)
+    assert(!script_compile("set self.x = missing(1)").ok)
+    assert(!script_compile("break").ok)
+    assert(!script_compile("continue").ok)
+    assert(!script_compile("return 1").ok)
+    assert(!script_compile("fn sin(a)\n  return a\nend").ok)
+    assert(!script_compile("fn f(a)\n  return a\nend\nfn f(b)\n  return b\nend").ok)
+    assert(!script_compile("fn f(a)\n  set self.x = 1").ok)
+    assert(!script_compile("fn f(a)\n  on tick\n    print 1\n  end\nend").ok)
+    assert(!script_compile("let s = \"unterminated").ok)
+
+    var world = world_new(0)
+    let body = world_spawn(world, 2)
+    world = body.world
+
+    // Type errors are caught at run time with a message instead of corrupting
+    // a column: arrays hold numbers, bindings need numbers, and an index must
+    // be inside the array.
+    let mixed = script_compile("let a = [1]\npush(a, \"two\")")
+    assert(mixed.ok)
+    let mixed_run = script_run(mixed, script_state_new(mixed), world, body.id, 2)
+    assert(!mixed_run.ok)
+    same_text(mixed_run.error, "push needs an array and a number")
+
+    let binding = script_compile("set self.x = \"text\"")
+    assert(binding.ok)
+    let binding_run = script_run(binding, script_state_new(binding), world, body.id, 2)
+    assert(!binding_run.ok)
+    same_text(binding_run.error, "self.x needs a number")
+
+    let range = script_compile("let a = [1]\nset self.x = a[4]")
+    assert(range.ok)
+    let range_run = script_run(range, script_state_new(range), world, body.id, 2)
+    assert(!range_run.ok)
+    same_text(range_run.error, "array index out of range")
+
+    let not_array = script_compile("let n = 1\nset self.x = n[0]")
+    assert(not_array.ok)
+    let not_array_run = script_run(not_array, script_state_new(not_array), world, body.id, 2)
+    assert(!not_array_run.ok)
+    same_text(not_array_run.error, "n is not an array")
+}
+
 
 @test
 fn collision_2d_sweeps_and_bounces() {
