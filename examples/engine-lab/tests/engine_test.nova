@@ -822,7 +822,7 @@ fn novascript_compiles_expressions() {
     // A script with no section header is all tick.
     let headerless = script_compile("print 2")
     assert(headerless.ok)
-    same(headerless.tick_start, 0)
+    same(headerless.starts[2], 0)
     run = script_run(headerless, script_state_new(headerless), world, body.id, 1)
     same_text(run.log, "")
     run = script_run(headerless, script_state_new(headerless), world, body.id, 2)
@@ -833,8 +833,12 @@ fn novascript_compiles_expressions() {
 fn novascript_runs_start_and_tick_with_statics() {
     let source = "let dir = 1\non start\n  print 7\nend\non tick\n  set self.vx = dir * 2\n  if self.x > 1\n    set dir = -1\n  end\nend\n"
     let program = script_compile(source)
-    assert(program.ok)
-    assert(program.tick_start > 0)
+    if !program.ok {
+        panic("start/tick compile: ${program.error}")
+    }
+    if program.starts[2] <= 0 {
+        panic("tick start ${program.starts[2]}")
+    }
 
     var world = world_new(0)
     let body = world_spawn(world, 2)
@@ -843,7 +847,9 @@ fn novascript_runs_start_and_tick_with_statics() {
     // The `let` initialiser is part of the start section: it runs once and the
     // value survives every tick.
     let started = script_run(program, state, world, body.id, 1)
-    assert(started.ok)
+    if !started.ok {
+        panic("start run: ${started.error}")
+    }
     same_text(started.log, "7.00")
     world = started.world
     state = started.state
@@ -851,7 +857,9 @@ fn novascript_runs_start_and_tick_with_statics() {
     var tick = 0
     while tick < 70 {
         let stepped = script_run(program, state, world, body.id, 2)
-        assert(stepped.ok)
+        if !stepped.ok {
+            panic("tick ${tick} run: ${stepped.error}")
+        }
         world = world_tick(stepped.world, fx_ratio(1, 60))
         state = stepped.state
         tick = tick + 1
@@ -859,7 +867,9 @@ fn novascript_runs_start_and_tick_with_statics() {
     // 2 m/s crosses the x > 1 bound at about tick 31, flips `dir` through the
     // script's static and then travels back through zero. Both the static and
     // the velocity write therefore prove the whole loop ran, not one line.
-    assert(world_position(world, body.id).x < 0)
+    if world_position(world, body.id).x >= 0 {
+        panic("tick x ${world_position(world, body.id).x}")
+    }
     same(world_velocity(world, body.id).x, fx(-2))
     let at = script_state_index(state, "dir")
     assert(at >= 0)
@@ -923,7 +933,7 @@ fn novascript_rejects_bad_scripts() {
     // Script is never a broken state.
     let template = script_compile(script_default_source())
     assert(template.ok)
-    assert(template.tick_start > 0)
+    assert(template.starts[2] > 0)
     assert(script_compile(script_template_3d()).ok)
     assert(script_compile(script_template_2d()).ok)
     assert(script_compile(script_template_tilemap()).ok)
@@ -1065,6 +1075,59 @@ fn novascript_functions_arrays_strings_and_builtins() {
     if !near(world_scale(ctl_run.world, body.id).x, fx(1), 2) {
         panic("trig ${world_scale(ctl_run.world, body.id).x}")
     }
+}
+
+@test
+fn novascript_timer_and_contact_sections() {
+    var world = world_new(0)
+    let body = world_spawn(world, 2)
+    world = body.world
+
+    // `on timer(0.25)` parses its interval and runs as its own section; `on
+    // tick` must not see the timer body or the other way round.
+    let timed = script_compile("on timer(0.25)\n  set self.x = self.x + 1\nend\non tick\n  set self.y = self.y + 1\nend")
+    if !timed.ok {
+        panic("timer compile: ${timed.error}")
+    }
+    if timed.timer_interval != 16384 {
+        panic("timer interval ${timed.timer_interval}")
+    }
+    let t1 = script_run(timed, script_state_new(timed), world, body.id, 3)
+    let t2 = script_run(timed, t1.state, t1.world, body.id, 3)
+    same(world_position(t2.world, body.id).x, fx(2))
+    let tk = script_run(timed, t2.state, t2.world, body.id, 2)
+    same(world_position(tk.world, body.id).x, fx(2))
+    same(world_position(tk.world, body.id).y, fx(1))
+
+    // The default interval is one second when the header has no argument.
+    let plain = script_compile("on timer\n  set self.x = 1\nend")
+    assert(plain.ok)
+    same(plain.timer_interval, 65536)
+
+    // `on contact` reads the other entity from the host-seeded `other` static.
+    let contact = script_compile("on contact\n  set self.x = len(other)\nend")
+    if !contact.ok {
+        panic("contact compile: ${contact.error}")
+    }
+    var seeded = script_state_new(contact)
+    seeded = script_bind_text(seeded, "other", "Wall")
+    let touched = script_run(contact, seeded, world, body.id, 4)
+    if !touched.ok {
+        panic("contact run: ${touched.error}")
+    }
+    same(world_position(touched.world, body.id).x, fx(4))
+
+    // Asking for a section the script does not declare is an ok empty run,
+    // not an error and not a fallthrough into another section.
+    let absent = script_run(contact, touched.state, touched.world, body.id, 3)
+    assert(absent.ok)
+    same(world_position(absent.world, body.id).x, fx(4))
+    same_text(absent.log, "")
+
+    // A malformed interval is a compile error with its own message.
+    let bad = script_compile("on timer(soon)\n  set self.x = 1\nend")
+    assert(!bad.ok)
+    assert(bad.error.contains("timer interval"))
 }
 
 @test

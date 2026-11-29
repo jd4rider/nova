@@ -333,8 +333,13 @@ struct ScriptFn {
 
 struct ScriptProgram {
     ops: List<ScriptOp>,
-    // Index of the first `on tick` instruction; `[0, tick_start)` is `on start`.
-    tick_start: Int,
+    // Start offset per section kind (1 start, 2 tick, 3 timer, 4 contact); -1
+    // means the script has no such section. A section runs until the next
+    // section's start or `code_end`, so sections never fall into each other.
+    starts: List<Int>,
+    // Seconds between `on timer` runs, Q16.16; 1 second unless the header says
+    // otherwise (`on timer(0.25)`).
+    timer_interval: Int,
     // `[0, code_end)` is section code; every function body lives past it.
     code_end: Int,
     statics: List<String>,
@@ -343,8 +348,19 @@ struct ScriptProgram {
     error: String,
 }
 
+fn script_no_starts() -> List<Int> {
+    return [0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1]
+}
+
 fn script_program_invalid(reason: String) -> ScriptProgram {
-    return ScriptProgram { ops: [], tick_start: 0, code_end: 0, statics: [], functions: [], ok: false, error: reason }
+    return ScriptProgram { ops: [], starts: script_no_starts(), timer_interval: 65536, code_end: 0, statics: [], functions: [], ok: false, error: reason }
+}
+
+fn script_has_section(program: ScriptProgram, kind: Int) -> Bool {
+    if kind < 0 || kind >= program.starts.len() {
+        return false
+    }
+    return program.starts[kind] >= 0
 }
 
 fn script_op(code: Int, value: Int, text: String) -> ScriptOp {
@@ -871,6 +887,12 @@ fn script_header_level(line: String) -> Int {
     if words.len() < 2 || words[0] != "on" {
         return 0
     }
+    if words[1] == "timer" || words[1] == "_timer" {
+        return 3
+    }
+    if words[1] == "contact" || words[1] == "_contact" || words[1] == "collision" {
+        return 4
+    }
     var name = words[1]
     if words.len() > 2 {
         name = name + " " + words[2]
@@ -881,7 +903,72 @@ fn script_header_level(line: String) -> Int {
     if name == "tick" || name == "process" || name == "_process" || name == "physics process" || name == "_physics_process" {
         return 2
     }
+    if name == "timer" || name == "_timer" {
+        return 3
+    }
+    if name == "contact" || name == "_contact" || name == "collision" {
+        return 4
+    }
     return 0 - 1
+}
+
+// `on timer(0.25)` names the gap between runs. `0 - 1` is a malformed
+// interval, 0 keeps the default, and anything else becomes Q16.16 seconds.
+fn script_header_seconds(line: String) -> Int {
+    let chars = line.chars()
+    var inside = ""
+    var depth = 0
+    var i = 0
+    while i < chars.len() {
+        if chars[i] == "(" {
+            depth = depth + 1
+        } else if chars[i] == ")" {
+            if depth == 1 {
+                return script_parse_seconds(inside)
+            }
+            depth = depth - 1
+        } else if depth == 1 {
+            inside = inside + chars[i]
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn script_parse_seconds(text: String) -> Int {
+    let chars = text.trim().chars()
+    if chars.len() == 0 {
+        return 0
+    }
+    var whole = 0
+    var frac = 0
+    var scale = 1
+    var seen_dot = false
+    var seen_digit = false
+    var i = 0
+    while i < chars.len() {
+        let code = chars[i].bytes()[0]
+        if chars[i] == "." && !seen_dot {
+            seen_dot = true
+        } else if code >= 48 && code <= 57 {
+            seen_digit = true
+            if seen_dot {
+                if scale < 100000 {
+                    frac = frac * 10 + (code - 48)
+                    scale = scale * 10
+                }
+            } else {
+                whole = whole * 10 + (code - 48)
+            }
+        } else {
+            return 0 - 1
+        }
+        i = i + 1
+    }
+    if !seen_digit {
+        return 0 - 1
+    }
+    return whole * 65536 + frac * 65536 / scale
 }
 
 fn script_strip_comment(line: String) -> String {
@@ -914,17 +1001,17 @@ struct ScriptCompile {
     ops: List<ScriptOp>,
     statics: List<String>,
     locals: List<String>,
-    tick_start: Int,
+    starts: List<Int>,
+    timer_interval: Int,
     saw_header: Bool,
-    tick_seen: Bool,
 }
 
 fn script_compile_empty() -> ScriptCompile {
-    return ScriptCompile { ok: true, error: "", ops: [], statics: [], locals: [], tick_start: 0, saw_header: false, tick_seen: false }
+    return ScriptCompile { ok: true, error: "", ops: [], statics: [], locals: [], starts: script_no_starts(), timer_interval: 65536, saw_header: false }
 }
 
 fn script_compile_fail(state: ScriptCompile, reason: String) -> ScriptCompile {
-    return ScriptCompile { ok: false, error: reason, ops: state.ops, statics: state.statics, locals: state.locals, tick_start: state.tick_start, saw_header: state.saw_header, tick_seen: state.tick_seen }
+    return ScriptCompile { ok: false, error: reason, ops: state.ops, statics: state.statics, locals: state.locals, starts: state.starts, timer_interval: state.timer_interval, saw_header: state.saw_header }
 }
 
 // Compiles `lines[from, to)`. Top level (`in_fn` false) owns the sections and
@@ -932,7 +1019,6 @@ fn script_compile_fail(state: ScriptCompile, reason: String) -> ScriptCompile {
 // block that stops before its `end`.
 fn script_compile_body(lines: List<String>, from: Int, to: Int, seed: ScriptCompile, in_fn: Bool, specs: List<ScriptFnSpec>) -> ScriptCompile {
     var state = seed
-    var section = 2
     var kinds: List<Int> = []
     var marks: List<Int> = []
     var loops: List<Int> = []
@@ -955,24 +1041,31 @@ fn script_compile_body(lines: List<String>, from: Int, to: Int, seed: ScriptComp
             let raw = script_strip_comment(lines[i]).trim()
             let level = script_header_level(raw)
             if level == 0 - 1 && !in_fn {
-                state = script_compile_fail(state, "unknown section on line ${i + 1} · use on start or on tick")
+                state = script_compile_fail(state, "unknown section on line ${i + 1} · use on start, on tick, on timer(0.5) or on contact")
                 i = to
-            } else if level == 1 || level == 2 {
+            } else if level >= 1 && level <= 4 {
                 if in_fn || kinds.len() > 0 {
                     state = script_compile_fail(state, if in_fn { "on section inside fn on line ${i + 1}" } else { "unclosed block before line ${i + 1}" })
                     i = to
-                } else if level == 1 {
-                    section = 1
-                    state.saw_header = true
-                    i = i + 1
                 } else {
-                    if !state.tick_seen {
-                        state.tick_start = state.ops.len()
-                        state.tick_seen = true
+                    var starts = state.starts
+                    if starts[level] < 0 {
+                        starts[level] = state.ops.len()
                     }
-                    section = 2
-                    state.saw_header = true
-                    i = i + 1
+                    state.starts = starts
+                    if level == 3 {
+                        let seconds = script_header_seconds(raw)
+                        if seconds < 0 {
+                            state = script_compile_fail(state, "timer interval on line ${i + 1} · use on timer(0.5)")
+                            i = to
+                        } else if seconds > 0 {
+                            state.timer_interval = seconds
+                        }
+                    }
+                    if state.ok {
+                        state.saw_header = true
+                        i = i + 1
+                    }
                 }
             } else if raw.len() > 0 {
                 let toks = script_tokenize(raw)
@@ -1233,9 +1326,20 @@ fn script_compile(source: String) -> ScriptProgram {
     // Section code first, so `code_end` is the boundary a section stops at.
     var top = script_compile_body(lines, 0, lines.len(), script_compile_empty(), false, scan.specs)
     if !top.ok {
-        return ScriptProgram { ops: [], tick_start: 0, code_end: 0, statics: top.statics, functions: [], ok: false, error: top.error }
+        return ScriptProgram { ops: [], starts: script_no_starts(), timer_interval: 65536, code_end: 0, statics: top.statics, functions: [], ok: false, error: top.error }
     }
     var code_end = top.ops.len()
+    var starts = top.starts
+    if !top.saw_header {
+        // A headerless script is all tick, including the top-level `let`
+        // initialisers (they run on the first tick).
+        starts[2] = 0
+    } else if starts[1] >= 0 {
+        // Top-level `let` initialisers above the first header belong to the
+        // start section, so a script's one-time setup keeps working when the
+        // file opens with declarations.
+        starts[1] = 0
+    }
     var functions: List<ScriptFn> = []
     var index = 0
     while index < scan.specs.len() {
@@ -1248,7 +1352,7 @@ fn script_compile(source: String) -> ScriptProgram {
         seed.locals = spec.params
         var body = script_compile_body(lines, spec.header + 1, spec.end, seed, true, scan.specs)
         if !body.ok {
-            return ScriptProgram { ops: [], tick_start: 0, code_end: 0, statics: top.statics, functions: [], ok: false, error: body.error }
+            return ScriptProgram { ops: [], starts: script_no_starts(), timer_interval: 65536, code_end: 0, statics: top.statics, functions: [], ok: false, error: body.error }
         }
         // A body that falls off the end returns zero rather than running into
         // the next function.
@@ -1258,15 +1362,7 @@ fn script_compile(source: String) -> ScriptProgram {
         top.ops = body.ops
         index = index + 1
     }
-    var tick_start = top.tick_start
-    if !top.saw_header {
-        // A headerless script is all tick, including the top-level `let`
-        // initialisers (they run on the first tick).
-        tick_start = 0
-    } else if !top.tick_seen {
-        tick_start = code_end
-    }
-    return ScriptProgram { ops: top.ops, tick_start: tick_start, code_end: code_end, statics: top.statics, functions: functions, ok: true, error: "" }
+    return ScriptProgram { ops: top.ops, starts: starts, timer_interval: top.timer_interval, code_end: code_end, statics: top.statics, functions: functions, ok: true, error: "" }
 }
 
 // ---------- runtime ----------
@@ -1360,6 +1456,34 @@ fn script_intern(state: ScriptState, text: String) -> ScriptInterned {
     var next = state
     next.texts = texts
     return ScriptInterned { state: next, index: texts.len() - 1 }
+}
+
+// Seeds a static from the host, e.g. `other` for an `on contact` run. The
+// name joins the static table if the script never mentioned it, so a host can
+// bind a value before the script's first reference.
+fn script_bind_text(state: ScriptState, name: String, text: String) -> ScriptState {
+    let interned = script_intern(state, text)
+    var next = interned.state
+    var slot = script_state_index(next, name)
+    if slot < 0 {
+        var names = next.names
+        names.push(name)
+        var values = next.values
+        values.push(0)
+        var kinds = next.kinds
+        kinds.push(0)
+        next.names = names
+        next.values = values
+        next.kinds = kinds
+        slot = names.len() - 1
+    }
+    var values = next.values
+    values[slot] = interned.index
+    var kinds = next.kinds
+    kinds[slot] = 1
+    next.values = values
+    next.kinds = kinds
+    return next
 }
 
 fn script_text_of(state: ScriptState, kind: Int, value: Int) -> String {
@@ -1561,8 +1685,9 @@ fn script_push_value(values: List<Int>, kinds: List<Int>, value: Int, kind: Int)
     return ScriptPopped { ok: true, value: value, kind: kind, values: next_values, kinds: next_kinds }
 }
 
-// Runs one section: 1 is `on start`, 2 is `on tick`. Section code stops at
-// `code_end`, so a function body is only entered through a call.
+// Runs one section: 1 `on start`, 2 `on tick`, 3 `on timer`, 4 `on contact`.
+// A section stops at the next section's start or at `code_end`, so a function
+// body is only entered through a call.
 fn script_run(program: ScriptProgram, state: ScriptState, world: World, id: EntityId, section: Int) -> ScriptRun {
     if !program.ok {
         return ScriptRun { world: world, state: state, ok: false, error: program.error, log: "" }
@@ -1572,11 +1697,19 @@ fn script_run(program: ScriptProgram, state: ScriptState, world: World, id: Enti
     if !world_has(world, id) {
         return ScriptRun { world: world, state: state, ok: false, error: "script entity is gone", log: "" }
     }
-    var from = program.tick_start
+    if section < 0 || section >= program.starts.len() || program.starts[section] < 0 {
+        // No such section: a valid, empty run.
+        return ScriptRun { world: world, state: state, ok: true, error: "", log: "" }
+    }
+    let from = program.starts[section]
     var to = program.code_end
-    if section == 1 {
-        from = 0
-        to = program.tick_start
+    var other = 0
+    while other < program.starts.len() {
+        let start = program.starts[other]
+        if start > from && start < to {
+            to = start
+        }
+        other = other + 1
     }
     var pc = from
     var stack: List<Int> = []
