@@ -159,8 +159,10 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   ordinary entity; there is no erase, palette, flood fill or layer model, and
   the brush does not paint into tilemap assets.
 - The 3D pass samples eight host-built material cells picked from the sprite
-  slot or the tag; there is no material asset, per-object colour picker,
-  texture assignment or imported mesh. The Script view's pills do not scroll
+  slot or the tag; there is no material asset, per-object colour picker or
+  texture assignment. Player, camera and light are composed from boxes at
+  draw time, not imported meshes: there is no OBJ/glTF/FBX path, so a Blender
+  model cannot be brought in yet (ENG-07.001), and every other tag is one box. The Script view's pills do not scroll
   when a scene has more scripts than fit the header.
 - The script editor has no save-as-asset and no horizontal scrolling for very
   long lines. Scripts run only while Play is on; there is no per-script enable

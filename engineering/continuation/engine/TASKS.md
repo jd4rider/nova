@@ -394,6 +394,12 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   (`102,102,96`), the blue Player face (`30,87,144`), `NOVA_SCENE_MATERIALS=0`
   to change the viewport, `ringy:0,60` to give `history=1/1` and
   `rotation=0.87, 0.00, 0.50, 0.00`, and rotate mode to change the crop.
+  Player, camera and light entities draw composed objects in entity-local
+  space instead of one box: a person (pale head, blue torso and arms, dark
+  legs), a camera (steel body, lens barrel, handle, record light) and a lamp
+  (pale shade, gold bulb, steel stem), each part rotating and scaling with the
+  entity. Acceptance samples the pale head (`114,117,119`) and blue torso
+  (`30,87,144`).
 - **ENG-04.013 — Object explorer, tile painting and refreshing prefabs.**
   DONE. The viewport carries a right-hand OBJECT EXPLORER card (name, tag,
   selection highlight) whose rows select entities before the scene pick.
