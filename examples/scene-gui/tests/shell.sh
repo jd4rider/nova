@@ -885,6 +885,34 @@ CTX_INSTANCE=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_CTX="Player,2" NOVA_SC
 echo "$CTX_INSTANCE"
 echo "$CTX_INSTANCE" | grep -q "entities=8"
 echo "shell: open/save/instance scene from any entity behaved"
+
+# Prefab instances keep a live link back to the saved scene: Instance Scene
+# records the copies and Update Prefabs re-reads the file. Rewriting the saved
+# scale-x and refreshing must reach the instance, not just the file.
+rm -rf scenes
+PREFAB_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_BRANCH=Player NOVA_SCENE_INSTANCE=scenes/Player.nova NOVA_SCENE_PREFAB_EDIT=131072 NOVA_SCENE_PREFAB_UPDATE=1 NOVA_SCENE_SHOT=target/scene-prefab.png ./target/nova/scene-gui)
+echo "$PREFAB_OUT"
+echo "$PREFAB_OUT" | grep -q "entities=8"
+echo "$PREFAB_OUT" | grep -q "scale=2.00, 1.70, 0.80"
+rm -rf scenes
+echo "shell: a prefab file edit reached its instance"
+
+# The object explorer over the viewport lists the scene's objects, and a click
+# selects that row independently of the hierarchy.
+EXPLORER_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_SELECT=player NOVA_SCENE_EXPLORER=1 NOVA_SCENE_SHOT=target/explorer.png ./target/nova/scene-gui)
+echo "$EXPLORER_OUT"
+echo "$EXPLORER_OUT" | grep -q "selected=1:1"
+echo "shell: the object explorer selected by row"
+
+# Tile painting: B arms the brush in the 2D workspace, and a painted cell is a
+# 1 m collider tile with the atlas brick, saved as ordinary entities.
+PAINT_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:1" NOVA_SCENE_PAINT="0,0;1,0" NOVA_SCENE_SHOT=target/paint.png ./target/nova/scene-gui)
+echo "$PAINT_OUT"
+echo "$PAINT_OUT" | grep -q "entities=10"
+echo "$PAINT_OUT" | grep -q "colliders=10"
+echo "$PAINT_OUT" | grep -q "sprites=10"
+echo "$PAINT_OUT" | grep -q "dim=2d"
+echo "shell: painted 2D cells became collider tiles"
 rm -rf scenes
 
 # The script component is scene data: Save writes a version 5 script block and

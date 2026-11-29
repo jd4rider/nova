@@ -332,6 +332,9 @@ struct ToolState {
     mode: Int,
     snap: Bool,
     grid: Bool,
+    // Tile painting: a left click in the 2D workspace spawns a 1x1 collider
+    // tile with the atlas's brick cell instead of selecting.
+    paint: Bool,
     space: Int,
     dim: Int,
     menu: Int,
@@ -378,6 +381,7 @@ fn default_tool() -> ToolState {
         mode: 0,
         snap: true,
         grid: true,
+        paint: false,
         space: 0,
         dim: 0,
         menu: 0 - 1,
@@ -464,6 +468,17 @@ struct ScriptSlot {
 // assigned on the first save and reloaded from the file, and `confirm` holds
 // the destructive action waiting on the Save/Discard/Cancel modal (0 = none;
 // 10 + n closes document n). `scripts` are the scene's script components.
+// One Instance Scene call: which saved scene it copied and the transform each
+// copy had at that moment, so a later refresh can tell an untouched column
+// from a per-instance edit.
+struct PrefabRef {
+    path: String,
+    uids: List<String>,
+    positions: List<Vec3>,
+    velocities: List<Vec3>,
+    scales: List<Vec3>,
+}
+
 struct SceneState {
     path: String,
     name: String,
@@ -473,6 +488,8 @@ struct SceneState {
     id: String,
     confirm: Int,
     scripts: List<ScriptSlot>,
+    // Live links back to saved scenes, in Instance Scene order.
+    prefabs: List<PrefabRef>,
     // The script the Script view is editing. It belongs to the document, like
     // Godot's script editor: changing the hierarchy selection does not change
     // which file is open.
@@ -901,6 +918,7 @@ fn blank_doc(app: App) -> SceneDoc {
             id: "",
             confirm: 0,
             scripts: [],
+            prefabs: [],
             script_at: 0,
             script_log: "",
             kind: app_workspace_kind(app),
@@ -2306,6 +2324,16 @@ fn script_contact_pairs(world: World) -> List<Int> {
 // `on contact` for each overlapping collider pair it belongs to. Scripts write
 // through the World setters, so a script can move a body but never corrupt a
 // component column.
+fn tool_toggle_paint(app: App) -> App {
+    var tool = app.tool
+    tool.paint = !tool.paint
+    var notice = "Paint off · click selects"
+    if tool.paint {
+        notice = "Paint on · click the 2D grid to place 1 m collider tiles · B toggles"
+    }
+    return app_set_notice(app_set_tool(app, tool), notice)
+}
+
 fn app_tick(app: App) -> App {
     var world = world_tick(app.world, fx_ratio(1, 60))
     let contacts = script_contact_pairs(world)
@@ -4102,6 +4130,7 @@ fn entity_branch(app: App, id: EntityId) -> SceneDoc {
             id: scene_id_from_path(path),
             confirm: 0,
             scripts: branch_scripts(app, uid),
+            prefabs: [],
             script_at: 0,
             script_log: "",
             kind: app.scene.kind,
@@ -4167,6 +4196,10 @@ fn instance_scene_file(app: App, path: String) -> App {
     var scripts = app.scene.scripts
     var first = entity_none()
     var copied_count = 0
+    var copied_uids: List<String> = []
+    var copied_positions: List<Vec3> = []
+    var copied_velocities: List<Vec3> = []
+    var copied_scales: List<Vec3> = []
     var i = 0
     while i < world_capacity(loaded.world) {
         if loaded.world.pool.alive[i] {
@@ -4174,6 +4207,10 @@ fn instance_scene_file(app: App, path: String) -> App {
             let copied = world_copy_entity(loaded.world, source_id, world, fx(2), false)
             world = copied.world
             copied_count = copied_count + 1
+            copied_uids.push(world_uid(world, copied.id))
+            copied_positions.push(world_position(world, copied.id))
+            copied_velocities.push(world_velocity(world, copied.id))
+            copied_scales.push(world_scale(world, copied.id))
             if entity_is_none(first) {
                 first = copied.id
             }
@@ -4189,12 +4226,150 @@ fn instance_scene_file(app: App, path: String) -> App {
     }
     var scene = app.scene
     scene.scripts = scripts
+    if copied_count > 0 {
+        var refs = scene.prefabs
+        refs.push(PrefabRef { path: path, uids: copied_uids, positions: copied_positions, velocities: copied_velocities, scales: copied_scales })
+        scene.prefabs = refs
+    }
     var next = app_set_scene(app, scene)
     next = app_set_world(next, world)
     if !entity_is_none(first) {
         next = app_set_selected(next, first)
     }
-    return app_set_notice(next, "Instanced ${scene_name_from_path(path)} · ${copied_count} entities · scripts ready to play")
+    return app_set_notice(next, "Instanced ${scene_name_from_path(path)} · ${copied_count} entities · scripts ready · Edit > Update Prefabs refreshes them")
+}
+
+// Acceptance helper: rewrites the scale-x column of every entity line in a
+// saved prefab, so a refresh can be checked against a real file edit.
+fn prefab_rewrite_sx(path: String, raw: Int) -> Bool {
+    let text = gui.read(path)
+    if text.len() == 0 {
+        return false
+    }
+    let lines = text.split("\n")
+    var out = ""
+    var i = 0
+    while i < lines.len() {
+        let line = lines[i]
+        if line.starts_with("entity ") {
+            let parts = line.split(" ")
+            if parts.len() > 9 {
+                var rebuilt = ""
+                var p = 0
+                while p < parts.len() {
+                    var value = parts[p]
+                    if p == 9 {
+                        value = "${raw}"
+                    }
+                    if p > 0 {
+                        rebuilt = rebuilt + " "
+                    }
+                    rebuilt = rebuilt + value
+                    p = p + 1
+                }
+                out = out + rebuilt
+            } else {
+                out = out + line
+            }
+        } else {
+            out = out + line
+        }
+        if i + 1 < lines.len() {
+            out = out + "\n"
+        }
+        i = i + 1
+    }
+    return gui.write(path, out)
+}
+
+fn vec3_same(a: Vec3, b: Vec3) -> Bool {
+    return a.x == b.x && a.y == b.y && a.z == b.z
+}
+
+// The live side of a prefab: re-reads each recorded scene and refreshes the
+// transform columns the instance has not touched. An edited column stays put,
+// which is the per-instance override, and the snapshot follows the prefab so
+// the next refresh compares against the new baseline.
+fn update_prefab_instances(app: App) -> App {
+    if app.scene.prefabs.len() == 0 {
+        return app_set_notice(app, "No prefab instances here · right-click an entity > Instance Scene first")
+    }
+    var world = app.world
+    var refs = app.scene.prefabs
+    var refreshed = 0
+    var kept = 0
+    var missing = 0
+    var r = 0
+    while r < refs.len() {
+        var ref = refs[r]
+        let text = gui.read(ref.path)
+        if text.len() == 0 {
+            missing = missing + 1
+        } else {
+            let loaded = scene_read(text)
+            if !loaded.ok {
+                missing = missing + 1
+            } else {
+                var sources: List<EntityId> = []
+                var i = 0
+                while i < world_capacity(loaded.world) {
+                    if loaded.world.pool.alive[i] {
+                        sources.push(EntityId { index: i, generation: loaded.world.pool.generations[i] })
+                    }
+                    i = i + 1
+                }
+                var k = 0
+                while k < ref.uids.len() && k < sources.len() {
+                    let target = world_find_uid(world, ref.uids[k])
+                    if !entity_is_none(target) && world_has(world, target) {
+                        let from = sources[k]
+                        var positions = ref.positions
+                        var velocities = ref.velocities
+                        var scales = ref.scales
+                        if vec3_same(world_position(world, target), positions[k]) {
+                            positions[k] = world_position(loaded.world, from)
+                            world = world_set_position(world, target, positions[k])
+                            refreshed = refreshed + 1
+                        } else {
+                            kept = kept + 1
+                        }
+                        if vec3_same(world_velocity(world, target), velocities[k]) {
+                            velocities[k] = world_velocity(loaded.world, from)
+                            world = world_set_velocity(world, target, velocities[k])
+                            refreshed = refreshed + 1
+                        } else {
+                            kept = kept + 1
+                        }
+                        if vec3_same(world_scale(world, target), scales[k]) {
+                            scales[k] = world_scale(loaded.world, from)
+                            world = world_set_scale(world, target, scales[k])
+                            refreshed = refreshed + 1
+                        } else {
+                            kept = kept + 1
+                        }
+                        // Orientation and the copied components follow the
+                        // prefab as a whole.
+                        world = world_set_rotation(world, target, world_rotation(loaded.world, from))
+                        ref.positions = positions
+                        ref.velocities = velocities
+                        ref.scales = scales
+                    }
+                    k = k + 1
+                }
+            }
+        }
+        refs[r] = ref
+        r = r + 1
+    }
+    var scene = app.scene
+    scene.prefabs = refs
+    scene.dirty = true
+    var next = app_set_scene(app_set_world(app, world), scene)
+    var notice = "Updated prefab instances · ${refreshed} columns refreshed · ${kept} instance edits kept"
+    if missing > 0 {
+        notice = notice + " · ${missing} prefab files missing"
+    }
+    return app_set_notice(next, notice)
 }
 
 fn find_entity_named(world: World, name: String) -> EntityId {
@@ -4499,6 +4674,7 @@ fn default_scene_state() -> SceneState {
         id: "",
         confirm: 0,
         scripts: [],
+        prefabs: [],
         script_at: 0,
         script_log: "",
         kind: 0,
@@ -6103,6 +6279,104 @@ fn draw_cpu_scene(app: App, view: View3D, theme: gui.Theme, editor: Bool) {
     }
 }
 
+// ---------- object explorer ----------
+
+// A compact outliner pinned to the right edge of the viewport, so every object
+// in the open scene is one click away without crossing back to the hierarchy.
+// The list follows slot order and highlights the current selection.
+fn explorer_card_w() -> Int {
+    return 196
+}
+
+fn explorer_row_h() -> Int {
+    return 22
+}
+
+fn explorer_card_x(app: App) -> Int {
+    return centre_x(app.panels) + centre_w(app.panels) - explorer_card_w() - 12
+}
+
+fn explorer_card_y(app: App) -> Int {
+    return view_y() + 46
+}
+
+fn explorer_rows(app: App) -> Int {
+    let live = world_live_count(app.world)
+    if live > 12 {
+        return 12
+    }
+    return live
+}
+
+fn explorer_entity_at(app: App, row: Int) -> EntityId {
+    var n = 0
+    var i = 0
+    while i < world_capacity(app.world) {
+        if app.world.pool.alive[i] {
+            if n == row {
+                return EntityId { index: i, generation: app.world.pool.generations[i] }
+            }
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return entity_none()
+}
+
+fn explorer_row_at(app: App, x: Int, y: Int) -> Int {
+    if app.tab != 0 || explorer_rows(app) == 0 {
+        return 0 - 1
+    }
+    let cx = explorer_card_x(app)
+    let first = explorer_card_y(app) + 28
+    if x < cx || x >= cx + explorer_card_w() {
+        return 0 - 1
+    }
+    if y < first || y >= first + explorer_rows(app) * explorer_row_h() {
+        return 0 - 1
+    }
+    return (y - first) / explorer_row_h()
+}
+
+fn draw_object_explorer(app: App, theme: gui.Theme) {
+    if app.tab != 0 {
+        return
+    }
+    let rows = explorer_rows(app)
+    if rows == 0 {
+        return
+    }
+    let x = explorer_card_x(app)
+    let y = explorer_card_y(app)
+    let h = 34 + rows * explorer_row_h()
+    if x < centre_x(app.panels) {
+        return
+    }
+    gui.round_rect(x, y, explorer_card_w(), h, 6, theme.panel)
+    gui.stroke(x, y, explorer_card_w(), h, theme.border_strong)
+    gui.text(x + 12, y + 9, "OBJECT EXPLORER", 9, theme.faint)
+    gui.text(x + explorer_card_w() - 12 - gui.text_width("${rows}", 9), y + 9, "${rows}", 9, theme.faint)
+    var i = 0
+    while i < rows {
+        let id = explorer_entity_at(app, i)
+        let ry = y + 28 + i * explorer_row_h()
+        if selection_has(app, id) {
+            gui.rect_alpha(x + 6, ry, explorer_card_w() - 12, explorer_row_h() - 2, theme.accent, 48)
+        }
+        icon_box(x + 10, ry + 4, tag_colour(world_tag(app.world, id), theme), theme)
+        gui.text(x + 30, ry + 2, entity_name(app.world, id), 11, theme.fg)
+        let meta = "${world_tag(app.world, id)}"
+        gui.text(x + explorer_card_w() - 12 - gui.text_width(meta, 9), ry + 4, meta, 9, theme.faint)
+        i = i + 1
+    }
+}
+
+fn explorer_click_test(app: App, row: Int) -> App {
+    let x = explorer_card_x(app) + 40
+    let y = explorer_card_y(app) + 28 + row * explorer_row_h() + 8
+    return handle_mouse_down(app, x, y)
+}
+
 fn draw_viewport(app: App, theme: gui.Theme) {
     let x = centre_x(app.panels)
     let y = view_y()
@@ -6129,12 +6403,17 @@ fn draw_viewport(app: App, theme: gui.Theme) {
         draw_cpu_scene(app, view, theme, editor)
     }
     gui.clip_reset()
+    draw_object_explorer(app, theme)
 
     var view_name = "SCENE"
     if app.tab == 1 {
         view_name = "GAME"
     }
     gui.text(x + 14, y + 12, view_name, 10, theme.faint)
+    if editor && app.tool.paint {
+        gui.round_rect(x + 14 + gui.text_width(view_name, 10) + 10, y + 7, 74, 16, 8, theme.accent)
+        gui.text(x + 14 + gui.text_width(view_name, 10) + 18, y + 10, "PAINT", 9, theme.bg)
+    }
     var projection = "Perspective"
     if app.tool.dim == 1 {
         projection = "Orthographic 2D"
@@ -6708,6 +6987,55 @@ fn scene_pick(app: App, x: Int, y: Int) -> EntityId {
     return best
 }
 
+// A left click on the 2D plane maps back through the orthographic projection
+// (two reference points give the screen-to-world scale) and snaps to the cell
+// under the pointer, so painting follows the grid the workspace draws.
+fn paint_at_screen(app: App, x: Int, y: Int) -> App {
+    let view = view_for(app, centre_x(app.panels), view_y(), centre_w(app.panels), view_h(app.panels))
+    let origin = project(view, vec3(0, 0, 0))
+    let unit_x = project(view, vec3(fx(1), 0, 0))
+    let unit_y = project(view, vec3(0, fx(1), 0))
+    let span_x = unit_x.x - origin.x
+    let span_y = unit_y.y - origin.y
+    if span_x == 0 || span_y == 0 {
+        return app
+    }
+    let wx = (x - origin.x) * 65536 / span_x
+    let wy = (y - origin.y) * 65536 / span_y
+    return paint_tile(app, wx / 65536, wy / 65536)
+}
+
+fn paint_tile(app: App, cell_x: Int, cell_y: Int) -> App {
+    let spawned = world_spawn(app.world, 1)
+    var world = spawned.world
+    world = world_set_position(world, spawned.id, vec3(fx(cell_x), fx(cell_y), 0))
+    world = world_set_scale(world, spawned.id, vec3(fx(1), fx(1), fx_ratio(4, 10)))
+    world = world_set_collider(world, spawned.id, 1, 0)
+    if app.scene.atlas.ok {
+        let brick = atlas_cell(app.scene.atlas, "brick")
+        if brick >= 0 {
+            world = world_set_sprite(world, spawned.id, brick)
+        }
+    }
+    var next = app_set_selected(app_set_world(app, world), spawned.id)
+    var scene = next.scene
+    scene.dirty = true
+    next = app_set_scene(next, scene)
+    return app_set_notice(next, "Painted tile at ${cell_x}, ${cell_y} · ${world_collider_count(world)} colliders")
+}
+
+// `0,0;1,0` paints cells directly, for acceptance and scripted map edits.
+fn paint_test(app: App, spec: String) -> App {
+    var next = app
+    for part in spec.split(";") {
+        let pair = part.trim().split(",")
+        if pair.len() == 2 {
+            next = paint_tile(next, parse_int(pair[0].trim()), parse_int(pair[1].trim()))
+        }
+    }
+    return next
+}
+
 fn handle_key(app: App, code: Int, mods: Int) -> App {
     // The confirmation modal owns the keyboard while it is up: Escape cancels,
     // and no shortcut may replace the document behind the prompt.
@@ -6897,6 +7225,9 @@ fn handle_key(app: App, code: Int, mods: Int) -> App {
     }
     if code == 103 {
         return tool_toggle_grid(app)
+    }
+    if code == 98 && app.tool.dim == 1 {
+        return tool_toggle_paint(app)
     }
     if code == 50 {
         return tool_toggle_dim(app)
@@ -7500,6 +7831,20 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int, cl
         }
     }
     if x >= centre_x(app.panels) && x < centre_x(app.panels) + centre_w(app.panels) && y >= view_y() && y < view_y() + view_h(app.panels) {
+        // The object explorer sits over the viewport, so its rows take the
+        // press before the scene pick can select through them.
+        // Paint mode owns a left press in the 2D workspace: the click places a
+        // tile instead of selecting the entity under it.
+        if app.tool.paint && button == 1 && app.tool.dim == 1 {
+            return paint_at_screen(app, x, y)
+        }
+        let explorer_row = explorer_row_at(app, x, y)
+        if explorer_row >= 0 && button == 1 {
+            let picked = explorer_entity_at(app, explorer_row)
+            if !entity_is_none(picked) {
+                return app_set_selected(app, picked)
+            }
+        }
         let camera_mode = camera_drag_mode(app.tab, button, mods)
         if camera_mode > 0 {
             return camera_begin_drag(app, x, y, button, mods)
@@ -7850,6 +8195,22 @@ fn main() {
         if entity_named.len() > 0 {
             app = app_select_named(app, entity_named)
         }
+        let prefab_edit = gui.env("NOVA_SCENE_PREFAB_EDIT")
+        if prefab_edit.len() > 0 && app.scene.prefabs.len() > 0 {
+            let last = app.scene.prefabs[app.scene.prefabs.len() - 1]
+            prefab_rewrite_sx(last.path, parse_int(prefab_edit))
+        }
+        if gui.env("NOVA_SCENE_PREFAB_UPDATE") == "1" {
+            app = update_prefab_instances(app)
+        }
+        let paint_spec = gui.env("NOVA_SCENE_PAINT")
+        if paint_spec.len() > 0 {
+            app = paint_test(app, paint_spec)
+        }
+        let explorer_spec = gui.env("NOVA_SCENE_EXPLORER")
+        if explorer_spec.len() > 0 {
+            app = explorer_click_test(app, parse_int(explorer_spec))
+        }
         let pick_script = gui.env("NOVA_SCENE_SCRIPT_PICK")
         if pick_script.len() > 0 {
             app = app_set_script_at(app, parse_int(pick_script))
@@ -8006,7 +8367,7 @@ fn main() {
                 let ball_at = world_position(app.world, ball_entity)
                 ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
             }
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }
