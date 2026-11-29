@@ -6,10 +6,45 @@ Active milestone: TERM-07 TUI compatibility
 Active task: TERM-07.001 (vim/less/top probed; tmux and a live SSH session
 still missing)
 Status: IN_PROGRESS — TERM-00 is VERIFIED; TERM-02.001–.003 are VERIFIED with
-a byte-split corpus and bounded OSC/DCS handling; vim, less, top and the SSH
-failure path now run through a real pty. The app has a collapsible session
-sidebar, extended key reporting (Shift+Enter), inline history suggestions and
-pty slot generations. `term-ui.sh` 120/0.
+a byte-split corpus and bounded OSC/DCS handling; real vim (including an
+edit/save), less, top and the SSH failure path run through a pty; the visible
+screen reflows on resize and the find bar navigates matches. The app has a
+collapsible session sidebar, extended key reporting (Shift+Enter), inline
+history suggestions and pty slot generations. `term-ui.sh` 135/0.
+
+## 2026-11-29 session — resize reflow, find navigation, vim edit probe
+
+- `libraries/nova-term/src/term.nova`
+  - Each physical row carries an auto-wrap flag. Printing, line erases,
+    display erases, full-screen and region scrolls, insert/delete line and
+    alternate-screen entry keep the flags in step with their cells.
+  - `tm_resize` now reflows the visible main screen: rows that auto-wrapped
+    are joined into logical lines, trailing default-background padding is
+    dropped, every line is wrapped again at the new width, the cursor stays
+    visible, and rows that no longer fit spill into the backlog as text. The
+    alternate screen keeps the old bottom-row behaviour because the program
+    repaints on SIGWINCH. Logical lines stop at the last content row or the
+    cursor, so blank padding below the prompt is not counted as lines and
+    cannot push real content into the backlog.
+  - `tm_scroll_to_line` scrolls an absolute line into view for find
+    navigation.
+  - `tests/reflow.nova` (new, app `reflow` command): narrow→wide, wide→narrow,
+    round trip, hard newlines, backlog overflow, colour attributes, alternate
+    exemption, same-size no-op. The overflow case caught the blank-padding bug
+    above during development.
+- `examples/nova-term/src/main.nova`
+  - The find bar now navigates: Enter/Shift+Enter and the arrow keys move
+    through `tm_find` hits, the screen scrolls the current hit into view, and
+    Escape closes. Visible matches are tinted (current hit stronger) and the
+    count reads `n/m · ⏎ next · ⇧⏎ previous`.
+  - Script commands: `search`, `next`, `prev`, `assert_hits`,
+    `assert_hit_at`, `assert_search_visible`, `resize` and `escape` (a raw
+    Escape byte to the pty, used by the vim edit probe).
+- `examples/nova-term/tests/term-ui.sh`
+  - New `reflow` and `find` cases. The `tui` case now edits a file in vim
+    (`i`, text, raw Escape, `:wq`), then `cat`s it back and asserts the edit,
+    instead of only opening and quitting.
+  - Suite is `passed 135, failed 0` (was 120).
 
 ## 2026-11-29 session — full-screen TUI probes
 
@@ -234,9 +269,10 @@ pty slot generations. `term-ui.sh` 120/0.
 
 - `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool build)`
   → `built …/target/nova/nova-term` after the chunk/OSC/DCS changes.
-- `sh examples/nova-term/tests/term-ui.sh` → `passed 120, failed 0`; the
-  `chunks` case covers 2,761 split parses and all malformed cases, and the
-  `tui` case drives less, vim, top and ssh through a real zsh pty.
+- `sh examples/nova-term/tests/term-ui.sh` → `passed 135, failed 0`; the
+  `chunks` case covers 2,761 split parses and all malformed cases, `reflow`
+  covers the resize cases, `find` covers match navigation, and `tui` drives
+  less, vim (edit and save), top and ssh through a real zsh pty.
 
 - `(cd examples/nova-tool && ../../bootstrap/nova build)` → built the current
   compiler tool.
@@ -288,8 +324,13 @@ pty slot generations. `term-ui.sh` 120/0.
   does. `nova check` is clean with the current tool.
 - Mouse reporting is left-button only; right/middle buttons and a physical
   host-click automation fixture are not covered. No splits, multi-window, IME
-  automation, reflow, search UI, persistence, shell-integration installer or
-  TUI compatibility suite yet.
+  automation, settings persistence, shell-integration installer or regex
+  search yet.
+- Reflow covers the visible screen only. Rows spilled into the backlog by a
+  shrink stay there when the window grows again and are not re-wrapped, and
+  spilled rows lose colour attributes (the backlog is plain text). Prompt
+  marks that pointed at a reflowed visible row are dropped, not remapped. A
+  live window resize has not been captured frame-by-frame.
 - Suggestions and prompt marks are a prompt-shape heuristic (`$`, `%`, `>`,
   `❯`, `#`); without shell integration a prompt in another shape offers no
   suggestion, and command history comes from this session, not the shell's
@@ -313,12 +354,12 @@ pty slot generations. `term-ui.sh` 120/0.
 
 ## Next exact action
 
-1. Extend TERM-07.001 with a real vim edit/save (insert, ESC, `:wq`), tmux
-   where it is installed, and an SSH login to a reachable host.
-2. Add reflow on resize (TERM-04.002) or the find bar over `tm_find`
-   (TERM-10.001) — both are now the largest gaps behind the parser.
-3. Keep the chunk corpus growing when a new sequence is learned; it already
-   catches boundary bugs that the single split fixtures missed.
+1. Extend reflow through the backlog (re-wrap on grow, keep attributes) and
+   remap prompt marks across a reflow.
+2. Extend TERM-07.001 with tmux where it is installed and an SSH login to a
+   reachable host; try a real window resize in the installed app.
+3. Add regex/case options to the find bar, and re-scan when new output
+   arrives; keep growing the chunk and reflow corpora.
 
 ## Dependencies
 

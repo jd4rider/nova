@@ -19,7 +19,7 @@
 // Mouse reporting covers left-button press/release, drag and wheel in X10 or
 // SGR (1006) encoding. DSR/DA and text-area-size queries are answered from a
 // reply queue. Right/middle buttons, character sets other than UTF-8, and
-// reflow on resize are not implemented yet.
+// scrollback reflow beyond the visible screen are not implemented yet.
 
 import "../../nova-gui/src/gui.nova" as gui
 
@@ -265,6 +265,9 @@ struct Term {
     regs: List<Int>,
     strs: List<String>,
     cells: List<Cell>,
+    // One flag per physical row: the row auto-wrapped, so the next row is a
+    // continuation of the same logical line and a resize may rejoin them.
+    wraps: List<Int>,
     sb: List<String>,
     marks: List<Int>,
     params: List<Int>,
@@ -293,6 +296,7 @@ fn tm_new(width: Int, height: Int) -> Term {
         regs: regs,
         strs: strs,
         cells: tm_blank_grid(c * r * 2),
+        wraps: tm_blank_ints(r * 2),
         sb: tm_blank_lines(tm_scrollback_capacity()),
         marks: marks,
         params: tm_blank_ints(tm_param_slots()),
@@ -300,8 +304,9 @@ fn tm_new(width: Int, height: Int) -> Term {
     }
 }
 
-// Resizing keeps the bottom of the old screen, which is where the prompt is.
-fn tm_resize(t: Term, width: Int, height: Int) -> Term {
+// Alternate-screen resize keeps the bottom rows: the full-screen program gets
+// SIGWINCH and repaints itself, so its rows must not be rejoined as prose.
+fn tm_resize_alt(t: Term, width: Int, height: Int) -> Term {
     var c = width
     var r = height
     if c < 2 {
@@ -356,6 +361,209 @@ fn tm_resize(t: Term, width: Int, height: Int) -> Term {
     return fresh
 }
 
+// ---------- reflow on resize ----------
+
+// How much of a logical line is content rather than the padding left by the
+// old row width. Default-background spaces at the end are padding; a cell with
+// a colour or an attribute is kept even when it is blank.
+fn tm_line_used(cells: List<Cell>, start: Int, stop: Int) -> Int {
+    var end = stop
+    while end > start {
+        let cell = cells[end - 1]
+        if cell.ch == " " && cell.bg < 0 && cell.flags == 0 {
+            end = end - 1
+        } else {
+            return end
+        }
+    }
+    if end + 1 > stop {
+        return stop
+    }
+    // An empty logical line still owns one blank row.
+    return start + 1
+}
+
+fn tm_cells_text(cells: List<Cell>, start: Int, stop: Int) -> String {
+    var out = ""
+    var i = start
+    while i < stop && i < cells.len() {
+        out = out + cells[i].ch
+        i = i + 1
+    }
+    return out.trim()
+}
+
+fn tm_place_row(t: Term, row: Int, cells: List<Cell>, start: Int, width: Int) {
+    var col = 0
+    while col < width {
+        var cell = tm_blank_cell()
+        if start + col < cells.len() {
+            cell = cells[start + col]
+        }
+        tm_put_cell(t, row, col, cell)
+        col = col + 1
+    }
+}
+
+// Rebuilds the visible main screen from logical lines. Rows that auto-wrapped
+// are joined, trailing padding is dropped, and the result is wrapped again at
+// the new width. Lines that no longer fit scroll into the backlog, so the
+// bottom of the screen (where the prompt is) stays put.
+fn tm_reflow(t: Term, c: Int, r: Int) -> Term {
+    let old_cols = tm_cols(t)
+    let old_rows = tm_rows(t)
+    var fresh = tm_new(c, r)
+    tm_set_reg(fresh, tm_i_fg(), tm_reg(t, tm_i_fg()))
+    tm_set_reg(fresh, tm_i_bg(), tm_reg(t, tm_i_bg()))
+    tm_set_reg(fresh, tm_i_flags(), tm_reg(t, tm_i_flags()))
+    tm_set_reg(fresh, tm_i_cursor(), tm_reg(t, tm_i_cursor()))
+    tm_set_reg(fresh, tm_i_mouse(), tm_reg(t, tm_i_mouse()))
+    tm_set_reg(fresh, tm_i_mousesgr(), tm_reg(t, tm_i_mousesgr()))
+    tm_set_reg(fresh, tm_i_kitty(), tm_reg(t, tm_i_kitty()))
+    tm_set_reg(fresh, tm_i_mok(), tm_reg(t, tm_i_mok()))
+    tm_set_str(fresh, tm_s_title(), tm_str_reg(t, tm_s_title()))
+    let old_scount = tm_reg(t, tm_i_scount())
+    var i = 0
+    while i < old_scount {
+        fresh.sb[i] = tm_scroll_line(t, i)
+        i = i + 1
+    }
+    tm_set_reg(fresh, tm_i_shead(), 0)
+    tm_set_reg(fresh, tm_i_scount(), old_scount)
+    // A prompt mark that pointed at a visible row cannot survive the rewrap;
+    // marks that still point into the backlog are kept and shift with it.
+    var m = 0
+    var kept = 0
+    while m < tm_reg(t, tm_i_mcount()) {
+        if t.marks[m] < old_scount {
+            fresh.marks[kept] = t.marks[m]
+            kept = kept + 1
+        }
+        m = m + 1
+    }
+    tm_set_reg(fresh, tm_i_mcount(), kept)
+    // Gather logical lines as a flat cell list with a start index per line.
+    // Rows under the cursor and the last content row are empty padding; they
+    // must not become extra lines or they would push real content into the
+    // backlog on every resize.
+    let cy = tm_reg(t, tm_i_cy())
+    let cx = tm_reg(t, tm_i_cx())
+    var last_row = tm_last_content_row(t)
+    if cy > last_row {
+        last_row = cy
+    }
+    var logical: List<Cell> = []
+    var starts: List<Int> = []
+    var lrows: List<Int> = []
+    var row = 0
+    while row <= last_row && row < old_rows {
+        if row == 0 || tm_get_wrap(t, row - 1) == 0 {
+            starts.push(logical.len())
+            lrows.push(row)
+        }
+        var col = 0
+        while col < old_cols {
+            logical.push(tm_cell_at(t, row, col))
+            col = col + 1
+        }
+        row = row + 1
+    }
+    var cline = 0
+    while cline + 1 < starts.len() && lrows[cline + 1] <= cy {
+        cline = cline + 1
+    }
+    let coffset = (cy - lrows[cline]) * old_cols + cx
+    // Re-wrap every logical line at the new width, padding the last row.
+    var out: List<Cell> = []
+    var out_wrap: List<Int> = []
+    var cursor_row = 0
+    var cursor_col = 0
+    var li = 0
+    while li < starts.len() {
+        let start = starts[li]
+        var stop = logical.len()
+        if li + 1 < starts.len() {
+            stop = starts[li + 1]
+        }
+        let used = tm_line_used(logical, start, stop)
+        let len = used - start
+        var pos = 0
+        while pos < len {
+            var k = 0
+            while k < c {
+                if start + pos + k < used {
+                    out.push(logical[start + pos + k])
+                } else {
+                    out.push(tm_blank_cell())
+                }
+                k = k + 1
+            }
+            var more = 0
+            if pos + c < len {
+                more = 1
+            }
+            out_wrap.push(more)
+            if li == cline && coffset >= pos && (coffset < pos + c || pos + c >= len) {
+                cursor_row = out.len() / c - 1
+                cursor_col = gui.min(coffset - pos, c - 1)
+            }
+            pos = pos + c
+        }
+        li = li + 1
+    }
+    let total = out.len() / c
+    var top = total - r
+    if top < 0 {
+        top = 0
+    }
+    // Keep the cursor on screen even when it sits above the bottom window.
+    if cursor_row < top {
+        top = cursor_row
+    }
+    if cursor_row >= top + r {
+        top = cursor_row - r + 1
+    }
+    if top < 0 {
+        top = 0
+    }
+    var pr = 0
+    while pr < top {
+        tm_push_scrollback(fresh, tm_cells_text(out, pr * c, (pr + 1) * c))
+        pr = pr + 1
+    }
+    var dest = 0
+    while pr < total && dest < r {
+        tm_place_row(fresh, dest, out, pr * c, c)
+        tm_set_wrap(fresh, dest, out_wrap[pr])
+        pr = pr + 1
+        dest = dest + 1
+    }
+    tm_set_reg(fresh, tm_i_cx(), gui.min(cursor_col, c - 1))
+    tm_set_reg(fresh, tm_i_cy(), gui.max(0, gui.min(cursor_row - top, r - 1)))
+    tm_set_reg(fresh, tm_i_top(), 0)
+    tm_set_reg(fresh, tm_i_bottom(), r - 1)
+    tm_set_reg(fresh, tm_i_view(), 0)
+    return fresh
+}
+
+fn tm_resize(t: Term, width: Int, height: Int) -> Term {
+    var c = width
+    var r = height
+    if c < 2 {
+        c = 2
+    }
+    if r < 2 {
+        r = 2
+    }
+    if c == tm_cols(t) && r == tm_rows(t) {
+        return t
+    }
+    if tm_reg(t, tm_i_alt()) == 1 {
+        return tm_resize_alt(t, c, r)
+    }
+    return tm_reflow(t, c, r)
+}
+
 // ---------- cell access ----------
 
 fn tm_physical(t: Term, row: Int) -> Int {
@@ -365,6 +573,35 @@ fn tm_physical(t: Term, row: Int) -> Int {
     }
     let base = tm_reg(t, tm_i_abase())
     return base + (tm_reg(t, tm_i_head()) + mapped) % tm_rows(t)
+}
+
+fn tm_get_wrap(t: Term, row: Int) -> Int {
+    if row < 0 || row >= tm_rows(t) {
+        return 0
+    }
+    let index = tm_physical(t, row)
+    if index < 0 || index >= t.wraps.len() {
+        return 0
+    }
+    return t.wraps[index]
+}
+
+fn tm_set_wrap(t: Term, row: Int, value: Int) {
+    if row < 0 || row >= tm_rows(t) {
+        return
+    }
+    let index = tm_physical(t, row)
+    if index >= 0 && index < t.wraps.len() {
+        t.wraps[index] = value
+    }
+}
+
+fn tm_clear_screen_wraps(t: Term) {
+    var row = 0
+    while row < tm_rows(t) {
+        tm_set_wrap(t, row, 0)
+        row = row + 1
+    }
 }
 
 fn tm_cell_at(t: Term, row: Int, col: Int) -> Cell {
@@ -394,6 +631,9 @@ fn tm_clear_physical(t: Term, slot: Int) {
     while col < tm_cols(t) && base + col < t.cells.len() {
         t.cells[base + col] = tm_blank_cell()
         col = col + 1
+    }
+    if slot >= 0 && slot < t.wraps.len() {
+        t.wraps[slot] = 0
     }
 }
 
@@ -544,6 +784,22 @@ fn tm_scroll_bottom(term: Term) -> Term {
     return term
 }
 
+// Scrolls so an absolute line (backlog index or screen index) is visible.
+// Backlog hits land at the top of the view; screen hits return to the live
+// bottom, where they already are.
+fn tm_scroll_to_line(term: Term, absolute: Int) -> Term {
+    let count = tm_reg(term, tm_i_scount())
+    var view = 0
+    if absolute < count {
+        view = count - absolute
+    }
+    if view > count {
+        view = count
+    }
+    tm_set_reg(term, tm_i_view(), view)
+    return term
+}
+
 fn tm_total_lines(t: Term) -> Int {
     return tm_reg(t, tm_i_scount()) + tm_rows(t)
 }
@@ -613,6 +869,7 @@ fn tm_region_scroll_up(t: Term, count: Int) {
                 tm_put_cell(t, row, col, tm_cell_at(t, row + 1, col))
                 col = col + 1
             }
+            tm_set_wrap(t, row, tm_get_wrap(t, row + 1))
             row = row + 1
         }
         var col = 0
@@ -620,6 +877,7 @@ fn tm_region_scroll_up(t: Term, count: Int) {
             tm_put_cell(t, tm_reg(t, tm_i_bottom()), col, tm_blank_cell())
             col = col + 1
         }
+        tm_set_wrap(t, tm_reg(t, tm_i_bottom()), 0)
         n = n - 1
     }
 }
@@ -634,6 +892,7 @@ fn tm_region_scroll_down(t: Term, count: Int) {
                 tm_put_cell(t, row, col, tm_cell_at(t, row - 1, col))
                 col = col + 1
             }
+            tm_set_wrap(t, row, tm_get_wrap(t, row - 1))
             row = row - 1
         }
         var col = 0
@@ -641,6 +900,7 @@ fn tm_region_scroll_down(t: Term, count: Int) {
             tm_put_cell(t, tm_reg(t, tm_i_top()), col, tm_blank_cell())
             col = col + 1
         }
+        tm_set_wrap(t, tm_reg(t, tm_i_top()), 0)
         n = n - 1
     }
 }
@@ -668,6 +928,9 @@ fn tm_carriage(t: Term) {
 
 fn tm_put_char(t: Term, ch: String) {
     if tm_reg(t, tm_i_wrap()) == 1 {
+        // The row that just filled to the last column continues on the next
+        // row; remember it so a resize can rejoin the logical line.
+        tm_set_wrap(t, tm_reg(t, tm_i_cy()), 1)
         tm_set_reg(t, tm_i_cx(), 0)
         tm_linefeed(t)
     }
@@ -691,6 +954,7 @@ fn tm_erase_cells(t: Term, row: Int, from: Int, to: Int) {
 }
 
 fn tm_erase_display(t: Term, mode: Int) {
+    tm_clear_screen_wraps(t)
     if mode == 2 || mode == 3 {
         var row = 0
         while row < tm_rows(t) {
@@ -729,6 +993,7 @@ fn tm_erase_display(t: Term, mode: Int) {
 }
 
 fn tm_erase_line(t: Term, mode: Int) {
+    tm_set_wrap(t, tm_reg(t, tm_i_cy()), 0)
     if mode == 0 {
         tm_erase_cells(t, tm_reg(t, tm_i_cy()), tm_reg(t, tm_i_cx()), tm_cols(t))
     }
@@ -772,9 +1037,11 @@ fn tm_insert_lines(t: Term, count: Int) {
                 tm_put_cell(t, row, col, tm_cell_at(t, row - 1, col))
                 col = col + 1
             }
+            tm_set_wrap(t, row, tm_get_wrap(t, row - 1))
             row = row - 1
         }
         tm_erase_cells(t, cy, 0, tm_cols(t))
+        tm_set_wrap(t, cy, 0)
         n = n - 1
     }
     tm_set_reg(t, tm_i_cx(), 0)
@@ -794,9 +1061,11 @@ fn tm_delete_lines(t: Term, count: Int) {
                 tm_put_cell(t, row, col, tm_cell_at(t, row + 1, col))
                 col = col + 1
             }
+            tm_set_wrap(t, row, tm_get_wrap(t, row + 1))
             row = row + 1
         }
         tm_erase_cells(t, tm_reg(t, tm_i_bottom()), 0, tm_cols(t))
+        tm_set_wrap(t, tm_reg(t, tm_i_bottom()), 0)
         n = n - 1
     }
     tm_set_reg(t, tm_i_cx(), 0)
@@ -961,6 +1230,11 @@ fn tm_alt_enter(t: Term) {
     while i < rows * cols && rows * cols + i < t.cells.len() {
         t.cells[rows * cols + i] = tm_blank_cell()
         i = i + 1
+    }
+    var w = 0
+    while w < rows && rows + w < t.wraps.len() {
+        t.wraps[rows + w] = 0
+        w = w + 1
     }
     tm_set_reg(t, tm_i_head(), 0)
     tm_set_reg(t, tm_i_cx(), 0)

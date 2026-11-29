@@ -1,0 +1,185 @@
+// Reflow-on-resize fixtures for nova-term.
+//
+// A row that auto-wrapped is a continuation of the previous logical line. On a
+// resize the screen must rejoin those rows and wrap them again at the new
+// width, keeping the cursor on screen and pushing overflow into the backlog.
+// Alternate-screen content is not reflowed: the program repaints on SIGWINCH.
+
+import std.io { println }
+import "../../../libraries/nova-term/src/term.nova" as vt
+
+fn reflow_report(name: String, fails: Int, note: String) -> Int {
+    if fails == 0 {
+        println("PASS reflow " + name + " " + note)
+        return 0
+    }
+    println("FAIL reflow " + name + " (" + fails.to_string() + " failed) " + note)
+    return fails
+}
+
+fn run_reflow() -> Int {
+    var fails = 0
+    fails = fails + narrow_to_wide()
+    fails = fails + wide_to_narrow()
+    fails = fails + round_trip()
+    fails = fails + newlines_stay_separate()
+    fails = fails + overflow_to_backlog()
+    fails = fails + keeps_colours()
+    fails = fails + alternate_not_reflowed()
+    fails = fails + same_size_noop()
+    return fails
+}
+
+// 8 columns: "abcdefgh" on row 0, "ij" on row 1. Widening to 12 must rejoin
+// them into one row instead of leaving a two-row paragraph.
+fn narrow_to_wide() -> Int {
+    var t = vt.tm_new(8, 4)
+    t = vt.tm_feed(t, "abcdefghij")
+    t = vt.tm_resize(t, 12, 4)
+    var fails = 0
+    if vt.tm_cell_at(t, 0, 0).ch != "a" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 0, 9).ch != "j" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 1, 0).ch != " " {
+        fails = fails + 1
+    }
+    if vt.tm_cursor_x(t) != 10 || vt.tm_cursor_y(t) != 0 {
+        fails = fails + 1
+    }
+    if vt.tm_backlog(t) != 0 {
+        fails = fails + 1
+    }
+    return reflow_report("narrow-to-wide", fails, "wrapped rows rejoin and the cursor follows")
+}
+
+// Eleven columns on a ten-wide screen wraps after `j`, so the row is marked
+// as a continuation. Narrowing must split it at the new width.
+fn wide_to_narrow() -> Int {
+    var t = vt.tm_new(10, 4)
+    t = vt.tm_feed(t, "abcdefghijk")
+    t = vt.tm_resize(t, 5, 4)
+    var fails = 0
+    if vt.tm_cell_at(t, 0, 0).ch != "a" || vt.tm_cell_at(t, 0, 4).ch != "e" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 1, 0).ch != "f" || vt.tm_cell_at(t, 1, 4).ch != "j" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 2, 0).ch != "k" {
+        fails = fails + 1
+    }
+    if vt.tm_cursor_x(t) != 1 || vt.tm_cursor_y(t) != 2 {
+        fails = fails + 1
+    }
+    return reflow_report("wide-to-narrow", fails, "one logical line splits at the new width")
+}
+
+// Narrow then widen again must restore the original layout and cursor.
+fn round_trip() -> Int {
+    var t = vt.tm_new(10, 4)
+    t = vt.tm_feed(t, "abcdefghijk")
+    t = vt.tm_resize(t, 5, 4)
+    t = vt.tm_resize(t, 10, 4)
+    var fails = 0
+    if vt.tm_cell_at(t, 0, 9).ch != "j" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 1, 0).ch != "k" {
+        fails = fails + 1
+    }
+    if vt.tm_cursor_x(t) != 1 || vt.tm_cursor_y(t) != 1 {
+        fails = fails + 1
+    }
+    if vt.tm_backlog(t) != 0 {
+        fails = fails + 1
+    }
+    return reflow_report("round-trip", fails, "a resize pair restores the original screen")
+}
+
+// Explicit newlines are logical boundaries; widening must not join them.
+fn newlines_stay_separate() -> Int {
+    var t = vt.tm_new(10, 4)
+    t = vt.tm_feed(t, "one\r\ntwo")
+    t = vt.tm_resize(t, 4, 4)
+    var fails = 0
+    if vt.tm_cell_at(t, 0, 0).ch != "o" || vt.tm_cell_at(t, 0, 2).ch != "e" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 1, 0).ch != "t" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 0, 3).ch == "t" {
+        fails = fails + 1
+    }
+    return reflow_report("newlines", fails, "hard newlines stay separate logical lines")
+}
+
+// 20 columns at width 10 rows 2: narrowing to 5 produces four rows, so the
+// top two lines scroll into the backlog and the visible concat is unchanged.
+fn overflow_to_backlog() -> Int {
+    var t = vt.tm_new(10, 2)
+    t = vt.tm_feed(t, "abcdefghijklmnopqrst")
+    t = vt.tm_resize(t, 5, 2)
+    var fails = 0
+    if vt.tm_backlog(t) != 2 {
+        fails = fails + 1
+    }
+    if vt.tm_line_at(t, 0) != "abcde" || vt.tm_line_at(t, 1) != "fghij" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 0, 0).ch != "k" || vt.tm_cell_at(t, 1, 4).ch != "t" {
+        fails = fails + 1
+    }
+    if vt.tm_cursor_x(t) != 4 || vt.tm_cursor_y(t) != 1 {
+        fails = fails + 1
+    }
+    return reflow_report("overflow", fails, "overflow scrolls into the backlog and keeps the bottom")
+}
+
+// Attributes move with their cells; a red line stays red after a rewrap.
+fn keeps_colours() -> Int {
+    var t = vt.tm_new(10, 4)
+    t = vt.tm_feed(t, vt.tm_escape() + "[31m" + "abcdefghijk")
+    t = vt.tm_resize(t, 5, 4)
+    var fails = 0
+    if vt.tm_cell_at(t, 0, 0).fg != 1 {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 2, 0).fg != 1 {
+        fails = fails + 1
+    }
+    return reflow_report("colours", fails, "colour attributes survive the rewrap")
+}
+
+// A full-screen program is responsible for its own layout; its rows must not
+// be rejoined as if they were prose.
+fn alternate_not_reflowed() -> Int {
+    var t = vt.tm_new(10, 4)
+    t = vt.tm_feed(t, vt.tm_escape() + "[?1049h" + "abcdefghij")
+    t = vt.tm_resize(t, 5, 4)
+    var fails = 0
+    if !vt.tm_alt_on(t) {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 0, 0).ch != "a" || vt.tm_cell_at(t, 0, 4).ch != "e" {
+        fails = fails + 1
+    }
+    if vt.tm_cell_at(t, 1, 0).ch != " " {
+        fails = fails + 1
+    }
+    return reflow_report("alternate", fails, "alternate-screen rows are left for the program to repaint")
+}
+
+fn same_size_noop() -> Int {
+    var t = vt.tm_new(10, 4)
+    t = vt.tm_feed(t, "x")
+    t = vt.tm_resize(t, 10, 4)
+    var fails = 0
+    if vt.tm_cell_at(t, 0, 0).ch != "x" {
+        fails = fails + 1
+    }
+    return reflow_report("same-size", fails, "a same-size resize is a no-op")
+}

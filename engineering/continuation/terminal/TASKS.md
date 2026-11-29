@@ -82,8 +82,14 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 
 - TERM-04.001 — Bounded history: **VERIFIED** for line and mark rings
   (2000 lines, 512 marks); no unbounded push remains in the core.
-- TERM-04.002 — Reflow and logical lines: **TODO**. Resize keeps the bottom
-  rows and does not reflow.
+- TERM-04.002 — Reflow and logical lines: **PARTIAL**. Main-screen rows
+  auto-wrapped by the parser are joined into logical lines on resize, trailing
+  padding is dropped and every line is wrapped again at the new width; the
+  cursor stays visible and overflow spills into the backlog. Eight cases in
+  `tests/reflow.nova` cover narrow→wide, wide→narrow, a round trip, hard
+  newlines, backlog overflow, colour attributes, the alternate-screen
+  exemption and a same-size no-op. Backlog lines are not re-wrapped when the
+  window grows again, and their spilled text loses colour attributes.
 - TERM-04.003 — Grapheme, wide-cell and emoji policy: **PARTIAL**. BMP
   scalars now decode, store and render (U+E0B0 verified), and split UTF-8
   bytes are buffered. Wide cells, combining marks and emoji width are TODO.
@@ -128,11 +134,12 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 - TERM-07.001 — vim, less, top, tmux, SSH: **PARTIAL**. `term-ui.sh`'s `tui`
   case drives each through a real zsh pty on macOS 27.0.1 (26A434, arm64):
   `less 668` paints the file and `(END)` on the alternate screen and exits on
-  `q`; VIM 9.1 paints the file and status line and exits on `:q!`; macOS
-  `/usr/bin/top` runs interactively and exits on `q`; OpenSSH_10.3p1's
-  connection-refused failure paints and returns to the prompt. `tmux` is not
-  installed, there is no SSH server, and vim was not driven to edit/save, so
-  the gate stays PARTIAL.
+  `q`; VIM 9.1 paints the file and status line, enters insert mode, accepts a
+  raw Escape byte, saves with `:wq`, and the edited text is read back from
+  disk; macOS `/usr/bin/top` runs interactively and exits on `q`;
+  OpenSSH_10.3p1's connection-refused failure paints and returns to the
+  prompt. `tmux` is not installed and there is no SSH server, so the gate
+  stays PARTIAL.
 
 ## TERM-08 — Tabs and splits
 
@@ -152,8 +159,12 @@ Stable IDs. A parent is not VERIFIED until its acceptance gate passes.
 
 ## TERM-10 — Search and navigation
 
-- TERM-10.001 — Literal scrollback search: **PARTIAL**. `tm_find` exists; the
-  find bar, match navigation and regex are TODO.
+- TERM-10.001 — Literal scrollback search: **PARTIAL**. `tm_find` drives a
+  find bar that reports match count, tints visible matches (the current one
+  stronger) and scrolls the current match into view; Enter/Shift+Enter and
+  the arrows walk the hits, Escape closes. The `find` case pins a match in
+  the backlog becoming visible after `next`. Regex, case options and a
+  re-scan when new output arrives are TODO.
 - TERM-10.003 — Inline history suggestion: **PARTIAL**. A matching command from
   the rows above the cursor or the scrollback ring is painted faint after the
   cursor and accepted with the right arrow; the `suggest` case pins the match

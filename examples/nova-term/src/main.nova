@@ -2,6 +2,7 @@ import std.io { println }
 import "../../../libraries/nova-gui/src/gui.nova" as gui
 import "../../../libraries/nova-term/src/term.nova" as vt
 import "../tests/parser_chunks.nova" as chunks
+import "../tests/reflow.nova" as reflowmod
 
 // Nova Terminal — a native terminal emulator written in Nova.
 //
@@ -665,7 +666,10 @@ fn draw_overlay(app: App) {
     gui.rect_alpha(0, 0, window_w, window_h, 0, 120)
     gui.round_rect(x, y, panel_w, 52, 8, theme.elevated)
     gui.stroke(x, y, panel_w, 52, theme.border_strong)
-    let prompt = "⌘ "
+    var prompt = "⌘ "
+    if app.overlay == "search" {
+        prompt = "find "
+    }
     gui.text(x + 14, y + 16, prompt, 13, theme.muted)
     let typed = app.field
     gui.text(x + 38, y + 15, typed, 13, theme.fg_bright)
@@ -686,7 +690,10 @@ fn draw_overlay(app: App) {
         }
     }
     if app.overlay == "search" {
-        let count = "${app.hits.len()}" + " matches"
+        var count = "no matches"
+        if app.hits.len() > 0 {
+            count = "${app.hit_at + 1}/${app.hits.len()}" + " · ⏎ next · ⇧⏎ previous"
+        }
         gui.text(x + panel_w - gui.text_width(count, 11) - 14, y + 18, count, 11, theme.faint)
     }
 }
@@ -695,6 +702,7 @@ fn draw(app: App) {
     let theme = app.theme
     gui.clear(theme.bg)
     draw_grid(app)
+    draw_hits(app)
     draw_sidebar(app)
     draw_status(app)
     draw_suggestion_hint(app)
@@ -716,6 +724,72 @@ fn search(app: App) -> App {
     app.hits = vt.tm_find(app.tabs[app.active].term, app.field)
     app.message = "${app.hits.len()}" + " matches for " + app.field
     return app
+}
+
+// Moves to the next (or previous) match and scrolls it into view. Enter and
+// the arrow keys call this; the find bar stays open so repeated Enter walks
+// the hits, and Escape closes it.
+fn search_next(app: App, delta: Int) -> App {
+    var app = app
+    if app.tabs.len() == 0 || app.hits.len() == 0 {
+        return app
+    }
+    var next = app.hit_at + delta
+    while next < 0 {
+        next = next + app.hits.len()
+    }
+    next = next % app.hits.len()
+    app.hit_at = next
+    app = set_term(app, app.active, vt.tm_scroll_to_line(app.tabs[app.active].term, app.hits[next]))
+    app.message = "match ${next + 1}/" + app.hits.len().to_string()
+    app.needs_draw = true
+    return app
+}
+
+// First column of `needle` on a displayed line, or -1. Hits are per line, so
+// one highlight per matching row matches the count the find bar reports.
+fn match_col(line: String, needle: String) -> Int {
+    let chars = line.chars()
+    let n = needle.chars().len()
+    if n == 0 {
+        return 0 - 1
+    }
+    var i = 0
+    while i + n <= chars.len() {
+        if vt.tm_slice_join(chars, i, i + n) == needle {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+// Tints the matched span on every visible hit row, strongest on the current
+// one, so Enter/Shift+Enter visibly move through the scrollback.
+fn draw_hits(app: App) {
+    if app.field.len() == 0 || app.hits.len() == 0 || app.tabs.len() == 0 {
+        return
+    }
+    let term = app.tabs[app.active].term
+    let cw = gui.advance(app.size)
+    let ch = vt.tm_cell_height(app.size)
+    let first = vt.tm_total_lines(term) - vt.tm_rows(term) - vt.tm_view(term)
+    let n = app.field.chars().len()
+    var i = 0
+    while i < app.hits.len() {
+        let row = app.hits[i] - first
+        if row >= 0 && row < vt.tm_rows(term) {
+            let col = match_col(vt.tm_line_at(term, app.hits[i]), app.field)
+            if col >= 0 {
+                var tint = app.palette.selection
+                if i == app.hit_at {
+                    tint = app.palette.cursor
+                }
+                gui.rect_alpha(grid_origin_x(app) + col * cw, grid_origin_y() + row * ch, n * cw, ch, tint, 70)
+            }
+        }
+        i = i + 1
+    }
 }
 
 // Where the typed command starts on the cursor line: just past the last prompt
@@ -856,8 +930,21 @@ fn key(app: App, code: Int, mods: Int) -> App {
                 app.overlay = ""
                 return app
             }
+            if app.overlay == "search" {
+                var dir = 1
+                if mods / 2 % 2 == 1 {
+                    dir = 0 - 1
+                }
+                return search_next(app, dir)
+            }
             app.overlay = ""
             return search(app)
+        }
+        if app.overlay == "search" && (code == gui.key_up() || code == gui.key_down()) {
+            if code == gui.key_up() {
+                return search_next(app, 0 - 1)
+            }
+            return search_next(app, 1)
         }
         if code == gui.key_backspace() {
             if app.field.len() > 0 {
@@ -1381,6 +1468,11 @@ fn run_script(app: App, path: String) -> App {
                     app = set_term(app, app.active, vt.tm_scroll(app.tabs[app.active].term, to_int(words[1])))
                 }
             }
+            if cmd == "resize" && words.len() >= 3 {
+                if app.tabs.len() > 0 {
+                    app = set_term(app, app.active, vt.tm_resize(app.tabs[app.active].term, to_int(words[1]), to_int(words[2])))
+                }
+            }
             if cmd == "mousepress" && words.len() >= 5 {
                 app = mouse_press(app, to_int(words[1]), to_int(words[2]), to_int(words[3]), to_int(words[4]))
             }
@@ -1401,6 +1493,56 @@ fn run_script(app: App, path: String) -> App {
             }
             if cmd == "right" {
                 app = key(app, gui.key_right(), 0)
+            }
+            if cmd == "escape" {
+                if app.tabs.len() > 0 {
+                    gui.pty_write_text(app.tabs[app.active].slot, vt.tm_escape())
+                }
+            }
+            if cmd == "keyenter" {
+                app = key(app, gui.key_enter(), 0)
+            }
+            if cmd == "keyshiftenter" {
+                app = key(app, gui.key_enter(), 2)
+            }
+            if cmd == "keyescape" {
+                app = key(app, gui.key_escape(), 0)
+            }
+            if cmd == "search" && words.len() >= 2 {
+                var needle = ""
+                var k = 1
+                while k < words.len() {
+                    if k > 1 {
+                        needle = needle + " "
+                    }
+                    needle = needle + words[k]
+                    k = k + 1
+                }
+                app.field = needle
+                app.overlay = "search"
+                app = search(app)
+            }
+            if cmd == "next" {
+                app = search_next(app, 1)
+            }
+            if cmd == "prev" {
+                app = search_next(app, 0 - 1)
+            }
+            if cmd == "assert_hits" && words.len() >= 2 {
+                println(truth(app.hits.len() == to_int(words[1])) + " " + trimmed)
+            }
+            if cmd == "assert_hit_at" && words.len() >= 2 {
+                println(truth(app.hit_at == to_int(words[1])) + " " + trimmed)
+            }
+            if cmd == "assert_search_visible" {
+                var ok = false
+                if app.tabs.len() > 0 && app.hits.len() > 0 {
+                    let term = app.tabs[app.active].term
+                    let absolute = app.hits[app.hit_at]
+                    let first = vt.tm_total_lines(term) - vt.tm_rows(term) - vt.tm_view(term)
+                    ok = absolute >= first && absolute < first + vt.tm_rows(term)
+                }
+                println(truth(ok) + " " + trimmed)
             }
             if cmd == "clickcell" && words.len() >= 3 {
                 let point = cell_point(app, to_int(words[1]), to_int(words[2]))
@@ -1638,6 +1780,14 @@ fn run_script(app: App, path: String) -> App {
                     println("PASS chunks summary")
                 } else {
                     println("FAIL chunks summary " + failures.to_string() + " failing checks")
+                }
+            }
+            if cmd == "reflow" {
+                let failures = reflowmod.run_reflow()
+                if failures == 0 {
+                    println("PASS reflow summary")
+                } else {
+                    println("FAIL reflow summary " + failures.to_string() + " failing checks")
                 }
             }
             if cmd == "assert_view" && words.len() >= 2 {

@@ -307,5 +307,46 @@ screen. The new permanent case is `tui` in `examples/nova-term/tests/term-ui.sh`
 
 No parser or renderer change was needed for these programs. The probe covers
 painting, query/reply handling, pty size, alternate-screen enter/leave and a
-plain text key reaching a full-screen child. It does not cover vim editing
-(insert/ESC/save), tmux, a live SSH session, or job control.
+plain text key reaching a full-screen child.
+
+## 2026-11-29 session — resize reflow, find bar, vim edit (TERM-04.002, TERM-10.001)
+
+| Command | Result |
+|---|---|
+| `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool check)` | PASS: no errors |
+| `(cd examples/nova-term && ../../examples/nova-tool/target/nova/nova-tool build)` | PASS: built `target/nova/nova-term` |
+| `sh examples/nova-term/tests/term-ui.sh` | PASS: `passed 135, failed 0` (120 before) |
+| `reflow` case | PASS: 9 lines — narrow→wide, wide→narrow, round trip, hard newlines, backlog overflow, colours, alternate exemption, same-size, summary |
+| `find` case | PASS: 1 hit in the backlog, `view 0` before navigation, visible after `next`/Enter |
+| `tui` case, vim | PASS: `i` + text + raw ESC + `:wq`, then `cat` shows `editedlessprobe` |
+
+### Reflow behaviour
+
+- 8 columns, `abcdefghij` → resize to 12: one row `abcdefghij`, cursor (10,0),
+  backlog 0 (before the change this stayed two rows).
+- 10 columns, `abcdefghijk` (the 11th character sets the wrap) → resize to 5:
+  `abcde` / `fghij` / `k`, cursor (1,2).
+- Narrow to 5 then widen to 10 restores `abcdefghij` / `k` and cursor (1,1).
+- 20 characters on 10×2 → resize to 5×2: backlog 2 (`abcde`, `fghij`), screen
+  `klmno` / `pqrst`, cursor (4,1).
+- `ESC[31m` red text keeps `fg == 1` after the rewrap.
+- Alternate screen: rows are kept bottom-aligned and are not rejoined.
+
+### Bug the reflow cases caught
+
+Blank rows below the cursor were counted as logical lines, so every resize
+rebuilt 4 padding rows as content, inflated the row count and pushed the real
+first line into the backlog. The debug dump for `one\ntwo` at 4×4 showed
+`scount=1` with screen rows `   t` / `wo`. Logical-line gathering now stops at
+`max(cursor row, last content row)`; the same case keeps both lines on screen.
+
+### Find bar
+
+`search needle-xyz` on 60 fed lines reports 1 hit; the hit is in the backlog,
+so `assert_search_visible` fails before navigation and passes after `next`
+(the view is scrolled with `tm_scroll_to_line`). Enter and Shift+Enter call the
+same navigation; the overlay shows `n/m · ⏎ next · ⇧⏎ previous` and tints the
+visible match rows.
+
+Not verified: a live window resize frame-by-frame; backlog lines are not
+re-wrapped when the window grows again and spilled text loses attributes.

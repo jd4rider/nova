@@ -307,6 +307,40 @@ chunks
 SCRIPT
 run_case chunks "$WORK/chunks.txt"
 
+# A resize must rejoin rows that auto-wrapped and wrap them again at the new
+# width, not truncate the screen or lose the cursor. `reflow` drives the
+# library cases for narrow→wide, wide→narrow, round-trip, backlog overflow,
+# colour attributes, hard newlines and the alternate-screen exemption.
+cat > "$WORK/reflow.txt" <<'SCRIPT'
+reflow
+SCRIPT
+run_case reflow "$WORK/reflow.txt"
+
+# Find in scrollback: the match is far above the live screen, so it only
+# becomes visible when Enter/`next` walks to it. Escape closes the find bar.
+{
+    printf 'feed <E>[2J\n'
+    i=0
+    while [ "$i" -lt 60 ]; do
+        if [ "$i" -eq 3 ]; then
+            printf 'feed needle-xyz<N>\n'
+        else
+            printf 'feed filler%s<N>\n' "$i"
+        fi
+        i=$((i + 1))
+    done
+    printf 'search needle-xyz\n'
+    printf 'assert_hits 1\n'
+    printf 'assert_hit_at 0\n'
+    printf 'assert_view 0\n'
+    printf 'next\n'
+    printf 'assert_search_visible\n'
+    printf 'keyenter\n'
+    printf 'assert_search_visible\n'
+    printf 'keyescape\n'
+} > "$WORK/find.txt"
+run_case find "$WORK/find.txt"
+
 # Full-screen programs are the compatibility gate. Drive each one through a
 # real zsh pty: less and vim must paint their alternate screen and leave it,
 # top must run interactively and quit on `q`, and ssh must report its failure
@@ -330,9 +364,16 @@ type vim -u NONE $WORK/tui-less.txt
 enter
 wait 1800
 assert_has lessprobe
-type :q!
+type iedited
+escape
+wait 300
+type :wq
 enter
 wait 900
+type cat $WORK/tui-less.txt
+enter
+wait 800
+assert_has editedlessprobe
 type echo after-vim
 enter
 wait 800
