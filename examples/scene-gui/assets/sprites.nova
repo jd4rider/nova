@@ -1,0 +1,9 @@
+nova-atlas 1
+image sprites.png
+size 128 32
+cell 32 32
+# name col row
+paddle 0 0
+brick 1 0
+ball 2 0
+crate 3 0

@@ -23,6 +23,10 @@ extern "C" fn nova_metal_input_reset(handle: Int) -> Unit
 extern "C" fn nova_metal_mvp(handle: Int, m00: Int, m01: Int, m02: Int, m03: Int, m10: Int, m11: Int, m12: Int, m13: Int, m20: Int, m21: Int, m22: Int, m23: Int, m30: Int, m31: Int, m32: Int, m33: Int) -> Int
 extern "C" fn nova_metal_scene_clear(handle: Int) -> Unit
 extern "C" fn nova_metal_scene_add(handle: Int, m00: Int, m01: Int, m02: Int, m03: Int, m10: Int, m11: Int, m12: Int, m13: Int, m20: Int, m21: Int, m22: Int, m23: Int, m30: Int, m31: Int, m32: Int, m33: Int) -> Int
+extern "C" fn nova_metal_scene_add_cell(handle: Int, m00: Int, m01: Int, m02: Int, m03: Int, m10: Int, m11: Int, m12: Int, m13: Int, m20: Int, m21: Int, m22: Int, m23: Int, m30: Int, m31: Int, m32: Int, m33: Int, u0: Int, v0: Int, u1: Int, v1: Int) -> Int
+extern "C" fn nova_metal_scene_texture(handle: Int, path: String) -> Int
+extern "C" fn nova_metal_scene_texture_sprites(handle: Int) -> Int
+extern "C" fn nova_metal_scene_texture_clear(handle: Int) -> Unit
 extern "C" fn nova_metal_render_frame(handle: Int, width: Int, height: Int) -> Int
 extern "C" fn nova_metal_capture(handle: Int, path: String) -> Int
 extern "C" fn nova_metal_env(name: String) -> String
@@ -102,6 +106,26 @@ fn metal_scene_clear(handle: Int) {
 // Adds one model-view-projection to the editor draw list.
 fn metal_scene_add(handle: Int, m00: Int, m01: Int, m02: Int, m03: Int, m10: Int, m11: Int, m12: Int, m13: Int, m20: Int, m21: Int, m22: Int, m23: Int, m30: Int, m31: Int, m32: Int, m33: Int) -> Int {
     return nova_metal_scene_add(handle, m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30, m31, m32, m33)
+}
+
+// Adds one draw with a sprite-atlas cell rect in Q16.16 UV.
+fn metal_scene_add_cell(handle: Int, m00: Int, m01: Int, m02: Int, m03: Int, m10: Int, m11: Int, m12: Int, m13: Int, m20: Int, m21: Int, m22: Int, m23: Int, m30: Int, m31: Int, m32: Int, m33: Int, u0: Int, v0: Int, u1: Int, v1: Int) -> Int {
+    return nova_metal_scene_add_cell(handle, m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30, m31, m32, m33, u0, v0, u1, v1)
+}
+
+// Loads a PNG sprite sheet for the editor draw list; the host caches by path.
+// An empty path clears the slot and falls back to the lab texture.
+fn metal_scene_texture(handle: Int, path: String) -> Int {
+    return nova_metal_scene_texture(handle, path)
+}
+
+// Installs the host's built-in four-cell sprite sheet for the draw list.
+fn metal_scene_texture_sprites(handle: Int) -> Int {
+    return nova_metal_scene_texture_sprites(handle)
+}
+
+fn metal_scene_texture_clear(handle: Int) {
+    nova_metal_scene_texture_clear(handle)
 }
 
 // Renders the draw list into the shared frame consumed by gui.metal_frame.

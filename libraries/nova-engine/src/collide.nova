@@ -1,0 +1,239 @@
+// 2D collision: swept AABB in Q16.16 world units.
+//
+// The 3D side of the engine reuses `nova-game/physics.nova`, which works in
+// integer millipixels for Breakout. The World stores metres in Q16.16, so a
+// second, unit-native sweep keeps the simulation exact instead of converting
+// metres to millipixels and back every tick (which would round every frame).
+//
+// The maths is the same as the millipixel core: for each axis compute the
+// entry and exit time of the movement interval against the wall, take the
+// later entry and the earlier exit, and report the first contact. Times are
+// Q16.16 fractions of this tick, so `bbox_miss()` is one past 1.0.
+//
+// A static wall never moves. A dynamic box is moved by the caller: resolve()
+// returns the position at contact with the reflected velocity, which is what
+// the tick stores. Sub-step correction is not needed because the velocity for
+// the next tick points away from the surface.
+
+struct Box2D {
+    x: Int,
+    y: Int,
+    hw: Int,
+    hh: Int,
+}
+
+struct Bounce2D {
+    x: Int,
+    y: Int,
+    vx: Int,
+    vy: Int,
+}
+
+fn bbox(x: Int, y: Int, hw: Int, hh: Int) -> Box2D {
+    return Box2D { x: x, y: y, hw: hw, hh: hh }
+}
+
+// No contact happened this tick.
+fn bbox_miss() -> Int {
+    return 65537
+}
+
+// Entry time along one axis, 0..65536, or `bbox_miss()`. A still axis that is
+// already overlapping reports -65536 so the other axis decides the contact.
+fn bbox_axis_entry(centre: Int, half: Int, delta: Int, other: Int, other_half: Int) -> Int {
+    let near = other - other_half
+    let far = other + other_half
+    if delta > 0 {
+        return (near - (centre + half)) * 65536 / delta
+    }
+    if delta < 0 {
+        return (far - (centre - half)) * 65536 / delta
+    }
+    if centre + half > near && centre - half < far {
+        return -65536
+    }
+    return bbox_miss()
+}
+
+fn bbox_axis_exit(centre: Int, half: Int, delta: Int, other: Int, other_half: Int) -> Int {
+    let near = other - other_half
+    let far = other + other_half
+    if delta > 0 {
+        return (far - (centre - half)) * 65536 / delta
+    }
+    if delta < 0 {
+        return (near - (centre + half)) * 65536 / delta
+    }
+    if centre + half > near && centre - half < far {
+        return 65536
+    }
+    return -1
+}
+
+// First time in this tick at which `mover` translated by (vx, vy) touches
+// `wall`, or `bbox_miss()`.
+fn bbox_sweep(mover: Box2D, vx: Int, vy: Int, wall: Box2D) -> Int {
+    let x_entry = bbox_axis_entry(mover.x, mover.hw, vx, wall.x, wall.hw)
+    let y_entry = bbox_axis_entry(mover.y, mover.hh, vy, wall.y, wall.hh)
+    if x_entry == bbox_miss() || y_entry == bbox_miss() {
+        return bbox_miss()
+    }
+    let x_exit = bbox_axis_exit(mover.x, mover.hw, vx, wall.x, wall.hw)
+    let y_exit = bbox_axis_exit(mover.y, mover.hh, vy, wall.y, wall.hh)
+    var entry = x_entry
+    if y_entry > entry {
+        entry = y_entry
+    }
+    var exit = x_exit
+    if y_exit < exit {
+        exit = y_exit
+    }
+    if entry > exit {
+        return bbox_miss()
+    }
+    if exit < 0 || entry > 65536 {
+        return bbox_miss()
+    }
+    if entry < 0 {
+        return 0
+    }
+    return entry
+}
+
+// 0 for a vertical surface (X contact), 1 for a horizontal one.
+fn bbox_axis(mover: Box2D, vx: Int, vy: Int, wall: Box2D) -> Int {
+    let x_entry = bbox_axis_entry(mover.x, mover.hw, vx, wall.x, wall.hw)
+    let y_entry = bbox_axis_entry(mover.y, mover.hh, vy, wall.y, wall.hh)
+    if x_entry >= y_entry {
+        return 0
+    }
+    return 1
+}
+
+// Move to first contact, reflect the normal component by `bounce` percent and
+// finish one unit clear of the face so the next tick cannot re-report it.
+fn bbox_resolve(mover: Box2D, vx: Int, vy: Int, wall: Box2D, bounce: Int) -> Bounce2D {
+    let when = bbox_sweep(mover, vx, vy, wall)
+    if when >= bbox_miss() {
+        return Bounce2D { x: mover.x + vx, y: mover.y + vy, vx: vx, vy: vy }
+    }
+    var kept = bounce
+    if kept < 0 {
+        kept = 0
+    }
+    if kept > 100 {
+        kept = 100
+    }
+    var x = mover.x + vx * when / 65536
+    var y = mover.y + vy * when / 65536
+    var rvx = vx
+    var rvy = vy
+    if bbox_axis(mover, vx, vy, wall) == 0 {
+        if vx > 0 {
+            x = wall.x - wall.hw - mover.hw - 1
+        } else if vx < 0 {
+            x = wall.x + wall.hw + mover.hw + 1
+        }
+        rvx = 0 - (vx * kept / 100)
+    } else {
+        if vy > 0 {
+            y = wall.y - wall.hh - mover.hh - 1
+        } else if vy < 0 {
+            y = wall.y + wall.hh + mover.hh + 1
+        }
+        rvy = 0 - (vy * kept / 100)
+    }
+    return Bounce2D { x: x, y: y, vx: rvx, vy: rvy }
+}
+
+// Two dynamic boxes: neither is a wall, so an overlap is resolved along the
+// shallower axis by separating both by half the penetration, then by
+// exchanging the normal velocity for equal masses. `bounce` is the shared
+// restitution in percent, so 100 swaps the closures and 0 merges them.
+struct Pair2D {
+    ax: Int,
+    ay: Int,
+    avx: Int,
+    avy: Int,
+    bx: Int,
+    by: Int,
+    bvx: Int,
+    bvy: Int,
+    hit: Bool,
+}
+
+fn bbox_pair(a: Box2D, b: Box2D, avx: Int, avy: Int, bvx: Int, bvy: Int, bounce: Int) -> Pair2D {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    var gap_x = dx
+    if gap_x < 0 {
+        gap_x = 0 - gap_x
+    }
+    var gap_y = dy
+    if gap_y < 0 {
+        gap_y = 0 - gap_y
+    }
+    let overlap_x = a.hw + b.hw - gap_x
+    let overlap_y = a.hh + b.hh - gap_y
+    if overlap_x <= 0 || overlap_y <= 0 {
+        return Pair2D { ax: a.x, ay: a.y, avx: avx, avy: avy, bx: b.x, by: b.y, bvx: bvx, bvy: bvy, hit: false }
+    }
+    var kept = bounce
+    if kept < 0 {
+        kept = 0
+    }
+    if kept > 100 {
+        kept = 100
+    }
+    var nx = 0
+    var ny = 0
+    var depth = overlap_y
+    if overlap_x <= overlap_y {
+        depth = overlap_x
+        if dx >= 0 {
+            nx = 1
+        } else {
+            nx = 0 - 1
+        }
+    } else {
+        if dy >= 0 {
+            ny = 1
+        } else {
+            ny = 0 - 1
+        }
+    }
+    // Half the penetration each, with the odd unit given to `b`, so the pair
+    // ends exactly touching instead of one unit inside.
+    let back = depth / 2
+    let fore = depth - back
+    let ax = a.x - nx * back
+    let ay = a.y - ny * back
+    let bx = b.x + nx * fore
+    let by = b.y + ny * fore
+    // Speed of `a` towards `b` along the normal. Only a closing pair exchanges
+    // momentum; an overlapping pair already moving apart is pushed apart with
+    // its velocities intact, so a bounce cannot reverse itself.
+    let closing = (avx - bvx) * nx + (avy - bvy) * ny
+    var ravx = avx
+    var ravy = avy
+    var rbvx = bvx
+    var rbvy = bvy
+    if closing > 0 {
+        let share = closing * (100 + kept) / 200
+        ravx = avx - nx * share
+        ravy = avy - ny * share
+        rbvx = bvx + nx * share
+        rbvy = bvy + ny * share
+    }
+    return Pair2D { ax: ax, ay: ay, avx: ravx, avy: ravy, bx: bx, by: by, bvx: rbvx, bvy: rbvy, hit: true }
+}
+
+fn bbox_overlaps(a: Box2D, b: Box2D) -> Bool {
+    if a.x - a.hw >= b.x + b.hw || a.x + a.hw <= b.x - b.hw {
+        return false
+    }
+    if a.y - a.hh >= b.y + b.hh || a.y + a.hh <= b.y - b.hh {
+        return false
+    }
+    return true
+}

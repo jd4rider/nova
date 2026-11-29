@@ -1,0 +1,310 @@
+// Sprite sheet atlas: a deterministic description of a PNG grid.
+//
+//   nova-atlas 1
+//   image sprites.png
+//   size 128 32
+//   cell 32 32
+//   # name col row
+//   paddle 0 0
+//   brick 1 0
+//   ball 2 0
+//   crate 3 0
+//
+// `image` is the sheet path (or `builtin` for the host's built-in sheet).
+// `size` is the PNG's pixel size and `cell` one grid cell. Named cells are the
+// only way an entity or a scene refers to artwork: a sprite component stores
+// the row-major cell index, never a pixel rectangle.
+//
+// The module is pure: parsing takes a String and UVs are computed from the
+// declared grid. Loading the PNG belongs to the host, exactly like
+// scene_file.nova and tilemap.nova.
+//
+// A cell rect is Q16.16 UV with (0,0) at the sheet's top-left, matching the
+// Metal quad's UVs. Parsing is strict and all-or-nothing, so a typo cannot
+// silently shift every sprite by one cell.
+
+import "core.nova"
+import "math.nova"
+
+struct Atlas {
+    ok: Bool,
+    image: String,
+    width: Int,
+    height: Int,
+    cell_w: Int,
+    cell_h: Int,
+    cols: Int,
+    rows: Int,
+    names: List<String>,
+    cells: List<Int>,
+    error: String,
+}
+
+struct AtlasCell {
+    u0: Int,
+    v0: Int,
+    u1: Int,
+    v1: Int,
+}
+
+fn atlas_invalid(reason: String) -> Atlas {
+    var names: List<String> = []
+    var cells: List<Int> = []
+    return Atlas {
+        ok: false,
+        image: "",
+        width: 0,
+        height: 0,
+        cell_w: 0,
+        cell_h: 0,
+        cols: 0,
+        rows: 0,
+        names: names,
+        cells: cells,
+        error: reason,
+    }
+}
+
+fn atlas_number(text: String) -> Int {
+    let chars = text.trim().chars()
+    if chars.len() == 0 {
+        return 0
+    }
+    var i = 0
+    var negative = false
+    if chars[0] == "-" {
+        negative = true
+        i = 1
+    }
+    if i >= chars.len() {
+        return 0
+    }
+    var value = 0
+    while i < chars.len() {
+        let code = chars[i].bytes()[0]
+        if code < 48 || code > 57 {
+            return 0 - 1
+        }
+        value = value * 10 + (code - 48)
+        i = i + 1
+    }
+    if negative {
+        return 0 - value
+    }
+    return value
+}
+
+fn atlas_name_known(names: List<String>, name: String) -> Bool {
+    var i = 0
+    while i < names.len() {
+        if names[i] == name {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Strict whole-file parse in the order header, image, size, cell, entries.
+fn atlas_parse(text: String) -> Atlas {
+    let lines = text.split("\n")
+    var header = false
+    var image_seen = false
+    var size_seen = false
+    var cell_seen = false
+    var image = ""
+    var width = 0
+    var height = 0
+    var cell_w = 0
+    var cell_h = 0
+    var names: List<String> = []
+    var cells: List<Int> = []
+    var i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        i = i + 1
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        if !header {
+            if line != "nova-atlas 1" {
+                return atlas_invalid("missing nova-atlas 1 header")
+            }
+            header = true
+            continue
+        }
+        if line.starts_with("image ") {
+            if image_seen || size_seen || cell_seen || names.len() > 0 {
+                return atlas_invalid("unexpected image field")
+            }
+            let parts = line.split(" ")
+            if parts.len() != 2 || parts[1].len() == 0 {
+                return atlas_invalid("malformed image field")
+            }
+            image = parts[1]
+            image_seen = true
+            continue
+        }
+        if line.starts_with("size ") {
+            if !image_seen || size_seen || cell_seen || names.len() > 0 {
+                return atlas_invalid("unexpected size field")
+            }
+            let parts = line.split(" ")
+            if parts.len() != 3 {
+                return atlas_invalid("malformed size field")
+            }
+            width = atlas_number(parts[1])
+            height = atlas_number(parts[2])
+            if width < 1 || height < 1 || width > 4096 || height > 4096 {
+                return atlas_invalid("size must be 1..4096 by 1..4096")
+            }
+            size_seen = true
+            continue
+        }
+        if line.starts_with("cell ") {
+            if !size_seen || cell_seen || names.len() > 0 {
+                return atlas_invalid("unexpected cell field")
+            }
+            let parts = line.split(" ")
+            if parts.len() != 3 {
+                return atlas_invalid("malformed cell field")
+            }
+            cell_w = atlas_number(parts[1])
+            cell_h = atlas_number(parts[2])
+            if cell_w < 1 || cell_h < 1 || cell_w > width || cell_h > height {
+                return atlas_invalid("cell must fit inside the sheet")
+            }
+            if width % cell_w != 0 || height % cell_h != 0 {
+                return atlas_invalid("cell does not divide the sheet evenly")
+            }
+            cell_seen = true
+            continue
+        }
+        if !cell_seen {
+            return atlas_invalid("cell entry before the grid fields")
+        }
+        let parts = line.split(" ")
+        if parts.len() != 3 {
+            return atlas_invalid("malformed cell entry '${line}'")
+        }
+        let name = parts[0]
+        let col = atlas_number(parts[1])
+        let row = atlas_number(parts[2])
+        let cols = width / cell_w
+        let rows = height / cell_h
+        if name.len() == 0 {
+            return atlas_invalid("empty cell name")
+        }
+        if col < 0 || row < 0 || col >= cols || row >= rows {
+            return atlas_invalid("cell ${name} is outside ${cols}x${rows}")
+        }
+        if atlas_name_known(names, name) {
+            return atlas_invalid("duplicate cell name ${name}")
+        }
+        names.push(name)
+        cells.push(row * cols + col)
+    }
+    if !header {
+        return atlas_invalid("missing nova-atlas 1 header")
+    }
+    if !image_seen {
+        return atlas_invalid("missing image field")
+    }
+    if !size_seen {
+        return atlas_invalid("missing size field")
+    }
+    if !cell_seen {
+        return atlas_invalid("missing cell field")
+    }
+    if names.len() == 0 {
+        return atlas_invalid("no named cells")
+    }
+    return Atlas {
+        ok: true,
+        image: image,
+        width: width,
+        height: height,
+        cell_w: cell_w,
+        cell_h: cell_h,
+        cols: width / cell_w,
+        rows: height / cell_h,
+        names: names,
+        cells: cells,
+        error: "",
+    }
+}
+
+fn atlas_write(atlas: Atlas) -> String {
+    var text = "nova-atlas 1\n"
+    text = text + "image ${atlas.image}\n"
+    text = text + "size ${atlas.width} ${atlas.height}\n"
+    text = text + "cell ${atlas.cell_w} ${atlas.cell_h}\n"
+    var i = 0
+    while i < atlas.names.len() {
+        let cell = atlas.cells[i]
+        text = text + "${atlas.names[i]} ${cell % atlas.cols} ${cell / atlas.cols}\n"
+        i = i + 1
+    }
+    return text
+}
+
+fn atlas_cell_count(atlas: Atlas) -> Int {
+    return atlas.cols * atlas.rows
+}
+
+// Row-major cell index for a name, or -1 when the name is not in the atlas.
+fn atlas_cell(atlas: Atlas, name: String) -> Int {
+    if !atlas.ok {
+        return 0 - 1
+    }
+    var i = 0
+    while i < atlas.names.len() {
+        if atlas.names[i] == name {
+            return atlas.cells[i]
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn atlas_cell_name(atlas: Atlas, cell: Int) -> String {
+    if !atlas.ok {
+        return ""
+    }
+    var i = 0
+    while i < atlas.names.len() {
+        if atlas.cells[i] == cell {
+            return atlas.names[i]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// Q16.16 UV rect of a cell. The quad's top-left is UV (0,0), so row 0 is the
+// sheet's top row. An out-of-range cell returns an empty rect instead of
+// sampling a neighbour, which the drawing path treats as "no sprite".
+fn atlas_uv(atlas: Atlas, cell: Int) -> AtlasCell {
+    if !atlas.ok || atlas.cols < 1 || atlas.rows < 1 || cell < 0 || cell >= atlas_cell_count(atlas) {
+        return AtlasCell { u0: 0, v0: 0, u1: 0, v1: 0 }
+    }
+    let col = cell % atlas.cols
+    let row = cell / atlas.cols
+    return AtlasCell {
+        u0: col * 65536 / atlas.cols,
+        v0: row * 65536 / atlas.rows,
+        u1: (col + 1) * 65536 / atlas.cols,
+        v1: (row + 1) * 65536 / atlas.rows,
+    }
+}
+
+// The built-in sheet the Metal host synthesizes, so an installed app has real
+// sprite art without a resource path. `builtin` tells the host which texture
+// to select; the grid matches `nova_metal_texture_sprites`.
+fn atlas_builtin_text() -> String {
+    return "nova-atlas 1\nimage builtin\nsize 128 32\ncell 32 32\npaddle 0 0\nbrick 1 0\nball 2 0\ncrate 3 0\n"
+}
+
+fn atlas_builtin() -> Atlas {
+    return atlas_parse(atlas_builtin_text())
+}

@@ -1312,12 +1312,28 @@ fn nt_test_command() -> Int {
     if !gui.exists(target_dir) {
         gui.mkdir(target_dir)
     }
-    let filter = if gui.args_count() >= 3 { gui.arg(2) } else { "" }
+    // Building a test costs the compiler a large arena and nothing returns it,
+    // so a suite built in one address space grows until the OS kills it: the
+    // 52-test engine suite reached 6 GB. The driver therefore re-executes
+    // itself once per test (`nova test --one <file> <name> <index>`) and reaps
+    // that memory when the child exits. A filtered run still builds in place.
+    let one_shot = gui.args_count() >= 6 && gui.arg(2) == "--one"
+    let one_file = if one_shot { gui.arg(3) } else { "" }
+    let one_name = if one_shot { gui.arg(4) } else { "" }
+    let one_index = if one_shot { gui.arg(5) } else { "" }
+    var self_path = gui.arg(0)
+    if !self_path.starts_with("/") {
+        self_path = gui.cwd() + "/" + self_path
+    }
+    let filter = if !one_shot && gui.args_count() >= 3 { gui.arg(2) } else { "" }
     var passed = 0
     var failed = 0
     var matched = 0
     var built = 0
     for file in files {
+        if one_shot && file != one_file {
+            continue
+        }
         let source = gui.read(file)
         if source.len() == 0 && !gui.exists(file) {
             println("nova test: cannot read " + file)
@@ -1362,6 +1378,31 @@ fn nt_test_command() -> Int {
             println("note: " + file + " has no @test functions (skipped)")
             continue
         }
+        // The driver never expands a file or compiles a test: it needs only the
+        // names. The AST and IR live and die inside each child.
+        if !one_shot {
+            for name in names {
+                if filter.len() > 0 && !name.contains(filter) {
+                    continue
+                }
+                matched = matched + 1
+                built = built + 1
+                let command = nt_shell_quote(self_path) + " test --one " + nt_shell_quote(file) + " " + nt_shell_quote(name) + " " + built.to_string()
+                let output = gui.run(command, root)
+                let code = gui.exit_status()
+                if output.len() > 0 {
+                    println(output)
+                }
+                if code == 0 {
+                    println("test " + file + "::" + name + " ... ok")
+                    passed = passed + 1
+                } else {
+                    println("test " + file + "::" + name + " ... FAILED (exit " + code.to_string() + ")")
+                    failed = failed + 1
+                }
+            }
+            continue
+        }
         let expanded = nt_expand(file, clean, [file], [file], root)
         if expanded.error.len() > 0 {
             println("test " + file + " ... FAILED (" + expanded.error + ")")
@@ -1369,31 +1410,21 @@ fn nt_test_command() -> Int {
             continue
         }
         for name in names {
-            if filter.len() > 0 && !name.contains(filter) {
+            if name != one_name {
                 continue
             }
-            matched = matched + 1
-            built = built + 1
-            let wrapped = expanded.text + "\nfn main() {\n    " + name + "()\n}\n"
-            let target = target_dir + "/test_" + built.to_string()
-            let status = nt_build_source(file, wrapped, target)
-            if status != 0 {
-                println("test " + file + "::" + name + " ... FAILED (build)")
-                failed = failed + 1
-                continue
+            // The child owns exactly one build: emit it under the index the
+            // driver assigned, run it, and let the exit status be the verdict.
+            let child_target = target_dir + "/test_" + one_index
+            let child_wrapped = expanded.text + "\nfn main() {\n    " + name + "()\n}\n"
+            if nt_build_source(file, child_wrapped, child_target) != 0 {
+                return 1
             }
-            let output = gui.run(nt_shell_quote(target), root)
-            let code = gui.exit_status()
-            if output.len() > 0 {
-                println(output)
+            let child_output = gui.run(nt_shell_quote(child_target), root)
+            if child_output.len() > 0 {
+                println(child_output)
             }
-            if code == 0 {
-                println("test " + file + "::" + name + " ... ok")
-                passed = passed + 1
-            } else {
-                println("test " + file + "::" + name + " ... FAILED (exit " + code.to_string() + ")")
-                failed = failed + 1
-            }
+            return gui.exit_status()
         }
     }
     println("\n" + passed.to_string() + " passed, " + failed.to_string() + " failed")

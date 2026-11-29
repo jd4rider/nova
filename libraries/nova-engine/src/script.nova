@@ -1,0 +1,1068 @@
+// NovaScript core: a small deterministic scripting layer for the engine.
+//
+// A script is line oriented text with two optional sections:
+//
+//   let dir = 1
+//   on start
+//     set dir = 1
+//   end
+//   on tick
+//     set self.vx = dir * 2
+//     if self.x > 3
+//       set dir = -1
+//     end
+//     print self.x
+//   end
+//
+// `let` declares a persistent variable (zeroed on the first run); `set`
+// assigns a persistent variable or a `self.` binding. Statements are
+// assignment, `print`, `if`/`else`/`end` and `while`/`end`. Expressions are
+// Q16.16 numbers, names, `+ - * / %`, comparisons, `&&`, `||`, unary minus and
+// parentheses.
+//
+// The compiler emits a flat instruction list, so the VM never walks a tree at
+// run time and a jump is an integer index. `on start` runs once, `on tick`
+// runs once per fixed step. A script with no section headers is all `on tick`.
+//
+// Everything here is pure: no I/O, no globals, no wall clock. The VM writes
+// through the World setters, so a script can never corrupt a component column,
+// and it is bounded by an instruction budget so a `while` loop cannot hang the
+// editor. Byte-for-byte determinism comes from Q16.16 arithmetic only.
+//
+// Bindings (read and write unless noted):
+//   self.x self.y self.z      position
+//   self.vx self.vy self.vz   velocity
+//   self.sx self.sy self.sz   scale
+// Read-only: time (seconds), step (step count), dt (fixed step), gravity.
+
+import "core.nova"
+import "math.nova"
+import "world.nova"
+
+// ---------- tokens ----------
+
+fn script_tok_num() -> Int {
+    return 1
+}
+
+fn script_tok_name() -> Int {
+    return 2
+}
+
+fn script_tok_op() -> Int {
+    return 3
+}
+
+struct ScriptTok {
+    kind: Int,
+    value: Int,
+    text: String,
+}
+
+fn script_is_digit(code: Int) -> Bool {
+    return code >= 48 && code <= 57
+}
+
+fn script_is_letter(code: Int) -> Bool {
+    if code >= 97 && code <= 122 {
+        return true
+    }
+    return code >= 65 && code <= 90
+}
+
+fn script_is_name_start(ch: String, code: Int) -> Bool {
+    if script_is_letter(code) {
+        return true
+    }
+    return ch == "_" || ch == "."
+}
+
+fn script_is_name_code(ch: String, code: Int) -> Bool {
+    if script_is_name_start(ch, code) {
+        return true
+    }
+    return script_is_digit(code)
+}
+
+// A decimal literal becomes Q16.16 at compile time, so authored `0.5` is
+// exactly 32768 and `0.1` is rounded once rather than drifting per tick.
+fn script_tokenize(line: String) -> List<ScriptTok> {
+    let chars = line.chars()
+    var toks: List<ScriptTok> = []
+    var i = 0
+    while i < chars.len() {
+        let ch = chars[i]
+        let code = ch.bytes()[0]
+        if ch == " " || ch == "\t" || ch == "\r" {
+            i = i + 1
+        } else if ch == "#" {
+            i = chars.len()
+        } else if script_is_digit(code) {
+            var whole = 0
+            while i < chars.len() && script_is_digit(chars[i].bytes()[0]) {
+                whole = whole * 10 + (chars[i].bytes()[0] - 48)
+                i = i + 1
+            }
+            var fraction = 0
+            var scale = 1
+            if i < chars.len() && chars[i] == "." {
+                i = i + 1
+                while i < chars.len() && script_is_digit(chars[i].bytes()[0]) {
+                    if scale <= 100000 {
+                        fraction = fraction * 10 + (chars[i].bytes()[0] - 48)
+                        scale = scale * 10
+                    }
+                    i = i + 1
+                }
+            }
+            var value = whole * 65536
+            if scale > 1 {
+                value = value + (fraction * 65536 + scale / 2) / scale
+            }
+            toks.push(ScriptTok { kind: script_tok_num(), value: value, text: "" })
+        } else if script_is_name_start(ch, code) {
+            var text = ch
+            i = i + 1
+            while i < chars.len() && script_is_name_code(chars[i], chars[i].bytes()[0]) {
+                text = text + chars[i]
+                i = i + 1
+            }
+            toks.push(ScriptTok { kind: script_tok_name(), value: 0, text: text })
+        } else {
+            var op = ch
+            if i + 1 < chars.len() {
+                let two = ch + chars[i + 1]
+                if two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "&&" || two == "||" {
+                    op = two
+                    i = i + 1
+                }
+            }
+            toks.push(ScriptTok { kind: script_tok_op(), value: 0, text: op })
+            i = i + 1
+        }
+    }
+    return toks
+}
+
+// ---------- instructions ----------
+
+fn op_push() -> Int {
+    return 1
+}
+
+fn op_load() -> Int {
+    return 2
+}
+
+fn op_store() -> Int {
+    return 3
+}
+
+fn op_add() -> Int {
+    return 4
+}
+
+fn op_sub() -> Int {
+    return 5
+}
+
+fn op_mul() -> Int {
+    return 6
+}
+
+fn op_div() -> Int {
+    return 7
+}
+
+fn op_mod() -> Int {
+    return 8
+}
+
+fn op_lt() -> Int {
+    return 9
+}
+
+fn op_le() -> Int {
+    return 10
+}
+
+fn op_gt() -> Int {
+    return 11
+}
+
+fn op_ge() -> Int {
+    return 12
+}
+
+fn op_eq() -> Int {
+    return 13
+}
+
+fn op_ne() -> Int {
+    return 14
+}
+
+fn op_neg() -> Int {
+    return 15
+}
+
+fn op_jmp() -> Int {
+    return 16
+}
+
+fn op_jz() -> Int {
+    return 17
+}
+
+fn op_print() -> Int {
+    return 18
+}
+
+fn op_and() -> Int {
+    return 19
+}
+
+fn op_or() -> Int {
+    return 20
+}
+
+struct ScriptOp {
+    code: Int,
+    value: Int,
+    text: String,
+}
+
+struct ScriptProgram {
+    ops: List<ScriptOp>,
+    // Index of the first `on tick` instruction; `[0, tick_start)` is `on start`.
+    tick_start: Int,
+    statics: List<String>,
+    ok: Bool,
+    error: String,
+}
+
+fn script_program_invalid(reason: String) -> ScriptProgram {
+    return ScriptProgram { ops: [], tick_start: 0, statics: [], ok: false, error: reason }
+}
+
+fn script_op(code: Int, value: Int, text: String) -> ScriptOp {
+    return ScriptOp { code: code, value: value, text: text }
+}
+
+fn script_ops_push(ops: List<ScriptOp>, op: ScriptOp) -> List<ScriptOp> {
+    var next = ops
+    next.push(op)
+    return next
+}
+
+fn script_ops_set(ops: List<ScriptOp>, index: Int, code: Int, value: Int, text: String) -> List<ScriptOp> {
+    var next = ops
+    if index < 0 || index >= next.len() {
+        return next
+    }
+    next[index] = ScriptOp { code: code, value: value, text: text }
+    return next
+}
+
+// ---------- expression compiler ----------
+
+// Result of parsing an expression: the extended instruction list, the next
+// token, or the diagnostic. Functions return the whole value rather than
+// mutating an out-parameter because lists are values.
+struct ScriptExpr {
+    ok: Bool,
+    error: String,
+    ops: List<ScriptOp>,
+    at: Int,
+}
+
+fn script_expr_fail(ops: List<ScriptOp>, at: Int, reason: String) -> ScriptExpr {
+    return ScriptExpr { ok: false, error: reason, ops: ops, at: at }
+}
+
+fn script_precedence(text: String) -> Int {
+    if text == "||" {
+        return 1
+    }
+    if text == "&&" {
+        return 2
+    }
+    if text == "==" || text == "!=" {
+        return 3
+    }
+    if text == "<" || text == "<=" || text == ">" || text == ">=" {
+        return 3
+    }
+    if text == "+" || text == "-" {
+        return 4
+    }
+    if text == "*" || text == "/" || text == "%" {
+        return 5
+    }
+    return 0
+}
+
+fn script_op_code(text: String) -> Int {
+    if text == "+" {
+        return op_add()
+    }
+    if text == "-" {
+        return op_sub()
+    }
+    if text == "*" {
+        return op_mul()
+    }
+    if text == "/" {
+        return op_div()
+    }
+    if text == "%" {
+        return op_mod()
+    }
+    if text == "<" {
+        return op_lt()
+    }
+    if text == "<=" {
+        return op_le()
+    }
+    if text == ">" {
+        return op_gt()
+    }
+    if text == ">=" {
+        return op_ge()
+    }
+    if text == "==" {
+        return op_eq()
+    }
+    if text == "!=" {
+        return op_ne()
+    }
+    if text == "&&" {
+        return op_and()
+    }
+    if text == "||" {
+        return op_or()
+    }
+    return 0
+}
+
+// Unary and primary: number, name, `-expr`, `(expr)`.
+fn script_parse_unary(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>) -> ScriptExpr {
+    if at >= toks.len() {
+        return script_expr_fail(ops, at, "expected a value")
+    }
+    let tok = toks[at]
+    if tok.kind == script_tok_num() {
+        return ScriptExpr { ok: true, error: "", ops: script_ops_push(ops, script_op(op_push(), tok.value, "")), at: at + 1 }
+    }
+    if tok.kind == script_tok_name() {
+        return ScriptExpr { ok: true, error: "", ops: script_ops_push(ops, script_op(op_load(), 0, tok.text)), at: at + 1 }
+    }
+    if tok.kind == script_tok_op() && tok.text == "-" {
+        let inner = script_parse_unary(toks, at + 1, ops)
+        if !inner.ok {
+            return inner
+        }
+        return ScriptExpr { ok: true, error: "", ops: script_ops_push(inner.ops, script_op(op_neg(), 0, "")), at: inner.at }
+    }
+    if tok.kind == script_tok_op() && tok.text == "(" {
+        let inner = script_parse_expr(toks, at + 1, ops, 0)
+        if !inner.ok {
+            return inner
+        }
+        if inner.at >= toks.len() || toks[inner.at].text != ")" {
+            return script_expr_fail(inner.ops, inner.at, "missing )")
+        }
+        return ScriptExpr { ok: true, error: "", ops: inner.ops, at: inner.at + 1 }
+    }
+    return script_expr_fail(ops, at, "unexpected ${tok.text}")
+}
+
+fn script_parse_expr(toks: List<ScriptTok>, at: Int, ops: List<ScriptOp>, min_precedence: Int) -> ScriptExpr {
+    let lhs = script_parse_unary(toks, at, ops)
+    if !lhs.ok {
+        return lhs
+    }
+    var current = lhs
+    var looping = true
+    while looping {
+        if current.at >= toks.len() {
+            looping = false
+        } else {
+            let tok = toks[current.at]
+            let precedence = script_precedence(tok.text)
+            if tok.kind != script_tok_op() || precedence < 1 || precedence < min_precedence {
+                looping = false
+            } else {
+                let rhs = script_parse_expr(toks, current.at + 1, current.ops, precedence + 1)
+                if !rhs.ok {
+                    return rhs
+                }
+                // `&&` and `||` are their own opcodes: they read two numbers
+                // and push 0/1, so no operand is coerced twice.
+                let next = script_ops_push(rhs.ops, script_op(script_op_code(tok.text), 0, tok.text))
+                current = ScriptExpr { ok: true, error: "", ops: next, at: rhs.at }
+            }
+        }
+    }
+    return current
+}
+
+fn script_has_name(names: List<String>, name: String) -> Bool {
+    var i = 0
+    while i < names.len() {
+        if names[i] == name {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// ---------- statement compiler ----------
+
+// Section headers follow Godot's node lifecycle so a script reads like a
+// GDScript node: `_ready` runs once, `_process`/`_physics_process` run on the
+// fixed tick. `on start` and `on tick` are the short spellings. An optional
+// `(delta)` parameter is accepted and `delta` is the same value as `dt`.
+fn script_header_level(line: String) -> Int {
+    // Brackets and a return annotation become spaces, so `_process(delta)` and
+    // `_process(delta) -> void` both read as `_process delta`.
+    var cleaned = ""
+    let chars = line.chars()
+    var i = 0
+    while i < chars.len() {
+        if chars[i] == "(" || chars[i] == ")" || chars[i] == ":" || chars[i] == "->" {
+            cleaned = cleaned + " "
+        } else {
+            cleaned = cleaned + chars[i]
+        }
+        i = i + 1
+    }
+    let texts = cleaned.split(" ")
+    var words: List<String> = []
+    for part in texts {
+        let word = part.trim()
+        if word.len() > 0 && word != "delta" && word != "float" && word != "void" {
+            words.push(word)
+        }
+    }
+    if words.len() < 2 || words[0] != "on" {
+        return 0
+    }
+    var name = words[1]
+    if words.len() > 2 {
+        name = name + " " + words[2]
+    }
+    if name == "start" || name == "ready" || name == "_ready" {
+        return 1
+    }
+    if name == "tick" || name == "process" || name == "_process" || name == "physics process" || name == "_physics_process" {
+        return 2
+    }
+    return 0 - 1
+}
+
+fn script_strip_comment(line: String) -> String {
+    let chars = line.chars()
+    var text = ""
+    var i = 0
+    while i < chars.len() {
+        if chars[i] == "#" {
+            return text
+        }
+        text = text + chars[i]
+        i = i + 1
+    }
+    return text
+}
+
+// Compiles the whole source. Any diagnostic rejects the program whole: a
+// half-compiled script would leave the VM in an undefined state.
+fn script_compile(source: String) -> ScriptProgram {
+    let lines = source.split("\n")
+    var ops: List<ScriptOp> = []
+    var statics: List<String> = []
+    var kinds: List<Int> = []
+    var marks: List<Int> = []
+    var loops: List<Int> = []
+    var section = 2
+    var tick_start = 0
+    var saw_header = false
+    var tick_seen = false
+    var ok = true
+    var error = ""
+    var i = 0
+    while i < lines.len() && ok {
+        let raw = script_strip_comment(lines[i]).trim()
+        let level = script_header_level(raw)
+        if level == 0 - 1 {
+            ok = false
+            error = "unknown section on line ${i + 1} · use on start or on tick"
+        } else if level == 1 || level == 2 {
+            if kinds.len() > 0 {
+                ok = false
+                error = "unclosed block before line ${i + 1}"
+            } else if level == 1 {
+                section = 1
+                saw_header = true
+            } else {
+                if !tick_seen {
+                    tick_start = ops.len()
+                    tick_seen = true
+                }
+                section = 2
+                saw_header = true
+            }
+        } else if raw.len() > 0 {
+            let toks = script_tokenize(raw)
+            if toks.len() > 0 {
+                let first = toks[0]
+                if first.kind == script_tok_name() && first.text == "end" {
+                    if kinds.len() == 0 {
+                        // No open if/while: this closes the section body.
+                        // Sections are prose, not indentation, so `end` is
+                        // accepted and ignored here.
+                    } else {
+                        let kind = kinds[kinds.len() - 1]
+                        let mark = marks[marks.len() - 1]
+                        if kind == 2 {
+                            // Loop back to the condition, then exit here.
+                            ops = script_ops_push(ops, script_op(op_jmp(), loops[loops.len() - 1], ""))
+                            ops = script_ops_set(ops, mark, op_jz(), ops.len(), "")
+                            var next_loops: List<Int> = []
+                            var n = 0
+                            while n < loops.len() - 1 {
+                                next_loops.push(loops[n])
+                                n = n + 1
+                            }
+                            loops = next_loops
+                        } else if kind == 3 {
+                            // if/else: the mark holds the jump over the else
+                            // body; the condition already jumps into it.
+                            ops = script_ops_set(ops, mark, op_jmp(), ops.len(), "")
+                        } else {
+                            // Plain if: the mark is still the conditional jump
+                            // over the body, so it keeps the jz opcode.
+                            ops = script_ops_set(ops, mark, op_jz(), ops.len(), "")
+                        }
+                        var next_kinds: List<Int> = []
+                        var next_marks: List<Int> = []
+                        var m = 0
+                        while m < kinds.len() - 1 {
+                            next_kinds.push(kinds[m])
+                            next_marks.push(marks[m])
+                            m = m + 1
+                        }
+                        kinds = next_kinds
+                        marks = next_marks
+                    }
+                } else if first.kind == script_tok_name() && first.text == "else" {
+                    if kinds.len() == 0 || kinds[kinds.len() - 1] != 1 {
+                        ok = false
+                        error = "else without if on line ${i + 1}"
+                    } else {
+                        let mark = marks[marks.len() - 1]
+                        ops = script_ops_set(ops, mark, op_jz(), ops.len(), "")
+                        ops = script_ops_push(ops, script_op(op_jmp(), 0, ""))
+                        marks[marks.len() - 1] = ops.len() - 1
+                        kinds[kinds.len() - 1] = 3
+                    }
+                } else if first.kind == script_tok_name() && first.text == "if" {
+                    let parsed = script_parse_expr(toks, 1, ops, 0)
+                    if !parsed.ok {
+                        ok = false
+                        error = "${parsed.error} on line ${i + 1}"
+                    } else if parsed.at != toks.len() {
+                        ok = false
+                        error = "trailing tokens after if on line ${i + 1}"
+                    } else {
+                        ops = script_ops_push(parsed.ops, script_op(op_jz(), 0, ""))
+                        kinds.push(1)
+                        marks.push(ops.len() - 1)
+                    }
+                } else if first.kind == script_tok_name() && first.text == "while" {
+                    let loop_start = ops.len()
+                    let parsed = script_parse_expr(toks, 1, ops, 0)
+                    if !parsed.ok {
+                        ok = false
+                        error = "${parsed.error} on line ${i + 1}"
+                    } else if parsed.at != toks.len() {
+                        ok = false
+                        error = "trailing tokens after while on line ${i + 1}"
+                    } else {
+                        ops = script_ops_push(parsed.ops, script_op(op_jz(), 0, ""))
+                        kinds.push(2)
+                        marks.push(ops.len() - 1)
+                        loops.push(loop_start)
+                    }
+                } else if first.kind == script_tok_name() && (first.text == "set" || first.text == "let") {
+                    if toks.len() < 4 || toks[1].kind != script_tok_name() || toks[2].text != "=" {
+                        ok = false
+                        error = "expected ${first.text} name = value on line ${i + 1}"
+                    } else {
+                        let parsed = script_parse_expr(toks, 3, ops, 0)
+                        if !parsed.ok {
+                            ok = false
+                            error = "${parsed.error} on line ${i + 1}"
+                        } else if parsed.at != toks.len() {
+                            ok = false
+                            error = "trailing tokens on line ${i + 1}"
+                        } else {
+                            let name = toks[1].text
+                            ops = script_ops_push(parsed.ops, script_op(op_store(), 0, name))
+                            if first.text == "let" && !script_has_name(statics, name) {
+                                statics.push(name)
+                            }
+                        }
+                    }
+                } else if first.kind == script_tok_name() && first.text == "print" {
+                    let parsed = script_parse_expr(toks, 1, ops, 0)
+                    if !parsed.ok {
+                        ok = false
+                        error = "${parsed.error} on line ${i + 1}"
+                    } else if parsed.at != toks.len() {
+                        ok = false
+                        error = "trailing tokens after print on line ${i + 1}"
+                    } else {
+                        ops = script_ops_push(parsed.ops, script_op(op_print(), 0, ""))
+                    }
+                } else {
+                    ok = false
+                    error = "unknown statement on line ${i + 1} · ${first.text}"
+                }
+            }
+        }
+        i = i + 1
+    }
+    if ok && kinds.len() > 0 {
+        ok = false
+        error = "unclosed block · missing end"
+    }
+    if !saw_header {
+        // A headerless script is all tick, including the top-level `let`
+        // initialisers (they run on the first tick).
+        tick_start = 0
+    } else if !tick_seen {
+        tick_start = ops.len()
+    }
+    if !ok {
+        return ScriptProgram { ops: [], tick_start: 0, statics: statics, ok: false, error: error }
+    }
+    return ScriptProgram { ops: ops, tick_start: tick_start, statics: statics, ok: true, error: "" }
+}
+
+// ---------- runtime ----------
+
+struct ScriptState {
+    names: List<String>,
+    values: List<Int>,
+}
+
+struct ScriptRun {
+    world: World,
+    state: ScriptState,
+    ok: Bool,
+    error: String,
+    log: String,
+}
+
+fn script_state_new(program: ScriptProgram) -> ScriptState {
+    var names: List<String> = []
+    var values: List<Int> = []
+    var i = 0
+    while i < program.statics.len() {
+        names.push(program.statics[i])
+        values.push(0)
+        i = i + 1
+    }
+    return ScriptState { names: names, values: values }
+}
+
+fn script_state_index(state: ScriptState, name: String) -> Int {
+    var i = 0
+    while i < state.names.len() {
+        if state.names[i] == name {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+struct ScriptValue {
+    ok: Bool,
+    value: Int,
+    error: String,
+}
+
+fn script_number_text(value: Int) -> String {
+    var v = value
+    var sign = ""
+    if v < 0 {
+        sign = "-"
+        v = 0 - v
+    }
+    var whole = v / 65536
+    var fraction = ((v % 65536) * 100 + 32768) / 65536
+    if fraction >= 100 {
+        fraction = 0
+        whole = whole + 1
+    }
+    var pad = ""
+    if fraction < 10 {
+        pad = "0"
+    }
+    return "${sign}${whole}.${pad}${fraction}"
+}
+
+// Reads a binding for one entity. Columns are always indexed through the
+// handle, never through a raw slot.
+fn script_read(world: World, state: ScriptState, id: EntityId, name: String) -> ScriptValue {
+    let statics = script_state_index(state, name)
+    if statics >= 0 {
+        return ScriptValue { ok: true, value: state.values[statics], error: "" }
+    }
+    if !world_has(world, id) {
+        return ScriptValue { ok: false, value: 0, error: "script entity is gone" }
+    }
+    if name == "self.x" {
+        return ScriptValue { ok: true, value: world_position(world, id).x, error: "" }
+    }
+    if name == "self.y" {
+        return ScriptValue { ok: true, value: world_position(world, id).y, error: "" }
+    }
+    if name == "self.z" {
+        return ScriptValue { ok: true, value: world_position(world, id).z, error: "" }
+    }
+    if name == "self.vx" {
+        return ScriptValue { ok: true, value: world_velocity(world, id).x, error: "" }
+    }
+    if name == "self.vy" {
+        return ScriptValue { ok: true, value: world_velocity(world, id).y, error: "" }
+    }
+    if name == "self.vz" {
+        return ScriptValue { ok: true, value: world_velocity(world, id).z, error: "" }
+    }
+    if name == "self.sx" {
+        return ScriptValue { ok: true, value: world_scale(world, id).x, error: "" }
+    }
+    if name == "self.sy" {
+        return ScriptValue { ok: true, value: world_scale(world, id).y, error: "" }
+    }
+    if name == "self.sz" {
+        return ScriptValue { ok: true, value: world_scale(world, id).z, error: "" }
+    }
+    if name == "time" {
+        return ScriptValue { ok: true, value: fx_ratio(world_step(world), 60), error: "" }
+    }
+    if name == "step" {
+        return ScriptValue { ok: true, value: world_step(world), error: "" }
+    }
+    if name == "dt" || name == "delta" {
+        return ScriptValue { ok: true, value: fx_ratio(1, 60), error: "" }
+    }
+    if name == "gravity" {
+        return ScriptValue { ok: true, value: world.gravity, error: "" }
+    }
+    return ScriptValue { ok: false, value: 0, error: "unknown name ${name}" }
+}
+
+struct ScriptStored {
+    world: World,
+    state: ScriptState,
+}
+
+fn script_store(world: World, state: ScriptState, id: EntityId, name: String, value: Int) -> ScriptStored {
+    var next_state = state
+    let known = script_state_index(state, name)
+    if known >= 0 {
+        var values = state.values
+        values[known] = value
+        next_state = ScriptState { names: state.names, values: values }
+        return ScriptStored { world: world, state: next_state }
+    }
+    if !world_has(world, id) {
+        return ScriptStored { world: world, state: state }
+    }
+    var next_world = world
+    if name == "self.x" {
+        let at = world_position(world, id)
+        next_world = world_set_position(world, id, vec3(value, at.y, at.z))
+    } else if name == "self.y" {
+        let at = world_position(world, id)
+        next_world = world_set_position(world, id, vec3(at.x, value, at.z))
+    } else if name == "self.z" {
+        let at = world_position(world, id)
+        next_world = world_set_position(world, id, vec3(at.x, at.y, value))
+    } else if name == "self.vx" {
+        let at = world_velocity(world, id)
+        next_world = world_set_velocity(world, id, vec3(value, at.y, at.z))
+    } else if name == "self.vy" {
+        let at = world_velocity(world, id)
+        next_world = world_set_velocity(world, id, vec3(at.x, value, at.z))
+    } else if name == "self.vz" {
+        let at = world_velocity(world, id)
+        next_world = world_set_velocity(world, id, vec3(at.x, at.y, value))
+    } else if name == "self.sx" {
+        let at = world_scale(world, id)
+        next_world = world_set_scale(world, id, vec3(value, at.y, at.z))
+    } else if name == "self.sy" {
+        let at = world_scale(world, id)
+        next_world = world_set_scale(world, id, vec3(at.x, value, at.z))
+    } else if name == "self.sz" {
+        let at = world_scale(world, id)
+        next_world = world_set_scale(world, id, vec3(at.x, at.y, value))
+    } else if name == "time" || name == "step" || name == "dt" || name == "delta" || name == "gravity" {
+        // Read-only bindings are ignored rather than allowed to shadow the
+        // clock; a script that writes them is almost always a mistake.
+        return ScriptStored { world: world, state: state }
+    } else {
+        var names = state.names
+        var values = state.values
+        names.push(name)
+        values.push(value)
+        return ScriptStored { world: world, state: ScriptState { names: names, values: values } }
+    }
+    return ScriptStored { world: next_world, state: state }
+}
+
+fn script_budget() -> Int {
+    return 20000
+}
+
+// Runs one section: 1 is `on start`, 2 is `on tick`. The instruction list is
+// shared, so a jump inside one section can never leave it (the compiler closes
+// every block before a header).
+fn script_run(program: ScriptProgram, state: ScriptState, world: World, id: EntityId, section: Int) -> ScriptRun {
+    if !program.ok {
+        return ScriptRun { world: world, state: state, ok: false, error: program.error, log: "" }
+    }
+    // A despawned entity is an error, not a silent no-op: otherwise a script
+    // would look like it ran while every write went nowhere.
+    if !world_has(world, id) {
+        return ScriptRun { world: world, state: state, ok: false, error: "script entity is gone", log: "" }
+    }
+    var from = program.tick_start
+    var to = program.ops.len()
+    if section == 1 {
+        from = 0
+        to = program.tick_start
+    }
+    var pc = from
+    var stack: List<Int> = []
+    var next_world = world
+    var next_state = state
+    var log = ""
+    var ok = true
+    var error = ""
+    var steps = 0
+    while pc < to && ok {
+        if steps >= script_budget() {
+            ok = false
+            error = "step budget exceeded · a loop never exits"
+        } else {
+            let op = program.ops[pc]
+            steps = steps + 1
+            if op.code == op_push() {
+                stack.push(op.value)
+                pc = pc + 1
+            } else if op.code == op_load() {
+                let value = script_read(next_world, next_state, id, op.text)
+                if !value.ok {
+                    ok = false
+                    error = value.error
+                } else {
+                    stack.push(value.value)
+                    pc = pc + 1
+                }
+            } else if op.code == op_store() {
+                if stack.len() < 1 {
+                    ok = false
+                    error = "store with an empty stack"
+                } else {
+                    let value = stack[stack.len() - 1]
+                    var keep: List<Int> = []
+                    var n = 0
+                    while n < stack.len() - 1 {
+                        keep.push(stack[n])
+                        n = n + 1
+                    }
+                    stack = keep
+                    let stored = script_store(next_world, next_state, id, op.text, value)
+                    next_world = stored.world
+                    next_state = stored.state
+                    pc = pc + 1
+                }
+            } else if op.code == op_neg() {
+                if stack.len() < 1 {
+                    ok = false
+                    error = "negate with an empty stack"
+                } else {
+                    let value = stack[stack.len() - 1]
+                    stack[stack.len() - 1] = 0 - value
+                    pc = pc + 1
+                }
+            } else if op.code >= op_add() && op.code <= op_ne() {
+                if stack.len() < 2 {
+                    ok = false
+                    error = "operator with too few values"
+                } else {
+                    let b = stack[stack.len() - 1]
+                    let a = stack[stack.len() - 2]
+                    var result = 0
+                    var keep: List<Int> = []
+                    var n = 0
+                    while n < stack.len() - 2 {
+                        keep.push(stack[n])
+                        n = n + 1
+                    }
+                    stack = keep
+                    if op.code == op_add() {
+                        result = a + b
+                    } else if op.code == op_sub() {
+                        result = a - b
+                    } else if op.code == op_mul() {
+                        result = fx_mul(a, b)
+                    } else if op.code == op_div() {
+                        if b == 0 {
+                            ok = false
+                            error = "division by zero"
+                        } else {
+                            result = fx_div(a, b)
+                        }
+                    } else if op.code == op_mod() {
+                        if b == 0 {
+                            ok = false
+                            error = "modulo by zero"
+                        } else {
+                            result = a % b
+                        }
+                    } else if op.code == op_lt() {
+                        result = script_bool(a < b)
+                    } else if op.code == op_le() {
+                        result = script_bool(a <= b)
+                    } else if op.code == op_gt() {
+                        result = script_bool(a > b)
+                    } else if op.code == op_ge() {
+                        result = script_bool(a >= b)
+                    } else if op.code == op_eq() {
+                        result = script_bool(a == b)
+                    } else if op.code == op_ne() {
+                        result = script_bool(a != b)
+                    }
+                    if ok {
+                        stack.push(result)
+                        pc = pc + 1
+                    }
+                }
+            } else if op.code == op_and() || op.code == op_or() {
+                if stack.len() < 2 {
+                    ok = false
+                    error = "operator with too few values"
+                } else {
+                    let b = stack[stack.len() - 1]
+                    let a = stack[stack.len() - 2]
+                    var result = 0
+                    if op.code == op_and() {
+                        result = script_bool(a != 0 && b != 0)
+                    } else {
+                        result = script_bool(a != 0 || b != 0)
+                    }
+                    var keep: List<Int> = []
+                    var n = 0
+                    while n < stack.len() - 2 {
+                        keep.push(stack[n])
+                        n = n + 1
+                    }
+                    keep.push(result)
+                    stack = keep
+                    pc = pc + 1
+                }
+            } else if op.code == op_jmp() {
+                pc = op.value
+            } else if op.code == op_jz() {
+                if stack.len() < 1 {
+                    ok = false
+                    error = "condition with an empty stack"
+                } else {
+                    let value = stack[stack.len() - 1]
+                    var keep: List<Int> = []
+                    var n = 0
+                    while n < stack.len() - 1 {
+                        keep.push(stack[n])
+                        n = n + 1
+                    }
+                    stack = keep
+                    if value == 0 {
+                        pc = op.value
+                    } else {
+                        pc = pc + 1
+                    }
+                }
+            } else if op.code == op_print() {
+                if stack.len() < 1 {
+                    ok = false
+                    error = "print with an empty stack"
+                } else {
+                    let value = stack[stack.len() - 1]
+                    var keep: List<Int> = []
+                    var n = 0
+                    while n < stack.len() - 1 {
+                        keep.push(stack[n])
+                        n = n + 1
+                    }
+                    stack = keep
+                    let text = script_number_text(value)
+                    if log.len() == 0 {
+                        log = text
+                    } else if log.len() < 400 {
+                        log = log + " · " + text
+                    }
+                    pc = pc + 1
+                }
+            } else {
+                ok = false
+                error = "unknown instruction ${op.code}"
+            }
+        }
+    }
+    return ScriptRun { world: next_world, state: next_state, ok: ok, error: error, log: log }
+}
+
+fn script_bool(value: Bool) -> Int {
+    if value {
+        return 1
+    }
+    return 0
+}
+
+fn script_line_count(source: String) -> Int {
+    if source.len() == 0 {
+        return 0
+    }
+    return source.split("\n").len()
+}
+
+// ---------- templates ----------
+
+// Attach Script offers a template matched to the scene kind, the same way
+// Godot offers a node-specific script template. Every template compiles and
+// runs against the real World on the first Play.
+fn script_template_3d() -> String {
+    return "# 3D component script: bounce the entity along X.\n# _ready runs once, _physics_process runs each fixed tick.\nlet dir = 1\non _ready\n  set self.y = 1.4\n  print self.x\nend\non _physics_process(delta)\n  set self.vx = dir * 2\n  if self.x > 3\n    set dir = -1\n  end\n  if self.x < -3\n    set dir = 1\n  end\nend\n"
+}
+
+fn script_template_2d() -> String {
+    return "# 2D plate script: wander on XY and bounce off the authored bounds.\nlet dir = 1\nlet rise = 1\non _ready\n  set self.z = 0\nend\non _process(delta)\n  set self.vx = dir * 2\n  set self.vy = rise * 0.6\n  if self.x > 3\n    set dir = -1\n  end\n  if self.x < -3\n    set dir = 1\n  end\n  if self.y > 2\n    set rise = -1\n  end\n  if self.y < -2\n    set rise = 1\n  end\nend\n"
+}
+
+fn script_template_tilemap() -> String {
+    return "# Tilemap ball script: drive the dynamic body along the arena.\n# The World tick still resolves the static tile collision, so a script only\n# authors intent and never touches a transform the sweep already resolved.\nlet dir = 1\non _ready\n  set self.vx = 1.1\n  set self.vy = -1.9\nend\non _physics_process(delta)\n  if self.x > 4\n    set dir = -1\n  end\n  if self.x < -4\n    set dir = 1\n  end\n  set self.vx = dir * 1.1\nend\n"
+}
+
+// The script a new component starts with when the scene kind is unknown. It
+// compiles, so the Script view has something real to run the moment it is
+// attached.
+fn script_default_source() -> String {
+    return script_template_3d()
+}

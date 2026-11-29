@@ -1,0 +1,130 @@
+// Stable scene and entity identity.
+//
+// A scene file and every entity in it carry a UUID-shaped identifier. The
+// identifier is text: it is written verbatim, read back verbatim and compared
+// as text, so a saved scene round-trips bit-exactly and a removed-then-reused
+// pool slot can never inherit the identity of the entity that died there.
+//
+// The runtime has no entropy source (see random.nova), so a generated id is a
+// deterministic 128-bit mix of a caller seed and a key rather than an RFC 4122
+// random draw. The layout is canonical: eight hex digits, three groups of
+// four, and a final group of twelve, with the version nibble 4 and the
+// variant nibble 8. Callers seed with a hash of the scene path (and the scene
+// id on load), so two different documents generate disjoint id streams while
+// every run of the same document is reproducible.
+//
+// The module is pure: no I/O, no globals.
+
+fn uuid_hex_digit(value: Int) -> String {
+    let digits: List<String> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    var index = value % 16
+    if index < 0 {
+        index = 0 - index
+    }
+    return digits[index]
+}
+
+// Low `count` hex digits, most significant first. Values are kept below 2^31
+// by the mixers, so at most eight digits are meaningful.
+fn uuid_hex(value: Int, count: Int) -> String {
+    var text = ""
+    var remaining = value
+    var i = 0
+    while i < count {
+        text = uuid_hex_digit(remaining) + text
+        remaining = remaining / 16
+        i = i + 1
+    }
+    return text
+}
+
+fn uuid_mod(value: Int) -> Int {
+    var modded = value % 2147483647
+    if modded < 0 {
+        modded = 0 - modded
+    }
+    return modded
+}
+
+// One 31-bit avalanche. Keeping every intermediate below 2^31 avoids relying
+// on wrapping multiplication, which the Q16.16 core also never does.
+fn uuid_mix(seed: Int, key: Int, salt: Int) -> Int {
+    var h = 2166136261 % 2147483647
+    h = (h * 16777619 + uuid_mod(seed)) % 2147483647
+    h = (h * 16777619 + uuid_mod(key)) % 2147483647
+    h = (h * 16777619 + uuid_mod(salt)) % 2147483647
+    h = (h * 48271 + 1) % 2147483647
+    h = (h * 48271 + 1) % 2147483647
+    return h
+}
+
+// A canonical, deterministic UUID for (seed, key). The same pair always yields
+// the same text; different keys spread across the whole 31-bit chunk space.
+fn uuid_new(seed: Int, key: Int) -> String {
+    let first = uuid_hex(uuid_mix(seed, key, 1), 8)
+    let second = uuid_hex(uuid_mix(seed, key, 2), 4)
+    let third = uuid_hex(uuid_mix(seed, key, 3), 3)
+    let fourth = uuid_hex(uuid_mix(seed, key, 4), 3)
+    let fifth = uuid_hex(uuid_mix(seed, key, 5), 8)
+    let sixth = uuid_hex(uuid_mix(seed, key, 6), 4)
+    return first + "-" + second + "-4" + third + "-8" + fourth + "-" + fifth + sixth
+}
+
+fn uuid_hex_code(code: Int) -> Int {
+    if code >= 48 && code <= 57 {
+        return 1
+    }
+    if code >= 97 && code <= 102 {
+        return 1
+    }
+    return 0
+}
+
+// Strict canonical check: 36 characters, hyphens at 8/13/18/23, lowercase hex
+// everywhere else. Generated text always passes; a hand-edited file that does
+// not is rejected whole, like every other scene field.
+fn uuid_valid(text: String) -> Bool {
+    let chars = text.chars()
+    if chars.len() != 36 {
+        return false
+    }
+    var i = 0
+    while i < 36 {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if chars[i] != "-" {
+                return false
+            }
+        } else if uuid_hex_code(chars[i].bytes()[0]) == 0 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// FNV-1a-style hash of a path or id, used as a generation seed. Result is a
+// positive 31-bit integer.
+fn uuid_hash(text: String) -> Int {
+    let chars = text.chars()
+    var hash = 2166136261 % 2147483647
+    var i = 0
+    while i < chars.len() {
+        hash = (hash * 16777619 + chars[i].bytes()[0]) % 2147483647
+        i = i + 1
+    }
+    if hash < 0 {
+        hash = 0 - hash
+    }
+    return hash
+}
+
+fn uuid_known(seen: List<String>, text: String) -> Bool {
+    var i = 0
+    while i < seen.len() {
+        if seen[i] == text {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}

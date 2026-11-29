@@ -2,6 +2,11 @@ import "../../../libraries/nova-engine/src/math.nova"
 import "../../../libraries/nova-engine/src/core.nova"
 import "../../../libraries/nova-engine/src/scene.nova"
 import "../../../libraries/nova-engine/src/world.nova"
+import "../../../libraries/nova-engine/src/scene_file.nova"
+import "../../../libraries/nova-engine/src/collide.nova"
+import "../../../libraries/nova-engine/src/tilemap.nova"
+import "../../../libraries/nova-engine/src/sprite.nova"
+import "../../../libraries/nova-engine/src/script.nova"
 
 // Acceptance tests for ENG-01 (runtime core, math, lifecycle, timestep) and the
 // ENG-01.00 scene-tick regression. Run with `nova test` in examples/engine-lab.
@@ -11,6 +16,12 @@ import "../../../libraries/nova-engine/src/world.nova"
 fn same(actual: Int, expected: Int) {
     if actual != expected {
         panic("expected ${expected}, got ${actual}")
+    }
+}
+
+fn same_text(actual: String, expected: String) {
+    if actual != expected {
+        panic("expected \"${expected}\", got \"${actual}\"")
     }
 }
 
@@ -487,3 +498,655 @@ fn scene_mutations_persist() {
     world = scene_set_solid(world, 1, true)
     assert(world.solids[0])
 }
+
+// ---------- camera component (ENG-03.002) ----------
+
+// The camera is a component column, not a tag convention: any entity can carry
+// one, slot order picks the active camera, and a despawned camera stops being
+// active even though the column still holds its bit.
+@test
+fn camera_component_lifecycle() {
+    var world = world_new(0)
+    let spawned = world_spawn(world, 6)
+    world = spawned.world
+    assert(!world_has_camera(world, spawned.id))
+    same(world_camera_count(world), 0)
+    assert(entity_is_none(world_first_camera(world)))
+
+    world = world_set_camera(world, spawned.id, 57000)
+    assert(world_has_camera(world, spawned.id))
+    same(world_camera_fov(world, spawned.id), 57000)
+    same(world_camera_count(world), 1)
+    assert(entity_eq(world_first_camera(world), spawned.id))
+
+    // Slot order picks the active camera: the earlier slot keeps it even after
+    // a later entity gains one.
+    let later = world_spawn(world, 3)
+    world = later.world
+    world = world_set_camera(world, later.id, 32768)
+    same(world_camera_count(world), 2)
+    assert(entity_eq(world_first_camera(world), spawned.id))
+
+    world = world_clear_camera(world, spawned.id)
+    assert(!world_has_camera(world, spawned.id))
+    same(world_camera_count(world), 1)
+    assert(entity_eq(world_first_camera(world), later.id))
+    world = world_clear_camera(world, later.id)
+    same(world_camera_count(world), 0)
+    assert(entity_is_none(world_first_camera(world)))
+
+    // A despawned camera is not active, and the reused slot starts clean.
+    world = world_set_camera(world, spawned.id, 57000)
+    same(world_camera_count(world), 1)
+    world = world_despawn(world, spawned.id)
+    same(world_camera_count(world), 0)
+    assert(entity_is_none(world_first_camera(world)))
+    let reused = world_spawn(world, 2)
+    world = reused.world
+    same(reused.id.index, spawned.id.index)
+    assert(!world_has_camera(world, reused.id))
+}
+
+// ---------- scene file (ENG-03.001) ----------
+
+@test
+fn scene_file_roundtrip() {
+    var world = world_new(65536)
+    let crate = world_spawn(world, 2)
+    world = crate.world
+    world = world_set_position(world, crate.id, vec3(fx_ratio(3, 2), fx_ratio(0 - 7, 4), fx(2)))
+    world = world_set_rotation(world, crate.id, quat_axis_angle(vec3(0, fx(1), 0), fx_ratio(1, 3)))
+    world = world_set_scale(world, crate.id, vec3(fx(2), fx_ratio(1, 2), fx_ratio(3, 4)))
+    world = world_set_velocity(world, crate.id, vec3(fx_ratio(1, 2), 0, fx_ratio(0 - 5, 2)))
+
+    world = world_set_collider(world, crate.id, 1, 80)
+    world = world_set_sprite(world, crate.id, 2)
+
+    let camera = world_spawn(world, 6)
+    world = camera.world
+    world = world_set_position(world, camera.id, vec3(0, fx_ratio(13, 5), fx_ratio(15, 2)))
+    world = world_set_camera(world, camera.id, 57000)
+
+    let scene_id = uuid_new(7, 42)
+    // A NovaScript component travels with the entity it is attached to.
+    var scripts: List<SceneScript> = []
+    scripts.push(SceneScript { uid: world_uid(world, crate.id), source: "on _ready\n  print self.x\nend\non _physics_process(delta)\n  set self.sx = 2\nend\n" })
+    let text = scene_write(world, scene_id, "assets/sprites.nova", scripts)
+    let loaded = scene_read(text)
+    assert(loaded.ok)
+    same(loaded.entities, 2)
+    same(world_live_count(loaded.world), 2)
+    same(loaded.world.gravity, 65536)
+    same_text(loaded.id, scene_id)
+    same_text(loaded.atlas, "assets/sprites.nova")
+    // Identity travels with the file: the saved ids come back verbatim, and
+    // the world is reseeded from the scene id for future spawns.
+    assert(world_uid(world, crate.id).len() > 0)
+    assert(world_uid(world, crate.id) != world_uid(world, camera.id))
+    same_text(world_uid(loaded.world, EntityId { index: 0, generation: 1 }), world_uid(world, crate.id))
+    same_text(world_uid(loaded.world, EntityId { index: 1, generation: 1 }), world_uid(world, camera.id))
+    same(world_uid_seed(loaded.world), uuid_hash(scene_id))
+    // The script text comes back verbatim, keyed by the same entity id.
+    same(loaded.scripts.len(), 1)
+    same_text(loaded.scripts[0].uid, world_uid(world, crate.id))
+    same_text(loaded.scripts[0].source, scripts[0].source)
+    assert(entity_eq(world_find_uid(loaded.world, loaded.scripts[0].uid), EntityId { index: 0, generation: 1 }))
+
+    let loaded_crate = EntityId { index: 0, generation: 1 }
+    let loaded_camera = EntityId { index: 1, generation: 1 }
+    same(world_tag(loaded.world, loaded_crate), 2)
+    same(world_position(loaded.world, loaded_crate).x, world_position(world, crate.id).x)
+    same(world_position(loaded.world, loaded_crate).y, world_position(world, crate.id).y)
+    same(world_position(loaded.world, loaded_crate).z, world_position(world, crate.id).z)
+    same(world_rotation(loaded.world, loaded_crate).w, world_rotation(world, crate.id).w)
+    same(world_rotation(loaded.world, loaded_crate).y, world_rotation(world, crate.id).y)
+    same(world_scale(loaded.world, loaded_crate).x, world_scale(world, crate.id).x)
+    same(world_scale(loaded.world, loaded_crate).z, world_scale(world, crate.id).z)
+    same(world_velocity(loaded.world, loaded_crate).z, world_velocity(world, crate.id).z)
+    same(world_coll_kind(loaded.world, loaded_crate), 1)
+    same(world_coll_bounce(loaded.world, loaded_crate), 80)
+    same(world_sprite(loaded.world, loaded_crate), 3)
+    same(world_coll_kind(loaded.world, loaded_camera), 0)
+    same(world_sprite(loaded.world, loaded_camera), 0)
+
+    // The camera component travels with the scene.
+    assert(!world_has_camera(loaded.world, loaded_crate))
+    assert(world_has_camera(loaded.world, loaded_camera))
+    same(world_camera_fov(loaded.world, loaded_camera), 57000)
+    same(world_camera_count(loaded.world), 1)
+    assert(entity_eq(world_first_camera(loaded.world), loaded_camera))
+
+    // Nothing drifted: the same deterministic hash, and a second write of the
+    // reloaded World is byte-identical to the first.
+    same(world_trace_hash(loaded.world), world_trace_hash(world))
+    assert(scene_write(loaded.world, loaded.id, loaded.atlas, loaded.scripts) == text)
+}
+
+@test
+fn scene_file_rejects_broken_input() {
+    assert(!scene_read("").ok)
+    assert(!scene_read("nova-scene 5\ngravity 0\n").ok)
+    // A version 4 file needs a valid scene id and an atlas reference.
+    assert(!scene_read("nova-scene 4\ngravity 0\n").ok)
+    assert(!scene_read("nova-scene 4\nscene ${uuid_new(1, 1)}\ngravity 0\n").ok)
+    assert(!scene_read("nova-scene 4\nscene nonsense\natlas builtin\ngravity 0\n").ok)
+    assert(!scene_read("nova-scene 2\nentity 1 2 3\n").ok)
+    assert(!scene_read("nova-scene 2\nnonsense 1\n").ok)
+    assert(!scene_read("nova-scene 2\ngravity\n").ok)
+    // A version 1 header must carry version 1 entities, not mixed columns.
+    assert(!scene_read("nova-scene 1\nentity 2 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0 0 0\n").ok)
+
+    let empty = scene_read("nova-scene 2\ngravity 0\n")
+    assert(empty.ok)
+    same(empty.entities, 0)
+    same(world_live_count(empty.world), 0)
+
+    // Version 1 files still load, without colliders.
+    let old = scene_read("nova-scene 1\ngravity 0\nentity 2 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0\n")
+    assert(old.ok)
+    same(old.entities, 1)
+    same(world_tag(old.world, EntityId { index: 0, generation: 1 }), 2)
+    same(world_coll_kind(old.world, EntityId { index: 0, generation: 1 }), 0)
+    same(world_sprite(old.world, EntityId { index: 0, generation: 1 }), 0)
+
+    // Version 2 files still load, without a sprite column.
+    let v2 = scene_read("nova-scene 2\ngravity 0\nentity 2 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0 2 50\n")
+    assert(v2.ok)
+    same(v2.entities, 1)
+    let v2_id = EntityId { index: 0, generation: 1 }
+    same(world_coll_kind(v2.world, v2_id), 2)
+    same(world_coll_bounce(v2.world, v2_id), 50)
+
+    // Version 3 files still load without scene or entity ids; the reader still
+    // gives every entity stable identity.
+    let v3 = scene_read("nova-scene 3\ngravity 0\nentity 2 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0 2 50 4\n")
+    assert(v3.ok)
+    same(v3.entities, 1)
+    same_text(v3.id, "")
+    same(world_sprite(v3.world, v2_id), 4)
+    assert(world_uid(v3.world, v2_id).len() > 0)
+
+    // Duplicate entity ids are rejected whole, as is a malformed id.
+    var pair = world_new(0)
+    let first = world_spawn(pair, 1)
+    pair = first.world
+    let second = world_spawn(pair, 1)
+    pair = second.world
+    var no_scripts: List<SceneScript> = []
+    let good = scene_write(pair, uuid_new(9, 9), "", no_scripts)
+    assert(scene_read(good).ok)
+    let duplicated = good + "entity 1 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0 0 0 0 " + world_uid(pair, first.id) + "\n"
+    assert(!scene_read(duplicated).ok)
+    assert(!scene_read("nova-scene 4\nscene ${uuid_new(1, 2)}\natlas builtin\ngravity 0\nentity 1 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0 0 0 0 not-a-uuid\n").ok)
+    same(world_sprite(v2.world, v2_id), 0)
+
+    // NovaScript blocks (version 5). A well-formed block reloads with its own
+    // lines untouched and rewrites byte-exactly; a block in a version 4 file,
+    // an unterminated block, a duplicate owner and an owner that is not in the
+    // file are all rejected whole.
+    let owner_uid = world_uid(pair, first.id)
+    let scripted_text = good + "script ${owner_uid} begin\n\non tick\n  set self.x = 1\n\nend\nscript end\n"
+    let scripted = scene_read(scripted_text)
+    let v4_script = "nova-scene 4\nscene ${uuid_new(5, 5)}\natlas builtin\ngravity 0\nscript ${owner_uid} begin\non _ready\nend\nscript end\n"
+    let rewrite = scene_write(scripted.world, scripted.id, scripted.atlas, scripted.scripts)
+    let open_block = good + "script ${owner_uid} begin\non _ready\nend\n"
+    let duplicate_block = good + "script ${owner_uid} begin\nprint 1\nscript end\nscript ${owner_uid} begin\nprint 2\nscript end\n"
+    let unknown_block = good + "script ${uuid_new(6, 6)} begin\nprint 1\nscript end\n"
+    let v4_ok = scene_read(v4_script).ok
+    let open_ok = scene_read(open_block).ok
+    let duplicate_ok = scene_read(duplicate_block).ok
+    let unknown_ok = scene_read(unknown_block).ok
+    assert(scripted.ok)
+    same(scripted.scripts.len(), 1)
+    same_text(scripted.scripts[0].uid, owner_uid)
+    same_text(scripted.scripts[0].source, "\non tick\n  set self.x = 1\n\nend\n")
+    assert(rewrite == scripted_text)
+    assert(!scene_read(v4_script).ok)
+    assert(!scene_read(good + "script ${owner_uid} begin\non _ready\nend\n").ok)
+    assert(!scene_read(good + "script ${owner_uid} begin\nprint 1\nscript end\nscript ${owner_uid} begin\nprint 2\nscript end\n").ok)
+    assert(!scene_read(good + "script ${uuid_new(6, 6)} begin\nprint 1\nscript end\n").ok)
+    // An empty block is a real (empty) script, not a parse failure.
+    let empty_script = scene_read(good + "script ${owner_uid} begin\nscript end\n")
+    assert(empty_script.ok)
+    same_text(empty_script.scripts[0].source, "\n")
+}
+
+// ---------- sprites and atlases (ENG-05.003) ----------
+
+@test
+fn atlas_parses_and_maps_cells() {
+    let atlas = atlas_builtin()
+    assert(atlas.ok)
+    same(atlas.width, 128)
+    same(atlas.height, 32)
+    same(atlas.cols, 4)
+    same(atlas.rows, 1)
+    same(atlas_cell_count(atlas), 4)
+    same(atlas_cell(atlas, "paddle"), 0)
+    same(atlas_cell(atlas, "brick"), 1)
+    same(atlas_cell(atlas, "ball"), 2)
+    same(atlas_cell(atlas, "crate"), 3)
+    same(atlas_cell(atlas, "missing"), 0 - 1)
+
+    // Cell 2 is the third quarter of the sheet; the rect is Q16.16 UV with the
+    // sheet's top-left at (0,0), matching the Metal quad.
+    let ball = atlas_uv(atlas, 2)
+    same(ball.u0, 32768)
+    same(ball.u1, 49152)
+    same(ball.v0, 0)
+    same(ball.v1, 65536)
+    let last = atlas_uv(atlas, 3)
+    same(last.u0, 49152)
+    same(last.u1, 65536)
+    // Out-of-range cells produce an empty rect instead of a neighbour.
+    same(atlas_uv(atlas, 4).u1, 0)
+    same(atlas_uv(atlas, 0 - 1).u0, 0)
+    assert(atlas_write(atlas) == atlas_builtin_text())
+    assert(atlas_cell_name(atlas, 2) == "ball")
+
+    // Strict: a bad grid, a bad entry or a duplicate name rejects the whole
+    // atlas instead of shifting every sprite by one cell.
+    assert(!atlas_parse("").ok)
+    assert(!atlas_parse("nova-atlas 2\nimage x\nsize 32 32\ncell 32 32\na 0 0\n").ok)
+    assert(!atlas_parse("nova-atlas 1\nimage x y\nsize 32 32\ncell 32 32\na 0 0\n").ok)
+    assert(!atlas_parse("nova-atlas 1\nimage x\nsize 32 32\ncell 24 24\na 0 0\n").ok)
+    assert(!atlas_parse("nova-atlas 1\nimage x\nsize 32 32\ncell 32 32\na 1 0\n").ok)
+    assert(!atlas_parse("nova-atlas 1\nimage x\nsize 32 32\ncell 32 32\na 0 0\na 0 0\n").ok)
+    assert(!atlas_parse("nova-atlas 1\nimage x\nsize 32 32\ncell 32 32\n").ok)
+}
+
+@test
+fn sprite_component_lifecycle() {
+    var world = world_new(0)
+    let body = world_spawn(world, 2)
+    world = body.world
+    same(world_sprite(world, body.id), 0)
+    world = world_set_sprite(world, body.id, 3)
+    same(world_sprite(world, body.id), 4)
+    same(world_sprite_count(world), 1)
+
+    // The component is data, so a fixed step leaves it alone; a negative cell
+    // is refused and clearing is idempotent.
+    world = world_tick(world, fx_ratio(1, 60))
+    same(world_sprite(world, body.id), 4)
+    world = world_set_sprite(world, body.id, 0 - 1)
+    same(world_sprite(world, body.id), 4)
+    world = world_clear_sprite(world, body.id)
+    same(world_sprite(world, body.id), 0)
+    same(world_sprite_count(world), 0)
+    world = world_set_sprite(world, body.id, 1)
+    same(world_sprite_count(world), 1)
+
+    // Despawning removes it from the count without touching another entity.
+    let other = world_spawn(world, 7)
+    world = other.world
+    world = world_set_sprite(world, other.id, 2)
+    same(world_sprite_count(world), 2)
+    world = world_despawn(world, body.id)
+    same(world_sprite_count(world), 1)
+    same(world_sprite(world, other.id), 3)
+}
+
+// ---------- NovaScript (ENG-06.001) ----------
+
+@test
+fn novascript_compiles_expressions() {
+    var world = world_new(0)
+    let body = world_spawn(world, 2)
+    world = body.world
+
+    // Numbers are Q16.16: authored decimals are rounded once at compile time.
+    let literal = script_compile("set self.x = 1.5")
+    assert(literal.ok)
+    var state = script_state_new(literal)
+    var run = script_run(literal, state, world, body.id, 2)
+    assert(run.ok)
+    same(world_position(run.world, body.id).x, 98304)
+
+    // Precedence, parentheses, unary minus and both logical operators.
+    let maths = script_compile("set self.x = 1 + 2 * 3\nset self.y = (1 + 2) * 3\nset self.z = 0 - (2 - 5)")
+    assert(maths.ok)
+    run = script_run(maths, script_state_new(maths), world, body.id, 2)
+    assert(run.ok)
+    same(world_position(run.world, body.id).x, fx(7))
+    same(world_position(run.world, body.id).y, fx(9))
+    same(world_position(run.world, body.id).z, fx(3))
+
+    let logic = script_compile("if self.x == 0 && self.y == 0\n  set self.z = 1\nend\nif self.x != 0 || self.y != 0\n  set self.sx = 2\nend")
+    assert(logic.ok)
+    run = script_run(logic, script_state_new(logic), world, body.id, 2)
+    assert(run.ok)
+    same(world_position(run.world, body.id).z, fx(1))
+    same(world_scale(run.world, body.id).x, fx(1))
+
+    // A script with no section header is all tick.
+    let headerless = script_compile("print 2")
+    assert(headerless.ok)
+    same(headerless.tick_start, 0)
+    run = script_run(headerless, script_state_new(headerless), world, body.id, 1)
+    same_text(run.log, "")
+    run = script_run(headerless, script_state_new(headerless), world, body.id, 2)
+    same_text(run.log, "2.00")
+}
+
+@test
+fn novascript_runs_start_and_tick_with_statics() {
+    let source = "let dir = 1\non start\n  print 7\nend\non tick\n  set self.vx = dir * 2\n  if self.x > 1\n    set dir = -1\n  end\nend\n"
+    let program = script_compile(source)
+    assert(program.ok)
+    assert(program.tick_start > 0)
+
+    var world = world_new(0)
+    let body = world_spawn(world, 2)
+    world = body.world
+    var state = script_state_new(program)
+    // The `let` initialiser is part of the start section: it runs once and the
+    // value survives every tick.
+    let started = script_run(program, state, world, body.id, 1)
+    assert(started.ok)
+    same_text(started.log, "7.00")
+    world = started.world
+    state = started.state
+
+    var tick = 0
+    while tick < 70 {
+        let stepped = script_run(program, state, world, body.id, 2)
+        assert(stepped.ok)
+        world = world_tick(stepped.world, fx_ratio(1, 60))
+        state = stepped.state
+        tick = tick + 1
+    }
+    // 2 m/s crosses the x > 1 bound at about tick 31, flips `dir` through the
+    // script's static and then travels back through zero. Both the static and
+    // the velocity write therefore prove the whole loop ran, not one line.
+    assert(world_position(world, body.id).x < 0)
+    same(world_velocity(world, body.id).x, fx(-2))
+    let at = script_state_index(state, "dir")
+    assert(at >= 0)
+    same(state.values[at], fx(-1))
+
+    // A while loop counts down and leaves the statics it writes.
+    let counted = script_compile("let i = 3\nwhile i > 0\n  set i = i - 1\n  set self.sy = i\nend")
+    assert(counted.ok)
+    let counted_run = script_run(counted, script_state_new(counted), world, body.id, 2)
+    assert(counted_run.ok)
+    same(world_scale(counted_run.world, body.id).y, 0)
+    same(counted_run.state.values[0], 0)
+}
+
+@test
+fn novascript_rejects_bad_scripts() {
+    // Compile errors: unknown statement, unclosed block, else without if,
+    // missing value, trailing tokens, unknown section.
+    assert(!script_compile("nonsense 1").ok)
+    assert(!script_compile("if 1\n  set self.x = 1").ok)
+    assert(!script_compile("else").ok)
+    assert(!script_compile("set self.x =").ok)
+    assert(!script_compile("set self.x = 1 2").ok)
+    assert(!script_compile("on update\n").ok)
+    // A section body does not need its own `end`; a header inside an open
+    // if/while block is the error.
+    assert(script_compile("on start\n  print 1\non tick\n  print 2\nend").ok)
+    assert(!script_compile("on start\n  if 1\non tick\n    print 2\n  end\nend").ok)
+    same(script_compile("").ops.len(), 0)
+
+    var world = world_new(0)
+    let body = world_spawn(world, 2)
+    world = body.world
+
+    // Runtime errors are reported, not trapped: a divide by zero, a modulo by
+    // zero, an unknown name and a loop that never exits all abort the section.
+    let divide = script_compile("set self.x = 1 / 0")
+    assert(divide.ok)
+    let run = script_run(divide, script_state_new(divide), world, body.id, 2)
+    assert(!run.ok)
+    same_text(run.error, "division by zero")
+    let modulo = script_compile("set self.x = 5 % 0")
+    let modulo_run = script_run(modulo, script_state_new(modulo), world, body.id, 2)
+    assert(!modulo_run.ok)
+    same_text(modulo_run.error, "modulo by zero")
+    let unknown = script_compile("set self.x = nope")
+    let unknown_run = script_run(unknown, script_state_new(unknown), world, body.id, 2)
+    assert(!unknown_run.ok)
+    same_text(unknown_run.error, "unknown name nope")
+    let endless = script_compile("while 1\n  set self.x = 1\nend")
+    let endless_run = script_run(endless, script_state_new(endless), world, body.id, 2)
+    assert(!endless_run.ok)
+    same_text(endless_run.error, "step budget exceeded · a loop never exits")
+    // A stale handle is an error rather than a write into a recycled slot.
+    let stale = script_compile("set self.y = 1")
+    let stale_run = script_run(stale, script_state_new(stale), world, EntityId { index: 9, generation: 1 }, 2)
+    assert(!stale_run.ok)
+    same_text(stale_run.error, "script entity is gone")
+
+    // Every template compiles and declares both lifecycle sections, so Attach
+    // Script is never a broken state.
+    let template = script_compile(script_default_source())
+    assert(template.ok)
+    assert(template.tick_start > 0)
+    assert(script_compile(script_template_3d()).ok)
+    assert(script_compile(script_template_2d()).ok)
+    assert(script_compile(script_template_tilemap()).ok)
+    assert(script_line_count(script_default_source()) > 10)
+}
+
+@test
+fn novascript_accepts_godot_lifecycle_headers() {
+    // `on _ready` and `on _physics_process(delta)` are the Godot names; the
+    // short spellings and the optional delta parameter map to the same two
+    // sections, and `delta` reads the fixed step.
+    let source = "on _ready\n  print 1\nend\non _physics_process(delta)\n  set self.x = self.x + delta\nend\n"
+    let program = script_compile(source)
+    assert(program.ok)
+    var world = world_new(0)
+    let body = world_spawn(world, 2)
+    world = body.world
+    let ready = script_run(program, script_state_new(program), world, body.id, 1)
+    assert(ready.ok)
+    same_text(ready.log, "1.00")
+    let tick = script_run(program, ready.state, ready.world, body.id, 2)
+    assert(tick.ok)
+    same(world_position(tick.world, body.id).x, fx_ratio(1, 60))
+
+    // The other aliases compile, and an unknown lifecycle name does not.
+    let alias_ready = script_compile("on ready\n  print 1\nend")
+    let alias_process = script_compile("on process\n  print 1\nend")
+    let alias_physics = script_compile("on physics process\n  print 1\nend")
+    let alias_bad = script_compile("on unhandled input\n  print 1\nend")
+    assert(alias_ready.ok)
+    assert(alias_process.ok)
+    assert(alias_physics.ok)
+    assert(!alias_bad.ok)
+}
+
+
+@test
+fn collision_2d_sweeps_and_bounces() {
+    let mover = bbox(0, 0, fx_ratio(1, 2), fx_ratio(1, 2))
+    let wall = bbox(fx(2), 0, fx_ratio(1, 2), fx(1))
+
+    // A 3 m step closes a 1 m gap: the sweep reports time before the end of
+    // the tick, so a fast body cannot tunnel through the wall.
+    same(bbox_sweep(mover, fx(3), 0, wall), 21845)
+    let hit = bbox_resolve(mover, fx(3), 0, wall, 100)
+    same(hit.vx, fx(0 - 3))
+    same(hit.x, fx(1) - 1)
+
+    // A dead bounce stops the body on the face.
+    let dead = bbox_resolve(mover, fx(3), 0, wall, 0)
+    same(dead.vx, 0)
+
+    // Movement that misses the wall is returned unchanged.
+    same(bbox_sweep(mover, fx(3), fx(6), wall), bbox_miss())
+    let clear = bbox_resolve(mover, 0, fx(1), wall, 100)
+    same(clear.y, fx(1))
+    same(clear.vy, fx(1))
+}
+
+@test
+fn dynamic_body_rests_on_static_tile() {
+    var world = world_new(fx(0 - 10))
+    let floor = world_spawn(world, 1)
+    world = floor.world
+    world = world_set_position(world, floor.id, vec3(0, fx(0 - 1), 0))
+    world = world_set_scale(world, floor.id, vec3(fx(4), fx_ratio(1, 2), fx_ratio(12, 100)))
+    world = world_set_collider(world, floor.id, 2, 0)
+
+    let body = world_spawn(world, 7)
+    world = body.world
+    world = world_set_position(world, body.id, vec3(0, fx(2), 0))
+    world = world_set_scale(world, body.id, vec3(fx_ratio(2, 5), fx_ratio(2, 5), fx_ratio(12, 100)))
+    world = world_set_collider(world, body.id, 1, 0)
+
+    var step = 0
+    while step < 300 {
+        world = world_tick(world, fx_ratio(1, 60))
+        step = step + 1
+    }
+
+    // Floor top is -0.75, the body half-height 0.2, so it rests at -0.55 and
+    // keeps its authored X. The static tile never moved.
+    let resting = world_position(world, body.id)
+    assert(near(resting.y, fx_ratio(0 - 11, 20), 64))
+    same(resting.x, 0)
+    same(world_position(world, floor.id).y, fx(0 - 1))
+    same(world_velocity(world, body.id).y, 0)
+    same(world_coll_kind(world, body.id), 1)
+    same(world_coll_kind(world, floor.id), 2)
+}
+
+@test
+fn tilemap_builds_real_tiles() {
+    let map = tilemap_arena()
+    assert(map.ok)
+    same(map.width, 10)
+    same(map.height, 7)
+    same(tilemap_count(map, "#"), 38)
+    same(tilemap_count(map, "o"), 1)
+    assert(tilemap_write(map) == tilemap_arena_text())
+
+    // Invalid maps are rejected whole, never partially.
+    assert(!tilemap_parse("").ok)
+    assert(!tilemap_parse("nova-tiles 2\ntile 65536\nsize 2 1\n..\n").ok)
+    assert(!tilemap_parse("nova-tiles 1\ntile 0\nsize 2 1\n..\n").ok)
+    assert(!tilemap_parse("nova-tiles 1\ntile 65536\nsize 3 1\n..\n").ok)
+    assert(!tilemap_parse("nova-tiles 1\ntile 65536\nsize 2 1\n.x\n").ok)
+    assert(!tilemap_parse("nova-tiles 1\ntile 65536\nsize 2 1\n..\n..\n").ok)
+
+    let built = tilemap_build(map, world_new(0))
+    same(world_live_count(built.world), 39)
+    same(built.solids, 38)
+    same(built.spawns.len(), 1)
+    same(world_collider_count(built.world), 39)
+
+    let ball = built.spawns[0]
+    same(world_tag(built.world, ball), 7)
+    same(world_coll_kind(built.world, ball), 1)
+    same(world_coll_bounce(built.world, ball), 100)
+
+    // The arena is 7.5 x 5.25 m centred on the origin; the spawn is inside.
+    let start = world_position(built.world, ball)
+    assert(start.x > fx(0 - 4) && start.x < fx(4))
+    assert(start.y > fx(0 - 3) && start.y < fx(3))
+
+    // Give the ball the editor's kick and prove it stays inside the border and
+    // bounces off both axes over four seconds of fixed steps.
+    var world = world_set_velocity(built.world, ball, vec3(fx_ratio(11, 10), fx_ratio(19, 10), 0))
+    var bounced_x = false
+    var bounced_y = false
+    var last_vx = world_velocity(world, ball).x
+    var last_vy = world_velocity(world, ball).y
+    var step = 0
+    while step < 240 {
+        world = world_tick(world, fx_ratio(1, 60))
+        let now = world_velocity(world, ball)
+        if now.x != last_vx {
+            bounced_x = true
+        }
+        if now.y != last_vy {
+            bounced_y = true
+        }
+        last_vx = now.x
+        last_vy = now.y
+        step = step + 1
+    }
+    assert(bounced_x)
+    assert(bounced_y)
+    let end = world_position(world, ball)
+    assert(end.x > fx(0 - 4) && end.x < fx(4))
+    assert(end.y > fx(0 - 3) && end.y < fx(3))
+    assert(world_trace_hash(world) != world_trace_hash(built.world))
+}
+
+// ---------- dynamic-vs-dynamic collision ----------
+
+@test
+fn dynamic_pair_separates_and_exchanges() {
+    // Two 1 m boxes overlapping by 0.5 m on X. Equal mass at 100% restitution
+    // swaps the normal velocities, and the pair ends exactly touching.
+    let a = bbox(fx(0), fx(0), fx_ratio(1, 2), fx_ratio(1, 2))
+    let b = bbox(fx_ratio(1, 2), fx(0), fx_ratio(1, 2), fx_ratio(1, 2))
+    let swapped = bbox_pair(a, b, fx(2), fx(0), fx(0 - 1), fx(0), 100)
+    assert(swapped.hit)
+    same(swapped.avx, fx(0 - 1))
+    same(swapped.bvx, fx(2))
+    same(swapped.bx - swapped.ax, fx(1))
+    same(swapped.ay, fx(0))
+    same(swapped.by, fx(0))
+
+    // No restitution merges the pair at their shared speed.
+    let merged = bbox_pair(a, b, fx(2), fx(0), fx(0), fx(0), 0)
+    same(merged.avx, fx(1))
+    same(merged.bvx, fx(1))
+
+    // A pair already moving apart keeps its velocities; only positions change.
+    let apart = bbox_pair(a, b, fx(0 - 1), fx(0), fx(2), fx(0), 100)
+    same(apart.avx, fx(0 - 1))
+    same(apart.bvx, fx(2))
+
+    // A vertical overlap resolves on Y, the shallower axis.
+    let above = bbox(fx(0), fx_ratio(1, 2), fx_ratio(1, 2), fx_ratio(1, 2))
+    let vertical = bbox_pair(a, above, fx(0), fx(1), fx(0), fx(0 - 1), 100)
+    same(vertical.ax, fx(0))
+    same(vertical.by - vertical.ay, fx(1))
+    same(vertical.avy, fx(0 - 1))
+    same(vertical.bvy, fx(1))
+
+    // Boxes that only touch, or miss entirely, are left alone.
+    let touching = bbox(fx(1), fx(0), fx_ratio(1, 2), fx_ratio(1, 2))
+    assert(!bbox_pair(a, touching, fx(1), fx(0), fx(0), fx(0), 100).hit)
+    assert(!bbox_pair(a, bbox(fx(3), fx(0), fx_ratio(1, 2), fx_ratio(1, 2)), fx(1), fx(0), fx(0), fx(0), 100).hit)
+}
+
+@test
+fn dynamic_bodies_bounce_off_each_other() {
+    var world = world_new(0)
+    let left = world_spawn(world, 7)
+    world = left.world
+    world = world_set_position(world, left.id, vec3(fx(0 - 2), 0, 0))
+    world = world_set_scale(world, left.id, vec3(fx(1), fx(1), fx_ratio(12, 100)))
+    world = world_set_collider(world, left.id, 1, 100)
+    world = world_set_velocity(world, left.id, vec3(fx(2), 0, 0))
+
+    let right = world_spawn(world, 7)
+    world = right.world
+    world = world_set_position(world, right.id, vec3(fx(2), 0, 0))
+    world = world_set_scale(world, right.id, vec3(fx(1), fx(1), fx_ratio(12, 100)))
+    world = world_set_collider(world, right.id, 1, 100)
+    world = world_set_velocity(world, right.id, vec3(fx(0 - 2), 0, 0))
+
+    // They close a 3 m gap at 4 m/s, so they meet inside two seconds. At 100%
+    // restitution each leaves with the other's speed, so after the tick that
+    // touches them the left body keeps travelling left and the right body
+    // right; neither passes through the other.
+    var step = 0
+    while step < 120 {
+        world = world_tick(world, fx_ratio(1, 60))
+        step = step + 1
+    }
+    assert(world_position(world, left.id).x < fx(0 - 2))
+    assert(world_position(world, right.id).x > fx(2))
+    same(world_velocity(world, left.id).x, fx(0 - 2))
+    same(world_velocity(world, right.id).x, fx(2))
+}
+

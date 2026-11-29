@@ -1,11 +1,11 @@
 ---
 title: Nova Engine Studio
-description: A native Unity-first editor shell written in Nova, with real World state, working toolbar and menus, viewport transform tools, Scene camera orbit/pan/zoom, editable transforms and undo/redo, a Game Camera view, persisted panel layout, an offscreen Metal viewport, and a signed macOS app.
+description: A native editor shell written in Nova, with real World state, Godot-style scene tabs that each hold their own World, working toolbar and menus, gizmo transform tools with local/world space, multi-select and grouped undo, an orthographic 2D workspace, tilemap scenes with 2D collision, a PNG sprite-sheet atlas with per-entity cells, Scene camera orbit/pan/zoom with focus-selected and View presets, editable transforms, scene save and open with stable entity ids, a camera component that drives the Game view, a NovaScript Script view with Godot lifecycle sections and per-scene-kind templates, persisted panel layout, an offscreen Metal viewport, and a signed macOS app.
 ---
 
 export const base = import.meta.env.BASE_URL
 
-**Status: phase-0 vertical slice, macOS arm64.** Nova Engine Studio is the native editor shell for Nova Engine. It is not a Unity wrapper, an Electron app or a mock layout: hierarchy, resizable and hideable panels, Scene/Game views, toolbar commands, editable inspector and console all read the same live `World` value. The centre viewport is an offscreen Metal render composited into the same Nova GUI bitmap as the editor chrome.
+**Status: phase-0 vertical slice, macOS arm64.** Nova Engine Studio is the native editor shell for Nova Engine. It is not a Unity wrapper, an Electron app or a mock layout: hierarchy, resizable and hideable panels, Scene/Game views, toolbar commands, editable inspector and console all read the same live `World` value. The centre viewport is an offscreen Metal render composited into the same Nova GUI bitmap as the editor chrome. A scene can be saved to a file and reopened, the play camera is a component on any entity rather than a naming convention, a `nova-tiles 1` tilemap builds real static tiles and dynamic spawns with swept 2D collision, 2D entities draw named cells from a PNG sprite sheet through a `nova-atlas 1` asset, and every scene is a tab with its own World, selection, camera, undo history and NovaScript components.
 
 Every panel is drawn by [nova-gui](../../libraries/gui/) from Nova code. The project is the first editor-facing slice of the engine, not a finished product.
 
@@ -15,20 +15,28 @@ Every panel is drawn by [nova-gui](../../libraries/gui/) from Nova code. The pro
   style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
 />
 <p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
-  Scene tab: seven live entities including the Game Camera, selected Player <code>3:1</code>, hierarchy, editable transform rows, panel chips and console. The toolbar has transport, Select/Move/Rotate/Scale, snap, grid and Add/Dup/Del. Captured from the signed 0.7.0 app at 2880×1800 and shown at 1440×900.
+  Scene tab: seven live entities including the Game Camera, selected Player <code>3:1</code>, hierarchy, editable transform rows, panel chips and console. The toolbar has transport, Select/Move/Rotate/Scale, snap, grid and Add/Dup/Del. The toolbar now ends with the 2D and World/Local chips. Captured from the signed 0.9.0 app at 1440×900.
 </p>
 
 ## What is real
 
 - **One World.** The hierarchy lists live entity slots and their generation handles. Selection, inspector fields, toolbar commands, play/pause/step and the console all read the same `world.nova` value. The demo has seven entities: ground, two crates, Player, Key Light, Pedestal and Game Camera.
-- **A working toolbar and menus.** Play, pause and step run the fixed 1/60 s tick. Select, Move, Rotate and Scale are real viewport tools, with `Q`/`W`/`E`/`R` shortcuts and active states. Snap toggles 0.5 m / 15° / 0.1 scale, Grid toggles the 1 m overlay, and Add/Dup/Del create, duplicate or despawn real World entities. File, Edit, Assets, GameObject, Component, Window and Help open dropdowns and execute commands; unavailable asset and component systems report that instead of pretending.
-- **Scene camera controls.** Right-drag orbits the editor camera around its target, `Shift`+right-drag pans in the screen plane, `Option`+left-drag orbits on a trackpad, and the scroll wheel zooms from 2.5 m to 40 m. The camera is editor-only state: the World and the Game Camera entity are untouched, and Game ignores Scene camera input. The viewport footer states the controls.
-- **Viewport drag transforms with undo.** With Move, drag the selected entity in Scene to change X/Z. Rotate turns it around Y; Scale changes all three axes uniformly. Snapping is applied while dragging. Releasing records one before/after `EditCommand`, so the same Undo/Redo path restores a drag exactly like a typed inspector edit. `Esc` cancels the drag; it no longer quits the editor.
+- **A working toolbar and menus.** Play, pause and step run the fixed 1/60 s tick. Select, Move, Rotate and Scale are real viewport tools, with `Q`/`W`/`E`/`R` shortcuts and active states. Snap toggles 0.5 m / 15° / 0.1 scale, Grid toggles the 1 m overlay, and Add/Dup/Del create, duplicate or despawn real World entities. File, Edit, Assets, GameObject, View, Component, Window and Help open dropdowns and execute commands; the asset pipeline and inspector fields beyond the transform still report that instead of pretending.
+- **Scene save and open.** File > Save Scene (`⌘S`) writes the whole World through the engine's deterministic text format, and File > Open Scene (`⌘O`) rebuilds it: entity tags, position, rotation, scale, velocity, gravity, every camera component, every 2D collider and every sprite cell. Version 5 writes the sprite column, a stable id per entity, the scene id, the atlas path and any NovaScript blocks; version 4, 3, 2 and 1 files still open. A scene with 2D colliders reopens in the 2D workspace rather than on the 3D camera. The title strip shows the file name and `saved`/`unsaved`; any World change, including a play tick, marks the scene dirty. Values are stored as Q16.16 integers, so a save and reload is bit-exact rather than rounded. Saving or opening does not touch the panel layout file.
+- **A camera component.** A camera is a component column with a vertical field of view, not a tag convention. Component > Add Camera / Remove Camera edit it on the selected entity, `GameObject > Create Camera` adds one at 60°, duplicating an entity copies its camera, and the Game view renders through the first entity in slot order that carries one. Removing it falls back to the editor camera instead of showing nothing, and the viewport footer names the active camera and its field of view.
+- **Scene camera controls.** Right-drag orbits the editor camera around its target, `Shift`+right-drag pans in the screen plane, `Option`+left-drag orbits on a trackpad, and the scroll wheel zooms from 2.5 m to 40 m. `F` or View > Focus Selected keeps the current direction and distance but centres the camera on the selected entity. The View menu also sets Perspective, Front, Top and Right at the current distance, and the arrow keys fly the camera in its screen plane while PageUp/PageDown dolly. The camera is editor-only state: the World and the Game Camera entity are untouched, and Game ignores every Scene camera input. The viewport footer states the controls.
+- **Gizmo handles and local space.** Move, Rotate and Scale draw X/Y/Z handles from the selected entity, coloured per axis with a square tip. Pressing a handle constrains the drag to that axis; pressing the body keeps the free drag that moves X/Z. `L` and the toolbar `World`/`Local` chip switch the handles between the World basis and the entity's own rotation, so a rotated entity's X handle moves along its rotated X. Snapping applies to the drag delta, which keeps a group rigid.
+- **Multi-select and grouped undo.** ⇧-click adds or removes an entity in the hierarchy or in Scene. One drag moves the whole selection, rotating and scaling it around the primary selection, and records a single `EditBatch`. One Undo restores every member: the history is a list of batches, so a typed edit or a single-entity drag is simply a batch of one.
+- **A 2D workspace.** File > New 2D Scene builds a real eight-entity World — paddle, ball and six bricks as flat plates — and switches the viewport to an orthographic XY camera. `2` and the toolbar `2D` chip toggle the workspace over any World, including the 3D demo. In 2D the gizmo shows X/Y only, Move drags X/Y (screen down is -Y), right-drag pans in the plane and scroll changes the orthographic height. Game renders the same orthographic view with editor overlays hidden. The paddle and bricks are static colliders and the ball is dynamic, so Play resolves real collisions here too.
+- **Tilemap scenes and 2D collision.** Assets > Create Tilemap Scene parses a `nova-tiles 1` asset (`tile`, `size`, rows of `.`, `#` and `o`) and builds a real World: one static collider per `#`, one dynamic spawn per `o`, centred on the origin. Without a file it uses the built-in 10×7 arena; `NOVA_TILEMAP` points it at another. The fixed tick sweeps dynamic colliders against static tiles in native Q16.16 units, reflects the normal velocity by the authored restitution and leaves static tiles untouched. The 2D viewport draws these entities as unlit XY plates instead of lit cubes; the 3D workspace keeps the lit checker cube.
+- **Sprite sheet atlas.** A 2D entity carries a sprite component in the World: 0 for none, otherwise an atlas cell index. `assets/sprites.nova` describes the PNG with `image`, `size`, `cell` and named cells (`paddle`, `brick`, `ball`, `crate`), and parsing is strict and all-or-nothing. The 2D viewport binds that PNG as the scene texture and submits one UV rect per entity, so a brick draws the brick cell and the ball draws the ball cell instead of a full checker plate. `NOVA_SPRITES` points the editor at another `nova-atlas 1` asset; without one, and in the installed app, the Metal host synthesizes an equivalent four-cell sheet. The sprite cell is saved and reopened with the scene.
+- **Scene tabs.** Scenes are open as tabs across the top of the editor, the way Godot treats a scene as the unit of work. Every tab holds its own `World`, selection, editor camera, undo history, dirty flag and script components, and the strip shows the scene name, an unsaved dot, a close box and a `+`. File > New Scene, New 2D Scene, Create Tilemap Scene, Reset Demo and Open Scene all open a tab instead of replacing the current document, so none of them can discard authored work; only closing a dirty tab asks, through the same Save / Discard / Cancel prompt. Opening a file carries the previous selection by stable entity id, so the inspected entity and the viewport come back.
+- **NovaScript.** Component > Attach Script (`⌘K`) attaches a pure-Nova script component to the selected entity and switches to the Script view. The compiler and VM live in `libraries/nova-engine/src/script.nova`: Q16.16 decimal literals, a Pratt expression compiler, `if`/`else`/`end` and `while`/`end`, persistent per-entity variables, and a 20,000-instruction budget so a runaway loop is a diagnostic instead of a hang. Sections follow Godot's node lifecycle — `on _ready` runs once and `on _process` / `on _physics_process(delta)` run on the fixed 1/60 s tick, with `on start` / `on tick` as short spellings. Scripts read and write `self.x/y/z`, `self.vx/vy/vz` and `self.sx/sy/sz` through the World setters, plus read-only `time`, `step`, `delta` and `gravity`. The template matches the scene kind (3D bounce, 2D wander, tilemap body), the Script view recompiles on every keystroke and reports the op count, line count and last runtime message, and Play runs every attached script. The component is saved with the scene as a `script <uid> begin … script end` block in the deterministic text format.
 - **Editable transforms with undo.** Click Position, Rotation or Scale, type comma-separated decimal values and press Enter. The inspector parses them to Q16.16 and commits through the same `world_set_position/rotation/scale` APIs. A 16-entry editor-only command stack records before/after values; Undo/Redo buttons and ⌘Z/⇧⌘Z replay it. Invalid input keeps the field active, and a new edit truncates redo.
 - **Persistent panel layout.** Drag the splitter beside Hierarchy, Inspector or the bottom drawer to resize it, or use the `Hier`/`Insp`/`Draw` chips in the menu bar to hide and restore it. The editor writes `layout.txt` under `~/Library/Application Support/Nova Engine Studio/`; a restart loads the same sizes and visibility before the first frame. Hiding a panel never clears the World or the selection.
-- **A Metal viewport.** The Scene/Game centre is an offscreen Metal render, not a CPU wireframe. Studio builds one Q16.16 model-view-projection matrix per live entity and submits a bounded draw list to `runtime/metal.m`; the host renders depth-tested lit checker meshes with one directional light. The frame is read back at the display's backing scale and composited into the same sRGB bitmap as the panels, so `gui.save_png` captures the viewport and the editor together. It is an offscreen render, not an embedded `MTKView`.
-- **Scene and Game Camera.** Scene uses an editable editor perspective with orbit, pan and zoom, and draws the grid, selected-player box and entity label. Game renders through the tagged `Game Camera` entity: its World position and rotation become the eye and look direction, the camera entity itself is hidden from its own view, and editor overlays stay off. Selecting the Game Camera and editing its transform changes Game immediately; moving the Scene camera never changes Game.
-- **Keyboard controls.** `Space` plays or pauses, `S` advances one fixed tick, `Shift+S` toggles snapping, `G` toggles the grid, `Q`/`W`/`E`/`R` select the four tools, `Tab` cycles live entities, `Delete` despawns the selection, `⌘D` duplicates it, `⌘R` resets the demo and `⌘Q` quits. `Esc` closes a menu, cancels a drag or returns to Select.
+- **A Metal viewport.** The Scene/Game centre is an offscreen Metal render, not a CPU wireframe. Studio builds one Q16.16 model-view-projection matrix per live entity and submits a bounded draw list to `runtime/metal.m`; the host renders depth-tested lit checker cubes in 3D and unlit XY plates in 2D with one directional light. The frame is read back at the display's backing scale and composited into the same sRGB bitmap as the panels, so `gui.save_png` captures the viewport and the editor together. It is an offscreen render, not an embedded `MTKView`.
+- **Scene and Game Camera.** Scene uses an editable editor perspective with orbit, pan and zoom, and draws the grid, selected-player box and entity label. Game renders through the first entity carrying a camera component: its World transform becomes the eye and look direction and its field of view becomes the projection, the camera entity itself is hidden from its own view, and editor overlays stay off. Selecting that entity and editing its transform or camera changes Game immediately; moving the Scene camera never changes Game.
+- **Keyboard controls.** `Space` plays or pauses, `S` advances one fixed tick, `Shift+S` toggles snapping, `G` toggles the grid, `Q`/`W`/`E`/`R` select the four tools, `F` focuses the selection, arrows fly the Scene camera and PageUp/PageDown dolly it, `2` toggles the 2D workspace, `L` toggles local space, `Tab` cycles live entities, `Delete` despawns the selection, `⌘D` duplicates it, `⌘S` saves the scene, `⌘O` opens it, `⌘R` resets the demo and `⌘Q` quits. `Esc` closes a menu, cancels a drag or returns to Select.
 - **A native shell.** The installer produces `Nova Engine Studio.app` with an icon and an ad-hoc signature. There is no web view, Electron or JavaScript runtime.
 
 <img
@@ -37,7 +45,7 @@ Every panel is drawn by [nova-gui](../../libraries/gui/) from Nova code. The pro
   style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
 />
 <p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
-  Move tool: the Player was dragged to <code>4.00, 1.40, 0.00</code> with snapping on. The toolbar shows the active tool, the inspector reads the changed World position, and <code>history=1/1</code> means the drag can be undone. Captured from the signed 0.7.0 app.
+  Move tool: the Player was dragged to <code>4.00, 1.40, 0.00</code> with snapping on. The toolbar shows the active tool, the inspector reads the changed World position, and <code>history=1/1</code> means the drag can be undone. Captured from the signed app.
 </p>
 
 <img
@@ -46,7 +54,7 @@ Every panel is drawn by [nova-gui](../../libraries/gui/) from Nova code. The pro
   style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
 />
 <p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
-  Add created a real tag-2 cube as entity <code>7:1</code>, selected it in the hierarchy and switched to Move. Nothing here is a placeholder row; the new entity is in the same World the viewport and inspector read. Captured from the signed 0.7.0 app.
+  Add created a real tag-2 cube as entity <code>7:1</code>, selected it in the hierarchy and switched to Move. Nothing here is a placeholder row; the new entity is in the same World the viewport and inspector read. Captured from the signed app.
 </p>
 
 <img
@@ -55,7 +63,7 @@ Every panel is drawn by [nova-gui](../../libraries/gui/) from Nova code. The pro
   style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
 />
 <p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
-  Scene camera orbit: right-drag moved the editor eye to <code>8.90, 2.99, 5.19</code> without changing the World or the Game Camera. The Game crop is byte-identical before and after. Captured from the signed 0.7.0 app.
+  Scene camera orbit: right-drag moved the editor eye to <code>8.90, 2.99, 5.19</code> without changing the World or the Game Camera. The Game crop is byte-identical before and after. Captured from the signed app.
 </p>
 
 <img
@@ -64,7 +72,52 @@ Every panel is drawn by [nova-gui](../../libraries/gui/) from Nova code. The pro
   style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
 />
 <p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
-  Scroll zoom moved the Scene camera to <code>9.96 m</code>. The hierarchy, inspector and selected Player still read the same World; only the editor framing changed. Captured from the signed 0.7.0 app.
+  Scroll zoom moved the Scene camera to <code>9.96 m</code>. The hierarchy, inspector and selected Player still read the same World; only the editor framing changed. Captured from the signed app.
+</p>
+
+<img
+  src={`${base}engine/engine-camera-focus.png`}
+  alt="Nova Engine Studio after F focused the Scene camera on the selected Player at 6.00, 4.90, 9.00"
+  style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
+/>
+<p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
+  Focus-selected: <code>F</code> moved the eye to <code>6.00, 4.90, 9.00</code> and the target onto the Player at <code>0.00, 1.40, 1.00</code> without changing the 10.59 m distance or any World value. Captured from the signed app.
+</p>
+
+<img
+  src={`${base}engine/engine-2d.png`}
+  alt="Nova Engine Studio 2D workspace with an orthographic XY grid, six brick plates, the ball and the selected paddle with X and Y gizmo handles"
+  style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
+/>
+<p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
+  The 2D workspace: File &gt; New 2D Scene built eight live entities and an orthographic XY camera. Move drags X/Y, the gizmo shows only X and Y, and the footer still reports the real camera and grid. Captured from the signed app.
+</p>
+
+<img
+  src={`${base}engine/engine-tilemap.png`}
+  alt="Nova Engine Studio Tilemap Scene with a checker-bordered arena built from a nova-tiles asset and the selected ball"
+  style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
+/>
+<p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
+  Tilemap Scene: Assets &gt; Create Tilemap Scene built 39 entities from a <code>nova-tiles 1</code> asset — 38 static solid tiles and one dynamic ball — and the 2D workspace drew them as unlit XY plates. The acceptance ticks the real World and requires the ball to move and the viewport to change. Captured from the signed 0.11.0 app, before the sprite atlas; plates sample the built-in checker here.
+</p>
+
+<img
+  src={`${base}engine/engine-sprites.png`}
+  alt="Nova Engine Studio Tilemap Scene drawing pink brick sprite cells and a green ball cell from a PNG sprite sheet"
+  style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
+/>
+<p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
+  Sprite cells: the same 39-entity arena with each plate sampling its atlas cell from <code>assets/sprites.png</code>. The walls and bricks use the brick cell, the ball uses the ball cell, and the acceptance compares this crop against the host's built-in sheet to prove the PNG was decoded and each UV rect was applied. Captured from the signed 0.12.0 app.
+</p>
+
+<img
+  src={`${base}engine/engine-group.png`}
+  alt="Nova Engine Studio with the Player and Key Light selected and moved together, inspector showing GROUP 2 selected"
+  style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
+/>
+<p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
+  Multi-select: ⇧-click added the Key Light, and one drag moved both entities — the Player to <code>4.00, 1.40, 0.00</code> — while recording a single undo step.
 </p>
 
 <img
@@ -73,7 +126,7 @@ Every panel is drawn by [nova-gui](../../libraries/gui/) from Nova code. The pro
   style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
 />
 <p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
-  Game tab: the World seen through the Game Camera, not the editor perspective. The grid, selection box, labels and the camera entity itself are hidden. Captured from the signed 0.7.0 app.
+  Game tab: the World seen through the Game Camera, not the editor perspective. The grid, selection box, labels and the camera entity itself are hidden. Captured from the signed app.
 </p>
 
 <img
@@ -91,7 +144,16 @@ Every panel is drawn by [nova-gui](../../libraries/gui/) from Nova code. The pro
   style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
 />
 <p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
-  Position edited to <code>2.50, 1.40, 1.00</code>. The Player moved in the Metal viewport, the inspector and console read the same World, and Undo is enabled. Captured from the signed 0.7.0 app.
+  Position edited to <code>2.50, 1.40, 1.00</code>. The Player moved in the Metal viewport, the inspector and console read the same World, and Undo is enabled. Captured from the signed app.
+</p>
+
+<img
+  src={`${base}engine/engine-scene-file.png`}
+  alt="Nova Engine Studio after File > Save Scene, with the title strip showing demo-scene.nova and the saved state"
+  style="width:100%;border:1px solid var(--sl-color-hairline);border-radius:10px;margin:14px 0 6px"
+/>
+<p style="font-size:13px;color:var(--sl-color-gray-3);margin:0 0 28px">
+  Saved scene: File &gt; Save Scene wrote <code>demo-scene.nova</code> through the engine's text format, and the title strip switched from <code>unsaved</code> to <code>saved</code>. Opening that file in a second process restores the same seven entities, transforms and camera component; the test compares the viewport crops. Captured from the signed 0.10.0 app.
 </p>
 
 ## Run it
@@ -123,11 +185,19 @@ cd examples/scene-gui
 sh tests/shell.sh
 ```
 
-The test captures both tabs at 2880×1800, checks the traffic-light row through `NOVA_GUI_TRACE`, enters Game through the same mouse-down hit test as the window, and samples 13 pixels: panel surfaces, both active-tab states, the selected hierarchy row, the Metal clear colour, two checker-texture colours, the inspector and the drawer. It compares Scene and Game viewport crops, then selects the Game Camera, moves it through the inspector and requires the Game viewport to change.
+The page screenshots were captured from the signed 0.9.0 through 0.12.0 builds; the default editor view is unchanged, so the saved-scene shot comes from 0.10.0, the checker-plate tilemap shot from 0.11.0 and the sprite-cell shot from 0.12.0.
+
+The test captures both tabs at the display's backing scale (1440×900 at 1×, 2880×1800 at 2×), checks the traffic-light row through `NOVA_GUI_TRACE`, enters Game through the same mouse-down hit test as the window, and samples 13 pixels: panel surfaces, both active-tab states, the selected hierarchy row, the Metal clear colour, two checker-texture colours, the inspector and the drawer. It compares Scene and Game viewport crops, then selects the Game Camera, moves it through the inspector and requires the Game viewport to change.
 
 The toolbar and menu checks click the real rectangles through `handle_mouse_down`. Play and Step must change state; Move, Rotate and Scale drags must change the selected transform and record one undo command; Add, Duplicate and Delete must change the live entity count and selection; Snap and Grid must toggle; the GameObject menu must create a cube; the Window menu must hide the inspector. Grid-off must change the viewport crop. A painted button that lost its hit test fails the suite.
 
-Scene camera acceptance synthesizes right-drag orbit `80,-20`, shift-right-drag pan `40,10` and scroll zoom `120`. It requires the eye, target and distance to change, compares all three Scene crops against the base, and runs the same orbit in Game where the Game crop must stay byte-identical.
+Scene camera acceptance synthesizes right-drag orbit `80,-20`, shift-right-drag pan `40,10` and scroll zoom `120`. It requires the eye, target and distance to change, compares all three Scene crops against the base, and runs the same orbit in Game where the Game crop must stay byte-identical. It then sends `F` through the same key handler as the live loop and requires the target to land on the Player at the unchanged 10.59 m, clicks View > Front/Top/Right and requires each preset pose, presses Right and PageUp and requires the flown and dollied camera, and repeats the keys in Game where the Game crop must stay byte-identical. The 2D camera gets the same arrow pan and focus checks.
+
+Scene save/open acceptance clicks File > Save Scene, requires `dirty=0` and a `nova-scene 3` file with seven 20-field `entity` lines, then opens that file in a second process and requires the Scene viewport crop to match the saved one byte for byte. It then types a new Player position, saves again, reopens, and requires `2.50` and a crop that differs from the untouched scene — so the file, not the demo constructor, is the source. Camera acceptance removes the component and requires Game to change and `cameras=0`; replaces it at 60° instead of the demo's 50° at the same transform and requires a different crop, which only the field of view can cause; and adds a camera to the Player, making it the active camera by slot order (`cameras=2`).
+
+Sprite acceptance requires the built-in run and the file-backed run to report 39 sprite entities with different `atlas=` values and different viewport crops, saves the tilemap scene as a version 3 file with 20 fields per entity, reopens it in the same session and requires 39 entities, 39 colliders, 39 sprites, `dim=2d` and a byte-identical viewport crop. Tilemap acceptance clicks Assets > Create Tilemap Scene and requires 39 live entities with 39 colliders, one dynamic ball and `scene=Tilemap Scene`. A second process ticks the World 120 times before its capture; the ball position must change from `-0.38,-1.50` to `-0.22,-1.35`, `step=120` must be reported, and the viewport crops must differ. Engine acceptance separately checks a 3 m step against a 1 m gap (sweep contact at `21845/65536` instead of tunnelling), a body resting on a static tile, and 240 steps of the arena where the ball reverses on both axes and stays inside the border.
+
+Gizmo acceptance presses the X handle with a drag that would move Z on the body and requires Z to stay put, presses the Y handle, then rotates the Player and requires the local X handle to move along the rotated axis. Multi-select ⇧-clicks the Key Light and requires one drag to move both entities and one undo to restore both. 2D acceptance builds the scene through the File menu, free-drags the paddle on X/Y and drags its Y handle, then requires the 2D viewport crop to differ from the 3D base. Colour probes are authored in 2× design pixels and converted through the display's real backing scale, so the same numbers hold on a 1× panel.
 
 Inspector editing still focuses Position through the row hit test, sends `2.5, 1.4, 1`, and captures edit, undo and redo; the output must step `history=1/1 → 0/1 → 1/1`, undo must restore the base viewport and redo the edit. Layout acceptance uses the real splitter hit test and visibility chips, then launches a second process from the same file and requires a byte-identical full capture with `layout=320,260,150 h=1 i=0 d=0`. Finally it runs five live frames through `NOVA_SCENE_FRAMES` and requires `live=stopped frames=5 viewport=metal`.
 
@@ -135,19 +205,21 @@ The title strip calls `gui.place_traffic_lights(14)` and reserves 84 points on t
 
 ## Honest gaps
 
-- **Scene camera controls are mouse-only.** Orbit, pan and zoom work in Scene, but there is no focus-selected command, camera preset, keyboard fly or persisted camera state. The Game Camera is an editable World entity, but it still has no runtime player input or FOV/near/far component.
+- **Camera state is per-session.** Orbit, pan, zoom, focus-selected, View presets and arrow-key fly all work in Scene, but the pose is not persisted, presets are 3D-only, and there is no smooth focus animation or fly-speed setting. The Game camera is a component with an editable field of view, but near/far are still fixed in the projection code and there is no runtime player input.
+- **Scene files are one flat world.** Save writes every entity in slot order with its components, and Open replaces the current world without asking to save first. There are no stable UUIDs, no prefab references, no asset paths, and slot holes and generation counts are not preserved — a reloaded scene packs its live entities from slot zero. The scene path and the panel layout are two separate files.
 - **Panels resize and hide, but do not freely dock.** Hierarchy, Inspector and the drawer are three fixed regions with persisted sizes and visibility. There is no floating, tabbed or reordered panel system, and no multi-window editor.
-- **The tools are drag tools, not gizmos.** There is no axis handle, rotation ring, scale handle, local/world toggle, multi-select or grouped command. A drag edits the whole Position, Rotation or Scale vector, and history is per-session.
-- **The menus are minimal.** Assets and Component open, but the asset pipeline and component registry do not exist yet. There is no menu keyboard navigation, context menu, prefab or scene save/load.
+- **The gizmo is three screen-space lines.** No rotation rings, per-axis or plane scale handles, hover highlight or numeric delta readout. Group rotate and scale share one delta around the primary selection, with no pivot toggle.
+- **2D sprites are imported, but there is no atlas editor.** A sprite sheet needs a hand-written `nova-atlas 1` asset beside its PNG (`NOVA_SPRITES` for another path); there is no file picker, importer UI or per-cell inspector yet. Sprite cells are assigned by tag when a 2D or tilemap scene is built, not painted, and there is no tile painting UI. Collision remains dynamic-vs-static, so dynamic pairs do not resolve against each other, and a collider is still the entity's scale rather than a separate shape.
+- **History is per-session and partial.** Grouped undo covers drags and single-field inspector edits; create, delete and duplicate clear it, and nothing is persisted.
+- **The menus are minimal.** Component exposes the one registered component type (Camera) and Assets has one command, Create Tilemap Scene. There is no asset browser, menu keyboard navigation, context menu or prefab system.
 - **Game is a camera view, not a build.** It uses the Game Camera entity and hides editor overlays, but it does not package a player, simulate separate runtime input or isolate play state.
-- **No scene save/load.** The seven-entity demo world is created in code each launch; only the editor panel layout is persisted.
 - **No GPU timing or advanced renderer.** The viewport has one directional light, one texture slot, no MSAA, shadows, normal mapping, mipmaps or asset pipeline.
 - **macOS arm64 only.** The host uses AppKit, CoreGraphics, CoreText and Metal.
 
 ## Source
 
 - [`examples/scene-gui`](https://github.com/jd4rider/nova/tree/main/examples/scene-gui) — shell, working toolbar and menus, viewport tools, Scene camera controls, Game Camera, persisted layout, Metal viewport, tests and installer
-- [`libraries/nova-engine`](https://github.com/jd4rider/nova/tree/main/libraries/nova-engine) — Q16.16 math, generational handles, fixed tick and World storage
+- [`libraries/nova-engine`](https://github.com/jd4rider/nova/tree/main/libraries/nova-engine) — Q16.16 math, generational handles, fixed tick, World storage, tilemaps, sprite atlases and swept 2D collision
 - [`libraries/nova-render`](https://github.com/jd4rider/nova/tree/main/libraries/nova-render) — Metal FFI, offscreen frame and scene draw list
 - [`examples/metal-lab`](https://github.com/jd4rider/nova/tree/main/examples/metal-lab) — native Metal cube, camera and physics acceptance
 - [`engineering/continuation/engine`](https://github.com/jd4rider/nova/tree/main/engineering/continuation/engine) — task ledger, evidence and session notes

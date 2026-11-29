@@ -3,6 +3,11 @@ import "../../../libraries/nova-gui/src/gui.nova" as gui
 import "../../../libraries/nova-engine/src/core.nova"
 import "../../../libraries/nova-engine/src/math.nova"
 import "../../../libraries/nova-engine/src/world.nova"
+import "../../../libraries/nova-engine/src/scene_file.nova"
+import "../../../libraries/nova-engine/src/tilemap.nova"
+import "../../../libraries/nova-engine/src/sprite.nova"
+import "../../../libraries/nova-engine/src/identity.nova"
+import "../../../libraries/nova-engine/src/script.nova"
 import "../../../libraries/nova-render/src/metal.nova"
 
 // Nova Engine Studio, ENG-04.002 + ENG-04.003 + ENG-11.003.
@@ -23,7 +28,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.7.0"
+    return "0.14.0"
 }
 
 fn menu_h() -> Int {
@@ -122,6 +127,10 @@ fn scene_tab_x(p: Panels) -> Int {
     return centre_x(p) + 8
 }
 
+fn script_tab_x(p: Panels) -> Int {
+    return centre_x(p) + 168
+}
+
 fn game_tab_x(p: Panels) -> Int {
     return centre_x(p) + 88
 }
@@ -185,6 +194,14 @@ fn duplicate_x(p: Panels) -> Int {
 
 fn delete_x(p: Panels) -> Int {
     return toolbar_group_x(p) + 278
+}
+
+fn dim_x(p: Panels) -> Int {
+    return delete_x(p) + 34
+}
+
+fn space_x(p: Panels) -> Int {
+    return dim_x(p) + 40
 }
 
 fn tool_button_w() -> Int {
@@ -252,8 +269,8 @@ struct View3D {
 }
 
 // Editor-only Scene camera. Eye and target are Q16.16 metres. The Game tab
-// still renders through the tag-6 World entity; changing this camera never
-// touches the World or the Game Camera.
+// renders through whichever World entity carries a camera component; changing
+// this camera never touches the World or that entity.
 struct CameraState {
     eye: Vec3,
     target: Vec3,
@@ -284,6 +301,13 @@ struct EditCommand {
     after: EditValues,
 }
 
+// One undo step. A typed inspector edit or a single-entity drag records one
+// entry; a multi-select drag records one entry per moved entity, so undo puts
+// the whole group back together instead of undoing it entity by entity.
+struct EditBatch {
+    entries: List<EditCommand>,
+}
+
 struct ParsedNumber {
     ok: Bool,
     value: Int,
@@ -296,12 +320,19 @@ struct EditParse {
 
 // Editor-only tool state. None of this belongs in the World: the active tool,
 // snapping, grid visibility, an open menu and an in-flight viewport drag are
-// shell concerns. A drag records one EditCommand when the mouse is released, so
-// moving an entity with the toolbar is undoable exactly like typing a value.
+// shell concerns. A drag records one batch of EditCommands when the mouse is
+// released, so moving one entity or a whole selection with the toolbar is
+// undoable exactly like typing a value.
+//
+// `space` is 0 for world-aligned gizmo axes and 1 for axes rotated with the
+// entity. `dim` is 0 for the perspective 3D workspace and 1 for the
+// orthographic 2D workspace; both edit the same World.
 struct ToolState {
     mode: Int,
     snap: Bool,
     grid: Bool,
+    space: Int,
+    dim: Int,
     menu: Int,
     drag: Bool,
     drag_x: Int,
@@ -309,10 +340,27 @@ struct ToolState {
     drag_entity: EntityId,
     drag_field: Int,
     drag_before: EditValues,
+    drag_axis: Int,
+    drag_dir_x: Int,
+    drag_dir_y: Int,
+    drag_group: List<EntityId>,
+    drag_group_before: List<EditValues>,
+    drag_positions: List<Vec3>,
+    drag_origin: Vec3,
     camera: CameraState,
+    camera_2d: CameraState,
     cam_drag: Int,
     cam_x: Int,
     cam_y: Int,
+    picks: List<EntityId>,
+}
+
+fn default_camera_2d() -> CameraState {
+    return CameraState {
+        eye: vec3(0, 0, fx(10)),
+        target: vec3(0, 0, 0),
+        fov: radians(42),
+    }
 }
 
 fn default_tool() -> ToolState {
@@ -320,6 +368,8 @@ fn default_tool() -> ToolState {
         mode: 0,
         snap: true,
         grid: true,
+        space: 0,
+        dim: 0,
         menu: 0 - 1,
         drag: false,
         drag_x: 0,
@@ -327,10 +377,19 @@ fn default_tool() -> ToolState {
         drag_entity: entity_none(),
         drag_field: 0 - 1,
         drag_before: EditValues { w: 0, x: 0, y: 0, z: 0 },
+        drag_axis: 0 - 1,
+        drag_dir_x: 0,
+        drag_dir_y: 0,
+        drag_group: [],
+        drag_group_before: [],
+        drag_positions: [],
+        drag_origin: v3_zero(),
         camera: default_camera(),
+        camera_2d: default_camera_2d(),
         cam_drag: 0,
         cam_x: 0,
         cam_y: 0,
+        picks: [],
     }
 }
 
@@ -344,15 +403,94 @@ struct App {
     edit_field: Int,
     edit_text: String,
     edit_fresh: Bool,
-    history: List<EditCommand>,
+    history: List<EditBatch>,
     history_at: Int,
     quit: Bool,
     metal: Int,
     panels: Panels,
+    scene: SceneState,
     tool: ToolState,
+    docs: List<SceneDoc>,
+    active: Int,
+}
+
+// One entity's NovaScript component. `source` is the authored text, `program`
+// its compiled form, `state` the persistent variables and `note` the last
+// runtime message. The World never stores script text: the script is a scene
+// document component, keyed by the entity's stable id.
+struct ScriptSlot {
+    uid: String,
+    source: String,
+    program: ScriptProgram,
+    state: ScriptState,
+    started: Bool,
+    note: String,
+}
+
+// The open scene. `path` is where Save writes and Open reads, `name` is the
+// file's last path segment (or the demo name before the first save), and
+// `dirty` is true once the World has changed since the last save. `atlas` is
+// the sprite sheet the scene draws with; `atlas_path` is its text asset, or
+// empty for the host's built-in sheet. `id` is the document's stable id,
+// assigned on the first save and reloaded from the file, and `confirm` holds
+// the destructive action waiting on the Save/Discard/Cancel modal (0 = none;
+// 10 + n closes document n). `scripts` are the scene's script components.
+struct SceneState {
+    path: String,
+    name: String,
+    dirty: Bool,
+    atlas: Atlas,
+    atlas_path: String,
+    id: String,
+    confirm: Int,
+    scripts: List<ScriptSlot>,
+    script_log: String,
+    // Authored scene kind: 0 is 3D, 1 is the 2D plate workspace and 2 is a
+    // tilemap. It selects the Attach Script template; it is not inferred from
+    // the live entity count, because a 2D Breakout scene also has colliders.
+    kind: Int,
+}
+
+// One open scene document. Godot-style, every scene is a tab: each keeps its
+// own World, selection, editor camera, undo history, dirty flag and script
+// components. Only the active document is mirrored in the live App fields.
+struct SceneDoc {
+    world: World,
+    selected: EntityId,
+    scene: SceneState,
+    tool: ToolState,
+    history: List<EditBatch>,
+    history_at: Int,
+}
+
+fn app_set_scene(app: App, scene: SceneState) -> App {
+    return App {
+        world: app.world,
+        selected: app.selected,
+        playing: app.playing,
+        tab: app.tab,
+        drawer: app.drawer,
+        notice: app.notice,
+        quit: app.quit,
+        metal: app.metal,
+        edit_field: app.edit_field,
+        edit_text: app.edit_text,
+        edit_fresh: app.edit_fresh,
+        history: app.history,
+        history_at: app.history_at,
+        panels: app.panels,
+        scene: scene,
+        tool: app.tool,
+        docs: app.docs,
+        active: app.active,
+    }
 }
 
 fn app_set_world(app: App, world: World) -> App {
+    // Every authored change goes through here, including a play/step tick, so
+    // the title strip can report "unsaved" without a dirty flag per command.
+    var scene = app.scene
+    scene.dirty = true
     return App {
         world: world,
         selected: app.selected,
@@ -368,11 +506,19 @@ fn app_set_world(app: App, world: World) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: app.panels,
+        scene: scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
+// A plain selection replaces the group; ⇧-click goes through
+// selection_toggle instead. Clearing the picks here keeps the two in sync.
 fn app_set_selected(app: App, selected: EntityId) -> App {
+    var tool = app.tool
+    var none: List<EntityId> = []
+    tool.picks = none
     return App {
         world: app.world,
         selected: selected,
@@ -388,7 +534,10 @@ fn app_set_selected(app: App, selected: EntityId) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: app.panels,
-        tool: app.tool,
+        scene: app.scene,
+        tool: tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
@@ -408,7 +557,10 @@ fn app_set_playing(app: App, playing: Bool) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: app.panels,
+        scene: app.scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
@@ -428,7 +580,10 @@ fn app_set_tab(app: App, tab: Int) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: app.panels,
+        scene: app.scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
@@ -448,7 +603,10 @@ fn app_set_drawer(app: App, drawer: Int) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: app.panels,
+        scene: app.scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
@@ -468,7 +626,10 @@ fn app_set_notice(app: App, notice: String) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: app.panels,
+        scene: app.scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
@@ -488,11 +649,14 @@ fn app_set_edit(app: App, field: Int, text: String, fresh: Bool) -> App {
         quit: app.quit,
         metal: app.metal,
         panels: app.panels,
+        scene: app.scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
-fn app_set_history(app: App, history: List<EditCommand>, at: Int) -> App {
+fn app_set_history(app: App, history: List<EditBatch>, at: Int) -> App {
     return App {
         world: app.world,
         selected: app.selected,
@@ -508,12 +672,15 @@ fn app_set_history(app: App, history: List<EditCommand>, at: Int) -> App {
         quit: app.quit,
         metal: app.metal,
         panels: app.panels,
+        scene: app.scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
 fn app_clear_history(app: App) -> App {
-    var none: List<EditCommand> = []
+    var none: List<EditBatch> = []
     return app_set_history(app_set_edit(app, 0 - 1, "", false), none, 0)
 }
 
@@ -533,7 +700,10 @@ fn app_set_metal(app: App, metal: Int) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: app.panels,
+        scene: app.scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
@@ -553,7 +723,10 @@ fn app_set_panels(app: App, panels: Panels) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: panels,
+        scene: app.scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
@@ -573,8 +746,430 @@ fn app_set_tool(app: App, tool: ToolState) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: app.panels,
+        scene: app.scene,
         tool: tool,
+        docs: app.docs,
+        active: app.active,
     }
+}
+
+// ---------- scene documents (tabs) ----------
+
+fn scene_doc_from(app: App) -> SceneDoc {
+    return SceneDoc {
+        world: app.world,
+        selected: app.selected,
+        scene: app.scene,
+        tool: app.tool,
+        history: app.history,
+        history_at: app.history_at,
+    }
+}
+
+fn app_set_docs(app: App, docs: List<SceneDoc>, active: Int) -> App {
+    return App {
+        world: app.world,
+        selected: app.selected,
+        playing: app.playing,
+        tab: app.tab,
+        drawer: app.drawer,
+        notice: app.notice,
+        quit: app.quit,
+        metal: app.metal,
+        edit_field: app.edit_field,
+        edit_text: app.edit_text,
+        edit_fresh: app.edit_fresh,
+        history: app.history,
+        history_at: app.history_at,
+        panels: app.panels,
+        scene: app.scene,
+        tool: app.tool,
+        docs: docs,
+        active: active,
+    }
+}
+
+fn app_load_doc(app: App, doc: SceneDoc, index: Int) -> App {
+    return App {
+        world: doc.world,
+        selected: doc.selected,
+        playing: app.playing,
+        tab: app.tab,
+        drawer: app.drawer,
+        notice: app.notice,
+        quit: app.quit,
+        metal: app.metal,
+        edit_field: 0 - 1,
+        edit_text: "",
+        edit_fresh: false,
+        history: doc.history,
+        history_at: doc.history_at,
+        panels: app.panels,
+        scene: doc.scene,
+        tool: doc.tool,
+        docs: app.docs,
+        active: index,
+    }
+}
+
+fn app_seed_docs(app: App) -> App {
+    var docs: List<SceneDoc> = []
+    docs.push(scene_doc_from(app))
+    return app_set_docs(app, docs, 0)
+}
+
+// Copies the live document back into the tab strip. Every switch, close and
+// new tab goes through here, so an inactive tab never loses an edit.
+fn app_stash(app: App) -> App {
+    if app.docs.len() == 0 || app.active < 0 || app.active >= app.docs.len() {
+        return app
+    }
+    var docs = app.docs
+    docs[app.active] = scene_doc_from(app)
+    return app_set_docs(app, docs, app.active)
+}
+
+fn app_switch_doc(app: App, index: Int) -> App {
+    if index < 0 || index >= app.docs.len() || index == app.active {
+        return app
+    }
+    let stashed = app_stash(app)
+    return app_load_doc(stashed, stashed.docs[index], index)
+}
+
+fn app_open_doc(app: App, doc: SceneDoc) -> App {
+    var stashed = app_stash(app)
+    var docs = stashed.docs
+    docs.push(doc)
+    let active = docs.len() - 1
+    let opened = app_set_docs(stashed, docs, active)
+    return app_load_doc(opened, doc, active)
+}
+
+// A fresh scene tab inherits the editor camera, tool mode and sprite sheet but
+// nothing else: no World, no selection, no history, no scripts.
+fn blank_doc(app: App) -> SceneDoc {
+    var tool = default_tool()
+    tool.dim = app.tool.dim
+    tool.camera = app.tool.camera
+    tool.camera_2d = app.tool.camera_2d
+    tool.snap = app.tool.snap
+    tool.grid = app.tool.grid
+    tool.space = app.tool.space
+    return SceneDoc {
+        world: world_new(0),
+        selected: entity_none(),
+        scene: SceneState {
+            path: default_scene_path(),
+            name: "Untitled Scene",
+            dirty: false,
+            atlas: app.scene.atlas,
+            atlas_path: app.scene.atlas_path,
+            id: "",
+            confirm: 0,
+            scripts: [],
+            script_log: "",
+            kind: app_workspace_kind(app),
+        },
+        tool: tool,
+        history: [],
+        history_at: 0,
+    }
+}
+
+fn app_open_blank_doc(app: App) -> App {
+    return app_open_doc(app, blank_doc(app))
+}
+
+fn close_doc(app: App, index: Int) -> App {
+    let stashed = app_stash(app)
+    var docs = stashed.docs
+    if index < 0 || index >= docs.len() {
+        return stashed
+    }
+    var kept: List<SceneDoc> = []
+    var i = 0
+    while i < docs.len() {
+        if i != index {
+            kept.push(docs[i])
+        }
+        i = i + 1
+    }
+    if kept.len() == 0 {
+        // The editor always has one document; closing the last tab leaves a
+        // blank scene instead of an empty strip.
+        kept.push(blank_doc(stashed))
+    }
+    var active = stashed.active
+    if index < active {
+        active = active - 1
+    }
+    if active >= kept.len() {
+        active = kept.len() - 1
+    }
+    let switched = app_set_docs(stashed, kept, active)
+    let closed = app_load_doc(switched, kept[active], active)
+    return app_set_notice(closed, "Closed scene · ${kept.len()} tab(s) open")
+}
+
+// A dirty active tab stops at Save / Discard / Cancel; a clean tab and any
+// inactive tab close immediately. Close codes are 10 + index so the existing
+// modal can carry the tab it will close.
+fn request_close(app: App, index: Int) -> App {
+    if index == app.active && app.scene.dirty {
+        return app_set_notice(app_set_confirm(app, confirm_close(index)), "Unsaved changes · Save, Discard or Cancel")
+    }
+    return close_doc(app, index)
+}
+
+fn confirm_close(index: Int) -> Int {
+    return 10 + index
+}
+
+fn confirm_close_index(action: Int) -> Int {
+    return action - 10
+}
+
+fn is_close_confirm(action: Int) -> Bool {
+    return action >= 10
+}
+
+// ---------- NovaScript components ----------
+
+fn script_slot_index(slots: List<ScriptSlot>, uid: String) -> Int {
+    var i = 0
+    while i < slots.len() {
+        if slots[i].uid == uid {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn app_script_index(app: App, id: EntityId) -> Int {
+    if entity_is_none(id) || !world_has(app.world, id) {
+        return 0 - 1
+    }
+    return script_slot_index(app.scene.scripts, world_uid(app.world, id))
+}
+
+fn app_script_source(app: App) -> String {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return ""
+    }
+    return app.scene.scripts[at].source
+}
+
+// The template follows the scene kind: a tilemap body gets the arena script, a
+// 2D plate the XY wander, anything else the 3D bounce. Same idea as Godot's
+// node-specific script templates.
+fn app_script_template(app: App) -> String {
+    if app.scene.kind == 2 {
+        return script_template_tilemap()
+    }
+    if app.scene.kind == 1 {
+        return script_template_2d()
+    }
+    return script_template_3d()
+}
+
+fn app_script_kind(app: App) -> String {
+    if app.scene.kind == 2 {
+        return "tilemap"
+    }
+    if app.scene.kind == 1 {
+        return "2d"
+    }
+    return "3d"
+}
+
+fn app_attach_script(app: App) -> App {
+    if !has_selection(app) {
+        return app_set_notice(app, "Select an entity to attach a script")
+    }
+    let uid = world_uid(app.world, app.selected)
+    if uid.len() == 0 {
+        return app_set_notice(app, "Entity has no stable id · save the scene first")
+    }
+    var slots = app.scene.scripts
+    if script_slot_index(slots, uid) >= 0 {
+        return app_set_tab(app_set_notice(app, "Entity already has a script component"), 2)
+    }
+    let source = app_script_template(app)
+    let program = script_compile(source)
+    slots.push(ScriptSlot { uid: uid, source: source, program: program, state: script_state_new(program), started: false, note: "" })
+    var scene = app.scene
+    scene.scripts = slots
+    scene.dirty = true
+    var next = app_set_scene(app, scene)
+    let summary = "Attached ${app_script_kind(app)} NovaScript · ${script_line_count(source)} lines · Play runs it"
+    return app_set_tab(app_set_notice(next, summary), 2)
+}
+
+fn app_remove_script(app: App) -> App {
+    if !has_selection(app) {
+        return app_set_notice(app, "Select an entity to remove its script")
+    }
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app_set_notice(app, "Selected entity has no script component")
+    }
+    var slots = app.scene.scripts
+    var kept: List<ScriptSlot> = []
+    var i = 0
+    while i < slots.len() {
+        if i != at {
+            kept.push(slots[i])
+        }
+        i = i + 1
+    }
+    var scene = app.scene
+    scene.scripts = kept
+    scene.dirty = true
+    return app_set_notice(app_set_scene(app, scene), "Removed NovaScript component")
+}
+
+// Rewrites one slot's source and recompiles it. Authoring resets the runtime
+// state, because a recompile invalidates every static and every jump target.
+fn app_script_set(app: App, source: String) -> App {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return app
+    }
+    var slots = app.scene.scripts
+    var slot = slots[at]
+    slot.source = source
+    slot.program = script_compile(source)
+    slot.state = script_state_new(slot.program)
+    slot.started = false
+    slot.note = ""
+    slots[at] = slot
+    var scene = app.scene
+    scene.scripts = slots
+    scene.dirty = true
+    return app_set_scene(app, scene)
+}
+
+fn app_script_type(app: App, text: String) -> App {
+    if text.len() == 0 {
+        return app
+    }
+    return app_script_set(app, app_script_source(app) + text)
+}
+
+fn app_script_newline(app: App) -> App {
+    return app_script_set(app, app_script_source(app) + "\n")
+}
+
+fn app_script_backspace(app: App) -> App {
+    let source = app_script_source(app)
+    if source.len() == 0 {
+        return app
+    }
+    let chars = source.chars()
+    var kept = ""
+    var i = 0
+    while i < chars.len() - 1 {
+        kept = kept + chars[i]
+        i = i + 1
+    }
+    return app_script_set(app, kept)
+}
+
+fn app_save_scripts(app: App) -> List<SceneScript> {
+    var out: List<SceneScript> = []
+    var i = 0
+    while i < app.scene.scripts.len() {
+        let slot = app.scene.scripts[i]
+        if slot.source.len() > 0 {
+            out.push(SceneScript { uid: slot.uid, source: slot.source })
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn app_load_scripts(app: App, loaded: List<SceneScript>) -> List<ScriptSlot> {
+    var slots: List<ScriptSlot> = []
+    var i = 0
+    while i < loaded.len() {
+        let program = script_compile(loaded[i].source)
+        slots.push(ScriptSlot { uid: loaded[i].uid, source: loaded[i].source, program: program, state: script_state_new(program), started: false, note: "" })
+        i = i + 1
+    }
+    return slots
+}
+
+fn app_script_slot_count(app: App) -> Int {
+    return app.scene.scripts.len()
+}
+
+fn app_script_program_ok(app: App) -> Bool {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return false
+    }
+    return app.scene.scripts[at].program.ok
+}
+
+fn app_script_error(app: App) -> String {
+    let at = app_script_index(app, app.selected)
+    if at < 0 {
+        return ""
+    }
+    return app.scene.scripts[at].program.error
+}
+
+// One fixed step: the World ticks, then every script component runs `on start`
+// once and `on tick` every step. Scripts write through the World setters, so a
+// script can move a body but never corrupt a component column.
+fn app_tick(app: App) -> App {
+    var world = world_tick(app.world, fx_ratio(1, 60))
+    var slots = app.scene.scripts
+    var log = app.scene.script_log
+    var i = 0
+    while i < slots.len() {
+        var slot = slots[i]
+        if slot.program.ok {
+            let id = world_find_uid(world, slot.uid)
+            if entity_is_none(id) {
+                slot.note = "entity is gone · script skipped"
+            } else {
+                if !slot.started {
+                    let began = script_run(slot.program, slot.state, world, id, 1)
+                    world = began.world
+                    slot.state = began.state
+                    slot.started = true
+                    if !began.ok {
+                        slot.note = began.error
+                        log = began.error
+                    }
+                }
+                let ran = script_run(slot.program, slot.state, world, id, 2)
+                world = ran.world
+                slot.state = ran.state
+                if !ran.ok {
+                    slot.note = ran.error
+                    log = ran.error
+                } else if ran.log.len() > 0 {
+                    slot.note = ran.log
+                    log = ran.log
+                }
+            }
+        } else {
+            slot.note = slot.program.error
+            log = slot.program.error
+        }
+        slots[i] = slot
+        i = i + 1
+    }
+    var scene = app.scene
+    scene.scripts = slots
+    scene.script_log = log
+    let next = app_set_scene(app, scene)
+    return app_set_world(next, world)
 }
 
 fn app_set_menu(app: App, menu: Int) -> App {
@@ -599,11 +1194,25 @@ fn app_quit(app: App) -> App {
         history: app.history,
         history_at: app.history_at,
         panels: app.panels,
+        scene: app.scene,
         tool: app.tool,
+        docs: app.docs,
+        active: app.active,
     }
 }
 
 // ---------- demo world ----------
+
+// 50 degrees in Q16.16 radians: the field of view the shell rendered before the
+// camera component existed, so earlier captures stay comparable.
+fn demo_camera_fov() -> Int {
+    return fx_mul(fx(50), fx_div(fx_pi(), fx(180)))
+}
+
+// New cameras use Unity's 60 degree default. The demo camera keeps 50.
+fn new_camera_fov() -> Int {
+    return fx_mul(fx(60), fx_div(fx_pi(), fx(180)))
+}
 
 fn demo_world() -> World {
     var world = world_new(0)
@@ -640,14 +1249,15 @@ fn demo_world() -> World {
     world = world_set_position(world, pedestal.id, vec3(fx_ratio(11, 5), fx_ratio(2, 5), fx_ratio(8, 5)))
     world = world_set_scale(world, pedestal.id, vec3(fx_ratio(8, 5), fx_ratio(2, 5), fx_ratio(8, 5)))
 
-    // Game mode looks through this entity. The -12 degree pitch aims at the
-    // player from eye height; editing the camera in the inspector changes the
-    // Game view without a separate camera component or runtime API.
+    // Game mode looks through this entity's camera component. The -12 degree
+    // pitch aims at the player from eye height; editing the transform or the
+    // component changes the Game view, and both are ordinary World data.
     let camera = world_spawn(world, 6)
     world = camera.world
     world = world_set_position(world, camera.id, vec3(0, fx_ratio(13, 5), fx_ratio(15, 2)))
     world = world_set_rotation(world, camera.id, quat_axis_angle(vec3(fx(1), 0, 0), radians(0 - 12)))
     world = world_set_scale(world, camera.id, vec3(fx_ratio(1, 2), fx_ratio(1, 2), fx_ratio(1, 2)))
+    world = world_set_camera(world, camera.id, demo_camera_fov())
 
     return world
 }
@@ -690,6 +1300,85 @@ fn next_live(world: World, id: EntityId) -> EntityId {
 
 fn has_selection(app: App) -> Bool {
     return !entity_is_none(app.selected) && world_has(app.world, app.selected)
+}
+
+// ---------- selection ----------
+
+// The primary selection drives the inspector and the gizmo; the picks are the
+// rest of the group. Only live handles survive, so a stale pick can never
+// transform a recycled slot.
+fn selection_entities(app: App) -> List<EntityId> {
+    var out: List<EntityId> = []
+    if has_selection(app) {
+        out.push(app.selected)
+    }
+    for id in app.tool.picks {
+        if world_has(app.world, id) && !entity_eq(id, app.selected) {
+            out.push(id)
+        }
+    }
+    return out
+}
+
+fn selection_count(app: App) -> Int {
+    return selection_entities(app).len()
+}
+
+fn selection_has(app: App, id: EntityId) -> Bool {
+    for picked in selection_entities(app) {
+        if entity_eq(picked, id) {
+            return true
+        }
+    }
+    return false
+}
+
+fn selection_clear(app: App) -> App {
+    var tool = app.tool
+    var none: List<EntityId> = []
+    tool.picks = none
+    return app_set_tool(app, tool)
+}
+
+// ⇧-click adds or removes one entity. Toggling the primary promotes the first
+// pick, so the group never loses its anchor while it still has members.
+fn selection_toggle(app: App, id: EntityId) -> App {
+    if entity_is_none(id) || !world_has(app.world, id) {
+        return app
+    }
+    if entity_eq(id, app.selected) {
+        let rest = selection_entities(app)
+        if rest.len() <= 1 {
+            return app
+        }
+        var picks: List<EntityId> = []
+        var i = 1
+        while i < rest.len() {
+            picks.push(rest[i])
+            i = i + 1
+        }
+        var next = app_set_selected(app, rest[1])
+        var tool = next.tool
+        tool.picks = picks
+        next = app_set_tool(next, tool)
+        return app_set_notice(next, "${selection_count(next)} entities selected · ⇧click adds or removes")
+    }
+    var picks: List<EntityId> = []
+    var removed = false
+    for picked in app.tool.picks {
+        if entity_eq(picked, id) {
+            removed = true
+        } else {
+            picks.push(picked)
+        }
+    }
+    if !removed {
+        picks.push(id)
+    }
+    var tool = app.tool
+    tool.picks = picks
+    let next = app_set_tool(app, tool)
+    return app_set_notice(next, "${selection_count(next)} entities selected · ⇧click adds or removes")
 }
 
 fn tool_mode_name(mode: Int) -> String {
@@ -763,6 +1452,30 @@ fn tool_toggle_snap(app: App) -> App {
     return app_set_notice(app_set_tool(app, tool), notice)
 }
 
+fn tool_toggle_space(app: App) -> App {
+    var tool = app.tool
+    tool.space = 1 - tool.space
+    var notice = "World space · gizmo stays axis aligned"
+    if tool.space == 1 {
+        notice = "Local space · gizmo follows the entity rotation"
+    }
+    return app_set_notice(app_set_tool(app, tool), notice)
+}
+
+// 2D and 3D are two workspaces over one World: same entities, same inspector,
+// same history. Only the projection, the grid and the move plane change.
+fn tool_toggle_dim(app: App) -> App {
+    var tool = app.tool
+    tool.dim = 1 - tool.dim
+    tool.drag = false
+    tool.drag_axis = 0 - 1
+    var notice = "3D workspace · perspective · Move drags X/Z"
+    if tool.dim == 1 {
+        notice = "2D workspace · orthographic · Move drags X/Y"
+    }
+    return app_set_notice(app_set_tool(app, tool), notice)
+}
+
 fn tool_toggle_grid(app: App) -> App {
     var tool = app.tool
     tool.grid = !tool.grid
@@ -822,6 +1535,21 @@ fn camera_pan(camera: CameraState, dx: Int, dy: Int) -> CameraState {
     return CameraState { eye: v3_add(camera.eye, move), target: v3_add(camera.target, move), fov: camera.fov }
 }
 
+// Panning the 2D view moves one pixel per pixel of drag, so the world stays
+// under the cursor. Zoom reuses the 3D distance clamp, which becomes the
+// orthographic half-height.
+fn camera_pan_2d(camera: CameraState, dx: Int, dy: Int, view_h: Int) -> CameraState {
+    if view_h <= 0 {
+        return camera
+    }
+    let offset = v3_sub(camera.eye, camera.target)
+    let distance = v3_len(offset)
+    let half_h = fx_clamp(fx_mul(distance, fx_ratio(2, 5)), fx_ratio(1, 2), fx(24))
+    let per_pixel = fx_div(fx_mul(half_h, fx(2)), fx(view_h))
+    let move = vec3(fx_mul(fx(dx), per_pixel), 0 - fx_mul(fx(dy), per_pixel), 0)
+    return CameraState { eye: v3_add(camera.eye, move), target: v3_add(camera.target, move), fov: camera.fov }
+}
+
 fn camera_zoom(camera: CameraState, scroll: Int) -> CameraState {
     if scroll == 0 {
         return camera
@@ -836,6 +1564,96 @@ fn camera_zoom(camera: CameraState, scroll: Int) -> CameraState {
         target: camera.target,
         fov: camera.fov,
     }
+}
+
+// Focus-selected keeps the current viewing direction and distance and puts the
+// target on the entity, like Unity's F. Presets keep the distance and swap only
+// the direction, so a zoomed-in camera stays zoomed in.
+fn camera_focus(camera: CameraState, point: Vec3) -> CameraState {
+    let offset = v3_sub(camera.eye, camera.target)
+    let distance = fx_clamp(v3_len(offset), fx_ratio(5, 2), fx(40))
+    let direction = v3_normalize(offset)
+    return CameraState { eye: v3_add(point, v3_scale(direction, distance)), target: point, fov: camera.fov }
+}
+
+fn camera_preset_name(preset: Int) -> String {
+    if preset == 1 {
+        return "Front"
+    }
+    if preset == 2 {
+        return "Top"
+    }
+    if preset == 3 {
+        return "Right"
+    }
+    return "Perspective"
+}
+
+fn camera_preset(camera: CameraState, preset: Int) -> CameraState {
+    let distance = fx_clamp(v3_len(v3_sub(camera.eye, camera.target)), fx_ratio(5, 2), fx(40))
+    var direction = v3_normalize(vec3(fx(6), fx_ratio(7, 2), fx(8)))
+    if preset == 1 {
+        direction = vec3(0, 0, fx(1))
+    }
+    if preset == 2 {
+        direction = vec3(0, fx(1), 0)
+    }
+    if preset == 3 {
+        direction = vec3(fx(1), 0, 0)
+    }
+    return CameraState { eye: v3_add(camera.target, v3_scale(direction, distance)), target: camera.target, fov: camera.fov }
+}
+
+fn tool_focus_selected(app: App) -> App {
+    if !has_selection(app) {
+        return app_set_notice(app, "Focus needs a selection")
+    }
+    let point = world_position(app.world, app.selected)
+    var tool = app.tool
+    if tool.dim == 1 {
+        let target = vec3(point.x, point.y, tool.camera_2d.target.z)
+        tool.camera_2d = camera_focus(tool.camera_2d, target)
+        return app_set_notice(app_set_tool(app, tool), "Focused ${entity_name(app.world, app.selected)} · 2D view")
+    }
+    tool.camera = camera_focus(tool.camera, point)
+    return app_set_notice(app_set_tool(app, tool), "Focused ${entity_name(app.world, app.selected)} · F")
+}
+
+fn tool_camera_preset(app: App, preset: Int) -> App {
+    if app.tool.dim == 1 {
+        return app_set_notice(app, "Camera presets are for the 3D view · F focuses in 2D")
+    }
+    var tool = app.tool
+    tool.camera = camera_preset(tool.camera, preset)
+    return app_set_notice(app_set_tool(app, tool), "Camera · ${camera_preset_name(preset)} · scroll zooms")
+}
+
+// Arrow keys fly the editor camera in its own screen plane; PageUp/PageDown
+// dolly. Game owns its camera entity, so these keys do nothing in the Game tab.
+fn camera_key_nudge(app: App, dx: Int, dy: Int) -> App {
+    if app.tab != 0 {
+        return app
+    }
+    var tool = app.tool
+    if tool.dim == 1 {
+        tool.camera_2d = camera_pan_2d(tool.camera_2d, dx * 48, dy * 48, view_h(app.panels))
+    } else {
+        tool.camera = camera_pan(tool.camera, dx * 48, dy * 48)
+    }
+    return app_set_notice(app_set_tool(app, tool), "Scene camera · arrows fly · F focuses")
+}
+
+fn camera_key_zoom(app: App, delta: Int) -> App {
+    if app.tab != 0 {
+        return app
+    }
+    var tool = app.tool
+    if tool.dim == 1 {
+        tool.camera_2d = camera_zoom(tool.camera_2d, delta)
+    } else {
+        tool.camera = camera_zoom(tool.camera, delta)
+    }
+    return app_set_notice(app_set_tool(app, tool), "Scene camera · PageUp/PageDown dolly")
 }
 
 fn camera_drag_mode(tab: Int, button: Int, mods: Int) -> Int {
@@ -860,7 +1678,11 @@ fn camera_drag_mode(tab: Int, button: Int, mods: Int) -> Int {
 }
 
 fn camera_begin_drag(app: App, x: Int, y: Int, button: Int, mods: Int) -> App {
-    let mode = camera_drag_mode(app.tab, button, mods)
+    var mode = camera_drag_mode(app.tab, button, mods)
+    if app.tool.dim == 1 && app.tab == 0 {
+        // There is nothing to orbit in a straight-on orthographic view.
+        mode = 2
+    }
     if mode == 0 {
         return app
     }
@@ -871,6 +1693,9 @@ fn camera_begin_drag(app: App, x: Int, y: Int, button: Int, mods: Int) -> App {
     var notice = "Orbit camera · drag · scroll zooms"
     if mode == 2 {
         notice = "Pan camera · drag · scroll zooms"
+    }
+    if app.tool.dim == 1 {
+        notice = "2D view · drag pans · scroll zooms"
     }
     return app_set_notice(app_set_tool(app, tool), notice)
 }
@@ -885,7 +1710,9 @@ fn camera_update_drag(app: App, x: Int, y: Int) -> App {
         return app
     }
     var tool = app.tool
-    if tool.cam_drag == 2 {
+    if tool.dim == 1 {
+        tool.camera_2d = camera_pan_2d(tool.camera_2d, dx, dy, view_h(app.panels))
+    } else if tool.cam_drag == 2 {
         tool.camera = camera_pan(tool.camera, dx, dy)
     } else {
         tool.camera = camera_orbit(tool.camera, dx, dy)
@@ -901,6 +1728,9 @@ fn camera_finish_drag(app: App) -> App {
     }
     var tool = app.tool
     tool.cam_drag = 0
+    if tool.dim == 1 {
+        return app_set_notice(app_set_tool(app, tool), "2D camera · drag pans · scroll zooms")
+    }
     return app_set_notice(app_set_tool(app, tool), "Scene camera · RMB orbit · ⇧RMB pan · scroll zoom")
 }
 
@@ -912,14 +1742,196 @@ fn camera_scroll(app: App, x: Int, y: Int, delta: Int) -> App {
         return app
     }
     var tool = app.tool
+    if tool.dim == 1 {
+        tool.camera_2d = camera_zoom(tool.camera_2d, delta)
+        let span = v3_len(v3_sub(tool.camera_2d.eye, tool.camera_2d.target))
+        return app_set_notice(app_set_tool(app, tool), "2D view · ${fixed2(fx_mul(span, fx_ratio(4, 5)))} m tall")
+    }
     tool.camera = camera_zoom(tool.camera, delta)
     let distance = v3_len(v3_sub(tool.camera.eye, tool.camera.target))
     return app_set_notice(app_set_tool(app, tool), "Scene camera · ${fixed2(distance)} m")
 }
 
-fn tool_begin_drag(app: App, x: Int, y: Int) -> App {
+// ---------- gizmo handles ----------
+
+// A fixed pixel length keeps the handle grabbable in the perspective view and
+// in the orthographic 2D view, where one world unit maps to a different number
+// of pixels at every zoom level.
+fn gizmo_len() -> Int {
+    return 62
+}
+
+fn axis_unit(axis: Int) -> Vec3 {
+    if axis == 0 {
+        return vec3(fx(1), 0, 0)
+    }
+    if axis == 1 {
+        return vec3(0, fx(1), 0)
+    }
+    return vec3(0, 0, fx(1))
+}
+
+fn axis_letter(axis: Int) -> String {
+    if axis == 0 {
+        return "X"
+    }
+    if axis == 1 {
+        return "Y"
+    }
+    return "Z"
+}
+
+// Local space rotates the handle with the entity's own rotation; world space
+// keeps the axes aligned to the World basis.
+fn gizmo_axis_dir(app: App, axis: Int) -> Vec3 {
+    let unit = axis_unit(axis)
+    if app.tool.space == 1 && has_selection(app) {
+        return quat_rotate_vec3(world_rotation(app.world, app.selected), unit)
+    }
+    return unit
+}
+
+// The 2D workspace has no Z handle: it edits X and Y only.
+fn gizmo_axes(app: App) -> Int {
+    if app.tool.dim == 1 {
+        return 2
+    }
+    return 3
+}
+
+fn gizmo_origin(app: App) -> Vec3 {
+    if !has_selection(app) {
+        return v3_zero()
+    }
+    return world_position(app.world, app.selected)
+}
+
+fn gizmo_end(app: App, view: View3D, axis: Int) -> Vec3 {
+    let origin_world = gizmo_origin(app)
+    let origin = project(view, origin_world)
+    let tip = project(view, v3_add(origin_world, gizmo_axis_dir(app, axis)))
+    let dx = tip.x - origin.x
+    let dy = tip.y - origin.y
+    var adx = dx
+    if adx < 0 {
+        adx = 0 - adx
+    }
+    var ady = dy
+    if ady < 0 {
+        ady = 0 - ady
+    }
+    let span = fx_max(adx, ady)
+    if span < 4 {
+        return origin
+    }
+    return vec3(origin.x + dx * gizmo_len() / span, origin.y + dy * gizmo_len() / span, 0)
+}
+
+fn segment_distance_sq(px: Int, py: Int, ax: Int, ay: Int, bx: Int, by: Int) -> Int {
+    let vx = bx - ax
+    let vy = by - ay
+    let wx = px - ax
+    let wy = py - ay
+    let len = vx * vx + vy * vy
+    if len == 0 {
+        return wx * wx + wy * wy
+    }
+    var t = (wx * vx + wy * vy) * 1024 / len
+    if t < 0 {
+        t = 0
+    }
+    if t > 1024 {
+        t = 1024
+    }
+    let cx = ax + vx * t / 1024
+    let cy = ay + vy * t / 1024
+    let dx = px - cx
+    let dy = py - cy
+    return dx * dx + dy * dy
+}
+
+// Nearest handle within 11 px of the projected segment. Clicking the body of
+// the entity instead starts a free drag, exactly like 0.7.0.
+fn gizmo_axis_at(app: App, x: Int, y: Int) -> Int {
+    if app.tab != 0 || app.tool.mode == 0 || !has_selection(app) {
+        return 0 - 1
+    }
+    let view = view_for(app, centre_x(app.panels), view_y(), centre_w(app.panels), view_h(app.panels))
+    if !gui.inside(view.x, view.y, view.w, view.h, x, y) {
+        return 0 - 1
+    }
+    let origin = project(view, gizmo_origin(app))
+    var best = 0 - 1
+    var best_distance = 121
+    var axis = 0
+    let axes = gizmo_axes(app)
+    while axis < axes {
+        let end = gizmo_end(app, view, axis)
+        // Skip the first 14 px so a press on the entity body — including the
+        // centre that the free-drag tests use — stays a free drag.
+        let dead = 14
+        let sx = origin.x + (end.x - origin.x) * dead / gizmo_len()
+        let sy = origin.y + (end.y - origin.y) * dead / gizmo_len()
+        let distance = segment_distance_sq(x, y, sx, sy, end.x, end.y)
+        if distance < best_distance {
+            best_distance = distance
+            best = axis
+        }
+        axis = axis + 1
+    }
+    return best
+}
+
+fn draw_gizmo(app: App, view: View3D, theme: gui.Theme) {
+    if app.tab != 0 || app.tool.mode == 0 || !has_selection(app) {
+        return
+    }
+    let origin = project(view, gizmo_origin(app))
+    if !project_ok(origin) {
+        return
+    }
+    var axis = 0
+    let axes = gizmo_axes(app)
+    while axis < axes {
+        let end = gizmo_end(app, view, axis)
+        var colour = theme.red
+        if axis == 1 {
+            colour = theme.green
+        }
+        if axis == 2 {
+            colour = theme.blue
+        }
+        if app.tool.drag && app.tool.drag_axis == axis {
+            colour = theme.fg_bright
+        }
+        gui.line(origin.x, origin.y, end.x, end.y, colour)
+        gui.rect(end.x - 3, end.y - 3, 6, 6, colour)
+        gui.text(end.x + 6, end.y - 5, axis_letter(axis), 9, colour)
+        axis = axis + 1
+    }
+    gui.rect(origin.x - 3, origin.y - 3, 6, 6, theme.fg_bright)
+}
+
+// ---------- viewport drags ----------
+
+// Every drag snapshots the whole selection: ids, the field being edited, the
+// entity positions and the primary's start point. One delta is computed from
+// that snapshot and applied to every member, so a group stays rigid and undo
+// restores it in one step.
+fn tool_begin_group_drag(app: App, x: Int, y: Int) -> App {
     let field = tool_field(app.tool.mode)
     if field < 0 || !has_selection(app) {
+        return app
+    }
+    var group: List<EntityId> = []
+    var befores: List<EditValues> = []
+    var positions: List<Vec3> = []
+    for id in selection_entities(app) {
+        group.push(id)
+        befores.push(edit_values_for(app.world, id, field))
+        positions.push(world_position(app.world, id))
+    }
+    if group.len() == 0 {
         return app
     }
     var tool = app.tool
@@ -928,8 +1940,54 @@ fn tool_begin_drag(app: App, x: Int, y: Int) -> App {
     tool.drag_y = y
     tool.drag_entity = app.selected
     tool.drag_field = field
-    tool.drag_before = edit_values_for(app.world, app.selected, field)
-    return app_set_notice(app_set_tool(app, tool), "${tool_mode_name(tool.mode)} drag · release to apply · Esc cancels")
+    tool.drag_before = befores[0]
+    tool.drag_axis = 0 - 1
+    tool.drag_dir_x = 0
+    tool.drag_dir_y = 0
+    tool.drag_group = group
+    tool.drag_group_before = befores
+    tool.drag_positions = positions
+    tool.drag_origin = world_position(app.world, app.selected)
+    var notice = "${tool_mode_name(tool.mode)} drag · release to apply · Esc cancels"
+    if group.len() > 1 {
+        notice = "${tool_mode_name(tool.mode)} drag · ${group.len()} entities · Esc cancels"
+    }
+    return app_set_notice(app_set_tool(app, tool), notice)
+}
+
+fn tool_begin_drag(app: App, x: Int, y: Int) -> App {
+    return tool_begin_group_drag(app, x, y)
+}
+
+// Pressing a handle constrains the drag to that axis. The screen direction is
+// captured once, so the axis cannot drift while the entity moves under it.
+fn tool_begin_axis_drag(app: App, x: Int, y: Int, axis: Int) -> App {
+    let started = tool_begin_group_drag(app, x, y)
+    if !started.tool.drag {
+        return started
+    }
+    let view = view_for(started, centre_x(started.panels), view_y(), centre_w(started.panels), view_h(started.panels))
+    let origin = project(view, gizmo_origin(started))
+    let end = gizmo_end(started, view, axis)
+    let dx = end.x - origin.x
+    let dy = end.y - origin.y
+    var adx = dx
+    if adx < 0 {
+        adx = 0 - adx
+    }
+    var ady = dy
+    if ady < 0 {
+        ady = 0 - ady
+    }
+    let span = fx_max(adx, ady)
+    var tool = started.tool
+    tool.drag_axis = axis
+    if span > 0 {
+        tool.drag_dir_x = dx * 1024 / span
+        tool.drag_dir_y = dy * 1024 / span
+    }
+    let label = "${axis_letter(axis)} axis · ${tool_mode_name(tool.mode)} · release applies"
+    return app_set_notice(app_set_tool(started, tool), label)
 }
 
 fn tool_update_drag(app: App, x: Int, y: Int) -> App {
@@ -938,45 +1996,113 @@ fn tool_update_drag(app: App, x: Int, y: Int) -> App {
     }
     let dx = x - app.tool.drag_x
     let dy = y - app.tool.drag_y
-    let before = app.tool.drag_before
-    var values = before
-    if app.tool.drag_field == 0 {
-        var nx = before.x + fx_ratio(dx, 20)
-        var nz = before.z + fx_ratio(dy, 20)
-        if app.tool.snap {
-            nx = snap_fixed(nx, fx_ratio(1, 2))
-            nz = snap_fixed(nz, fx_ratio(1, 2))
-        }
-        values = EditValues { w: 0, x: nx, y: before.y, z: nz }
+    let field = app.tool.drag_field
+    let axis = app.tool.drag_axis
+    let origin = app.tool.drag_origin
+    var along = 0
+    if axis >= 0 {
+        along = (dx * app.tool.drag_dir_x + dy * app.tool.drag_dir_y) / 1024
     }
-    if app.tool.drag_field == 1 {
-        var degrees = dx * 2
+    var axis_dir = v3_zero()
+    if axis >= 0 {
+        axis_dir = gizmo_axis_dir(app, axis)
+    }
+    // Snapping moves the primary and every pick by the same amount instead of
+    // snapping each entity onto its own grid point.
+    var delta = v3_zero()
+    var degrees = 0
+    var factor = fx(1)
+    if field == 0 {
+        if axis >= 0 {
+            var amount = fx_ratio(along, 20)
+            if app.tool.snap {
+                amount = snap_fixed(amount, fx_ratio(1, 2))
+            }
+            delta = v3_scale(axis_dir, amount)
+        } else {
+            let before = app.tool.drag_group_before[0]
+            var nx = before.x + fx_ratio(dx, 20)
+            var ny = before.y
+            var nz = before.z
+            if app.tool.dim == 1 {
+                // Screen down is negative Y in the orthographic 2D view.
+                ny = before.y - fx_ratio(dy, 20)
+                if app.tool.snap {
+                    nx = snap_fixed(nx, fx_ratio(1, 2))
+                    ny = snap_fixed(ny, fx_ratio(1, 2))
+                }
+            } else {
+                nz = before.z + fx_ratio(dy, 20)
+                if app.tool.snap {
+                    nx = snap_fixed(nx, fx_ratio(1, 2))
+                    nz = snap_fixed(nz, fx_ratio(1, 2))
+                }
+            }
+            delta = vec3(nx - before.x, ny - before.y, nz - before.z)
+        }
+    }
+    if field == 1 {
+        degrees = dx * 2
+        if axis >= 0 {
+            degrees = along
+        }
         if app.tool.snap {
             degrees = snap_degrees(degrees)
         }
-        let delta = quat_axis_angle(vec3(0, fx(1), 0), radians(degrees))
-        let rotation = quat_mul(delta, Quat { w: before.w, x: before.x, y: before.y, z: before.z })
-        values = EditValues { w: rotation.w, x: rotation.x, y: rotation.y, z: rotation.z }
     }
-    if app.tool.drag_field == 2 {
-        let factor = fx_clamp(fx(1) + fx_ratio(dx, 120), fx_ratio(1, 10), fx(10))
-        var sx = fx_mul(before.x, factor)
-        var sy = fx_mul(before.y, factor)
-        var sz = fx_mul(before.z, factor)
-        if app.tool.snap {
-            sx = snap_fixed(sx, fx_ratio(1, 10))
-            sy = snap_fixed(sy, fx_ratio(1, 10))
-            sz = snap_fixed(sz, fx_ratio(1, 10))
-        }
-        values = EditValues {
-            w: 0,
-            x: fx_clamp(sx, fx_ratio(1, 10), fx(10)),
-            y: fx_clamp(sy, fx_ratio(1, 10), fx(10)),
-            z: fx_clamp(sz, fx_ratio(1, 10), fx(10)),
-        }
+    if field == 2 {
+        let base = if axis >= 0 { along } else { dx }
+        factor = fx_clamp(fx(1) + fx_ratio(base, 120), fx_ratio(1, 10), fx(10))
     }
-    let command = EditCommand { entity: app.tool.drag_entity, field: app.tool.drag_field, before: before, after: values }
-    return app_set_world(app, edit_apply(app.world, command, true))
+    var rotation_delta = quat_identity()
+    if field == 1 {
+        var turn_axis = vec3(0, fx(1), 0)
+        if axis >= 0 {
+            turn_axis = axis_dir
+        }
+        rotation_delta = quat_axis_angle(turn_axis, radians(degrees))
+    }
+    var world = app.world
+    var i = 0
+    while i < app.tool.drag_group.len() {
+        let id = app.tool.drag_group[i]
+        if world_has(world, id) {
+            let before = app.tool.drag_group_before[i]
+            let start = app.tool.drag_positions[i]
+            if field == 0 {
+                world = world_set_position(world, id, vec3(before.x + delta.x, before.y + delta.y, before.z + delta.z))
+            }
+            if field == 1 {
+                let rotation = quat_mul(rotation_delta, Quat { w: before.w, x: before.x, y: before.y, z: before.z })
+                let offset = v3_sub(start, origin)
+                let moved = v3_add(origin, quat_rotate_vec3(rotation_delta, offset))
+                world = world_set_rotation(world, id, rotation)
+                world = world_set_position(world, id, moved)
+            }
+            if field == 2 {
+                var sx = fx_mul(before.x, factor)
+                var sy = fx_mul(before.y, factor)
+                var sz = fx_mul(before.z, factor)
+                if app.tool.snap {
+                    sx = snap_fixed(sx, fx_ratio(1, 10))
+                    sy = snap_fixed(sy, fx_ratio(1, 10))
+                    sz = snap_fixed(sz, fx_ratio(1, 10))
+                }
+                world = world_set_scale(world, id, vec3(
+                    fx_clamp(sx, fx_ratio(1, 10), fx(10)),
+                    fx_clamp(sy, fx_ratio(1, 10), fx(10)),
+                    fx_clamp(sz, fx_ratio(1, 10), fx(10))))
+                // Scaling a group also spreads its members around the anchor;
+                // a single entity keeps its own position.
+                if !entity_eq(id, app.tool.drag_entity) {
+                    let offset = v3_sub(start, origin)
+                    world = world_set_position(world, id, v3_add(origin, v3_scale(offset, factor)))
+                }
+            }
+        }
+        i = i + 1
+    }
+    return app_set_world(app, world)
 }
 
 fn tool_finish_drag(app: App) -> App {
@@ -985,16 +2111,33 @@ fn tool_finish_drag(app: App) -> App {
     }
     var tool = app.tool
     tool.drag = false
-    if !world_has(app.world, tool.drag_entity) {
-        return app_set_tool(app, tool)
+    tool.drag_axis = 0 - 1
+    var entries: List<EditCommand> = []
+    var i = 0
+    while i < tool.drag_group.len() {
+        let id = tool.drag_group[i]
+        if world_has(app.world, id) {
+            let after = edit_values_for(app.world, id, tool.drag_field)
+            if !edit_values_equal(tool.drag_group_before[i], after) {
+                entries.push(EditCommand { entity: id, field: tool.drag_field, before: tool.drag_group_before[i], after: after })
+            }
+        }
+        i = i + 1
     }
-    let after = edit_values_for(app.world, tool.drag_entity, tool.drag_field)
-    if edit_values_equal(tool.drag_before, after) {
+    var empty_ids: List<EntityId> = []
+    var empty_values: List<EditValues> = []
+    var empty_positions: List<Vec3> = []
+    tool.drag_group = empty_ids
+    tool.drag_group_before = empty_values
+    tool.drag_positions = empty_positions
+    if entries.len() == 0 {
         return app_set_notice(app_set_tool(app, tool), "No transform change")
     }
-    let command = EditCommand { entity: tool.drag_entity, field: tool.drag_field, before: tool.drag_before, after: after }
-    let history = history_record(app.history, app.history_at, command)
-    let notice = "Applied ${edit_field_name(tool.drag_field)} · ⌘Z undoes"
+    let history = history_record(app.history, app.history_at, EditBatch { entries: entries })
+    var notice = "Applied ${edit_field_name(tool.drag_field)} · ⌘Z undoes"
+    if entries.len() > 1 {
+        notice = "Applied ${edit_field_name(tool.drag_field)} to ${entries.len()} entities · ⌘Z undoes"
+    }
     return app_set_history(app_set_notice(app_set_tool(app, tool), notice), history, history.len())
 }
 
@@ -1007,20 +2150,419 @@ fn new_scene_world() -> World {
     return world
 }
 
+// The 2D workspace edits the same World type with an orthographic camera: a
+// paddle, a ball and six bricks drawn as flat plates over the XY grid. Tags 2/3
+// are the existing crate/player tags and 7 is the sprite tag, so the hierarchy,
+// inspector and history paths are exactly the ones the 3D demo uses. There is
+// deliberately no ground plate: it would fill the orthographic frame with one
+// giant checker face and hide the grid the workspace is built around.
+fn two_d_world(atlas: Atlas) -> World {
+    var world = world_new(0)
+
+    let paddle = world_spawn(world, 3)
+    world = paddle.world
+    world = world_set_position(world, paddle.id, vec3(0, fx_ratio(0 - 32, 10), 0))
+    world = world_set_scale(world, paddle.id, vec3(fx_ratio(26, 10), fx_ratio(5, 10), fx_ratio(12, 100)))
+    world = world_set_collider(world, paddle.id, 2, 100)
+
+    let ball = world_spawn(world, 7)
+    world = ball.world
+    world = world_set_position(world, ball.id, vec3(0, fx_ratio(0 - 16, 10), 0))
+    world = world_set_scale(world, ball.id, vec3(fx_ratio(45, 100), fx_ratio(45, 100), fx_ratio(12, 100)))
+    world = world_set_velocity(world, ball.id, vec3(fx_ratio(14, 10), fx_ratio(24, 10), 0))
+    world = world_set_collider(world, ball.id, 1, 100)
+
+    var row = 0
+    while row < 2 {
+        var col = 0
+        while col < 3 {
+            let brick = world_spawn(world, 2)
+            world = brick.world
+            world = world_set_position(world, brick.id, vec3(fx_ratio(col * 24 - 24, 10), fx_ratio(20 + row * 8, 10), 0))
+            world = world_set_scale(world, brick.id, vec3(fx(2), fx_ratio(5, 10), fx_ratio(12, 100)))
+            world = world_set_collider(world, brick.id, 2, 100)
+            col = col + 1
+        }
+        row = row + 1
+    }
+    return paint_scene_sprites(world, atlas)
+}
+
+// Maps the shared 2D demo tags (crate, player, sprite) to atlas cell names.
+// Entities without artwork keep sprite 0 and fall back to the atlas's first
+// cell, so a missing name never leaves an invisible plate.
+fn paint_scene_sprites(world: World, atlas: Atlas) -> World {
+    if !atlas.ok {
+        return world
+    }
+    let crate = atlas_cell(atlas, "crate")
+    let paddle = atlas_cell(atlas, "paddle")
+    let brick = atlas_cell(atlas, "brick")
+    let ball = atlas_cell(atlas, "ball")
+    var next = world
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] {
+            let id = EntityId { index: i, generation: world.pool.generations[i] }
+            let tag = world_tag(world, id)
+            if tag == 1 && crate >= 0 {
+                next = world_set_sprite(next, id, crate)
+            }
+            if tag == 2 && brick >= 0 {
+                next = world_set_sprite(next, id, brick)
+            }
+            if tag == 3 && paddle >= 0 {
+                next = world_set_sprite(next, id, paddle)
+            }
+            if tag == 7 && ball >= 0 {
+                next = world_set_sprite(next, id, ball)
+            }
+        }
+        i = i + 1
+    }
+    return next
+}
+
+fn app_scene_kind(app: App, kind: Int) -> App {
+    var scene = app.scene
+    scene.kind = kind
+    return app_set_scene(app, scene)
+}
+
+// The blank document inherits the workspace the editor is in, so New Scene in
+// the 2D workspace starts a 2D scene and its template is the 2D one.
+fn app_workspace_kind(app: App) -> Int {
+    if app.tool.dim == 1 {
+        return 1
+    }
+    return 0
+}
+
 fn new_scene(app: App) -> App {
+    return new_scene_in(app_open_blank_doc(app))
+}
+
+fn new_scene_in(app: App) -> App {
     let world = new_scene_world()
     var next = app_set_selected(app_set_world(app, world), first_live(world))
     next = app_clear_history(next)
     next = tool_set_mode(next, 0)
-    return app_set_notice(next, "New Scene · use GameObject > Create Cube or Add")
+    var tool = next.tool
+    tool.dim = 0
+    next = app_set_tool(next, tool)
+    return app_scene_named(app_set_notice(next, "New Scene · use GameObject > Create Cube or Add"), "Untitled")
+}
+
+fn new_2d_scene(app: App) -> App {
+    return app_scene_kind(new_2d_scene_in(app_open_blank_doc(app)), 1)
+}
+
+fn new_2d_scene_in(app: App) -> App {
+    let world = two_d_world(app.scene.atlas)
+    var tool = app.tool
+    tool.dim = 1
+    tool.drag = false
+    tool.drag_axis = 0 - 1
+    var none: List<EntityId> = []
+    tool.picks = none
+    var next = app_set_tool(app, tool)
+    next = app_set_world(next, world)
+    next = app_set_selected(next, find_tag(world, 3))
+    next = app_clear_history(next)
+    next = tool_set_mode(next, 1)
+    return app_scene_named(app_set_notice(next, "New 2D Scene · orthographic · Move drags X/Y"), "2D Scene")
+}
+
+// A tilemap scene is built from the same `nova-tiles 1` asset the engine tests
+// use. NOVA_TILEMAP points the studio at a file; without it the built-in arena
+// is the source. The ball spawn gets a kick so Play immediately exercises the
+// dynamic collider against the static tiles.
+fn new_tilemap_scene(app: App) -> App {
+    return app_scene_kind(new_tilemap_scene_in(app_open_blank_doc(app)), 2)
+}
+
+fn new_tilemap_scene_in(app: App) -> App {
+    var map = tilemap_arena()
+    let path = gui.env("NOVA_TILEMAP")
+    if path.len() > 0 {
+        map = tilemap_parse(gui.read(path))
+    }
+    if !map.ok {
+        return app_set_notice(app, "Tilemap failed · ${map.error}")
+    }
+    let built = tilemap_build(map, world_new(0))
+    var world = built.world
+    var selected = first_live(world)
+    if built.spawns.len() > 0 {
+        selected = built.spawns[0]
+        world = world_set_velocity(world, selected, vec3(fx_ratio(11, 10), fx_ratio(19, 10), 0))
+    }
+    world = paint_scene_sprites(world, app.scene.atlas)
+    var tool = app.tool
+    tool.dim = 1
+    tool.drag = false
+    tool.drag_axis = 0 - 1
+    var none: List<EntityId> = []
+    tool.picks = none
+    tool.camera_2d = CameraState { eye: vec3(0, 0, fx(10)), target: vec3(0, 0, 0), fov: radians(42) }
+    var next = app_set_tool(app, tool)
+    next = app_set_world(next, world)
+    next = app_set_selected(next, selected)
+    next = app_clear_history(next)
+    next = tool_set_mode(next, 0)
+    let summary = "Tilemap Scene · ${map.width}x${map.height} · ${built.solids} solid tiles · Play to simulate"
+    return app_scene_named(app_set_notice(next, summary), "Tilemap Scene")
+}
+
+// A document id derived from the path it is saved to. It is the seed for new
+// entity ids, so two documents spawn disjoint streams and the same document is
+// reproducible. A file that already carries an id keeps it across Save As.
+fn scene_id_from_path(path: String) -> String {
+    return uuid_new(uuid_hash(path), 7)
+}
+
+// Codes for the destructive command waiting on the confirmation modal.
+fn confirm_new_scene() -> Int {
+    return 1
+}
+
+fn confirm_new_2d() -> Int {
+    return 2
+}
+
+fn confirm_open() -> Int {
+    return 3
+}
+
+fn confirm_reset_demo() -> Int {
+    return 4
+}
+
+fn confirm_tilemap() -> Int {
+    return 5
+}
+
+fn app_set_confirm(app: App, confirm: Int) -> App {
+    var scene = app.scene
+    scene.confirm = confirm
+    return app_set_scene(app, scene)
+}
+
+// Runs a guarded command with the modal cleared. Dirty state is untouched: the
+// command itself either replaces the document (and marks it dirty) or opens one
+// (and clears the flag).
+fn scene_replace_action(app: App, action: Int) -> App {
+    var next = app_set_confirm(app, 0)
+    if action == confirm_new_scene() {
+        return new_scene(next)
+    }
+    if action == confirm_new_2d() {
+        return new_2d_scene(next)
+    }
+    if action == confirm_open() {
+        return open_scene(next)
+    }
+    if action == confirm_reset_demo() {
+        return reset_demo(next)
+    }
+    if action == confirm_tilemap() {
+        return new_tilemap_scene(next)
+    }
+    return next
+}
+
+// New, Open, Reset Demo and Create Tilemap Scene replace authored work, so they
+// stop at a Save / Discard / Cancel modal while the scene is dirty.
+fn request_replace(app: App, action: Int) -> App {
+    if app.scene.dirty {
+        let prompt = app_set_confirm(app, action)
+        return app_set_notice(prompt, "Unsaved changes · Save, Discard or Cancel")
+    }
+    return scene_replace_action(app, action)
+}
+
+// choice: 0 Save & Continue, 1 Discard, 2 Cancel.
+fn confirm_choice(app: App, choice: Int) -> App {
+    let action = app.scene.confirm
+    if action == 0 {
+        return app
+    }
+    if choice == 2 {
+        return app_set_notice(app_set_confirm(app, 0), "Cancelled · unsaved changes kept")
+    }
+    // A tab close carries 10 + index; everything below 10 is a document
+    // replacement action from an older flow.
+    if is_close_confirm(action) {
+        let index = confirm_close_index(action)
+        var closing = app
+        if choice == 0 {
+            closing = save_scene(app)
+            if closing.scene.dirty {
+                return closing
+            }
+        }
+        return close_doc(app_set_confirm(closing, 0), index)
+    }
+    var next = app
+    if choice == 0 {
+        next = save_scene(app)
+        if next.scene.dirty {
+            // The write failed; keep the document and the modal so the user can
+            // choose Discard or Cancel instead of silently losing work.
+            return next
+        }
+    }
+    return scene_replace_action(next, action)
+}
+
+fn confirm_env(app: App) -> App {
+    if app.scene.confirm == 0 {
+        return app
+    }
+    let choice = gui.env("NOVA_SCENE_CONFIRM")
+    if choice == "save" {
+        return confirm_choice(app, 0)
+    }
+    if choice == "discard" {
+        return confirm_choice(app, 1)
+    }
+    if choice == "cancel" {
+        return confirm_choice(app, 2)
+    }
+    return app
+}
+
+// Save and Open both use the engine's text format. The editor owns the path and
+// the file I/O; scene_file.nova stays a pure String-in/String-out module.
+fn save_scene(app: App) -> App {
+    var scene = app.scene
+    if scene.id.len() == 0 {
+        scene.id = scene_id_from_path(scene.path)
+    }
+    ensure_parent_dir(scene.path)
+    let scripts = app_save_scripts(app)
+    let text = scene_write(app.world, scene.id, scene.atlas_path, scripts)
+    if !gui.write(scene.path, text) {
+        return app_set_notice(app, "Could not write ${scene.path}")
+    }
+    scene.name = scene_name_from_path(scene.path)
+    scene.confirm = 0
+    scene.dirty = false
+    let saved = "Saved ${scene.name} · ${world_live_count(app.world)} entities · ${scripts.len()} scripts · ${scene.id}"
+    return app_set_notice(app_set_scene(app, scene), saved)
+}
+
+fn open_scene(app: App) -> App {
+    // Carry the current selection's stable id into the new tab: reopening the
+    // same file (or a saved copy) lands on the same entity. A different file
+    // simply has no such id and falls back to its first entity.
+    let previous = world_uid(app.world, app.selected)
+    return open_scene_in(app_open_blank_doc(app), previous)
+}
+
+fn open_scene_in(app: App, previous_uid: String) -> App {
+    let loaded = scene_read(gui.read(app.scene.path))
+    if !loaded.ok {
+        return app_set_notice(app, "Open failed · ${loaded.error}")
+    }
+    // A version 1-3 file has no document id yet; it adopts the path-derived id.
+    // Version 4 files keep theirs, and new ids in the loaded world mix it.
+    var scene_id = loaded.id
+    if scene_id.len() == 0 {
+        scene_id = scene_id_from_path(app.scene.path)
+    }
+    let world = world_set_uid_seed(loaded.world, uuid_hash(scene_id))
+    // The scene owns its sprite sheet: Open loads the atlas the file names
+    // instead of keeping whatever the editor happened to have open.
+    var atlas = app.scene.atlas
+    var atlas_path = app.scene.atlas_path
+    var atlas_note = ""
+    if loaded.atlas != app.scene.atlas_path {
+        if loaded.atlas.len() == 0 {
+            atlas = atlas_builtin()
+            atlas_path = ""
+        } else {
+            let parsed = atlas_parse(gui.read(loaded.atlas))
+            if parsed.ok {
+                atlas = parsed
+                atlas_path = loaded.atlas
+            } else {
+                atlas_note = " · atlas ${loaded.atlas} rejected"
+            }
+        }
+    }
+    // Prefer the entity the previous tab had selected, matched by stable id so
+    // a repacked file still resolves; otherwise fall back to the first slot.
+    var selected = world_find_uid(world, previous_uid)
+    if entity_is_none(selected) {
+        selected = first_live(world)
+    }
+    if world_has(world, app.selected) {
+        selected = app.selected
+    }
+    var next = app_set_selected(app_set_world(app, world), selected)
+    // A scene whose entities carry 2D colliders is a 2D scene, so Open puts the
+    // centre view back in the orthographic workspace instead of the 3D camera.
+    // Its authored kind starts as 2D and stays 2D unless it is re-saved as a
+    // tilemap scene.
+    if world_collider_count(world) > 0 {
+        var tool = next.tool
+        tool.dim = 1
+        tool.drag = false
+        tool.drag_axis = 0 - 1
+        next = app_set_tool(next, tool)
+        next = app_scene_kind(next, 1)
+    }
+    next = app_clear_history(next)
+    var scene = next.scene
+    scene.name = scene_name_from_path(scene.path)
+    scene.id = scene_id
+    scene.atlas = atlas
+    scene.atlas_path = atlas_path
+    scene.confirm = 0
+    scene.dirty = false
+    scene.scripts = app_load_scripts(next, loaded.scripts)
+    scene.script_log = ""
+    var sheet = "builtin"
+    if atlas_path.len() > 0 {
+        sheet = atlas_path
+    }
+    let opened = "Opened ${scene.name} · ${loaded.entities} entities · ${loaded.scripts.len()} scripts · atlas ${sheet}${atlas_note}"
+    return app_set_notice(app_set_scene(next, scene), opened)
+}
+
+fn add_camera_component(app: App) -> App {
+    if !has_selection(app) {
+        return app_set_notice(app, "Select an entity to add a camera")
+    }
+    let world = world_set_camera(app.world, app.selected, new_camera_fov())
+    return app_set_notice(app_set_world(app, world), "Added Camera component · 60° fov · Game renders through it")
+}
+
+fn remove_camera_component(app: App) -> App {
+    if !has_selection(app) {
+        return app_set_notice(app, "Select an entity to remove its camera")
+    }
+    if !world_has_camera(app.world, app.selected) {
+        return app_set_notice(app, "Selected entity has no camera component")
+    }
+    let world = world_clear_camera(app.world, app.selected)
+    return app_set_notice(app_set_world(app, world), "Removed Camera component")
 }
 
 fn reset_demo(app: App) -> App {
+    return reset_demo_in(app_open_blank_doc(app))
+}
+
+fn reset_demo_in(app: App) -> App {
     let world = demo_world()
     var next = app_set_selected(app_set_world(app, world), find_tag(world, 3))
     next = app_clear_history(next)
     next = tool_set_mode(next, 0)
-    return app_set_notice(next, "Demo Scene reset")
+    var tool = next.tool
+    tool.dim = 0
+    next = app_set_tool(next, tool)
+    return app_scene_named(app_set_notice(next, "Demo Scene reset"), "Demo Scene")
 }
 
 fn create_cube(app: App) -> App {
@@ -1034,16 +2576,32 @@ fn create_cube(app: App) -> App {
     return app_set_notice(next, "Created Cube · drag to move · ⌘Z undoes")
 }
 
+fn create_sprite(app: App) -> App {
+    let spawned = world_spawn(app.world, 7)
+    var world = spawned.world
+    world = world_set_position(world, spawned.id, vec3(0, 0, 0))
+    world = world_set_scale(world, spawned.id, vec3(fx_ratio(6, 10), fx_ratio(6, 10), fx_ratio(12, 100)))
+    let crate = atlas_cell(app.scene.atlas, "crate")
+    if crate >= 0 {
+        world = world_set_sprite(world, spawned.id, crate)
+    }
+    var next = app_set_selected(app_set_world(app, world), spawned.id)
+    next = app_clear_history(next)
+    next = tool_set_mode(next, 1)
+    return app_set_notice(next, "Created Sprite · 2D plate · drag to move")
+}
+
 fn create_camera(app: App) -> App {
     let spawned = world_spawn(app.world, 6)
     var world = spawned.world
     world = world_set_position(world, spawned.id, vec3(0, fx_ratio(13, 5), fx_ratio(15, 2)))
     world = world_set_rotation(world, spawned.id, quat_axis_angle(vec3(fx(1), 0, 0), radians(0 - 12)))
     world = world_set_scale(world, spawned.id, vec3(fx_ratio(1, 2), fx_ratio(1, 2), fx_ratio(1, 2)))
+    world = world_set_camera(world, spawned.id, new_camera_fov())
     var next = app_set_selected(app_set_world(app, world), spawned.id)
     next = app_clear_history(next)
     next = tool_set_mode(next, 1)
-    return app_set_notice(next, "Created Game Camera · Game renders through it")
+    return app_set_notice(next, "Created Game Camera · 60° component · Game renders through it")
 }
 
 fn duplicate_selected(app: App) -> App {
@@ -1059,6 +2617,9 @@ fn duplicate_selected(app: App) -> App {
     world = world_set_position(world, spawned.id, vec3(position.x + fx_ratio(3, 5), position.y, position.z))
     world = world_set_rotation(world, spawned.id, rotation)
     world = world_set_scale(world, spawned.id, scale)
+    if world_has_camera(app.world, app.selected) {
+        world = world_set_camera(world, spawned.id, world_camera_fov(app.world, app.selected))
+    }
     var next = app_set_selected(app_set_world(app, world), spawned.id)
     next = app_clear_history(next)
     next = tool_set_mode(next, 1)
@@ -1069,22 +2630,45 @@ fn delete_selected(app: App) -> App {
     if !has_selection(app) {
         return app_set_notice(app, "Select an entity to delete")
     }
+    let group = selection_entities(app)
     let name = entity_name(app.world, app.selected)
-    let world = world_despawn(app.world, app.selected)
+    var world = app.world
+    for id in group {
+        world = world_despawn(world, id)
+    }
     var next = app_set_selected(app_set_world(app, world), first_live(world))
     next = app_clear_history(next)
     next = tool_set_mode(next, 0)
-    return app_set_notice(next, "Deleted ${name}")
+    var notice = "Deleted ${name}"
+    if group.len() > 1 {
+        notice = "Deleted ${group.len()} entities"
+    }
+    return app_set_notice(next, notice)
 }
 
 fn menu_apply(app: App, menu: Int, item: Int) -> App {
     var next = app_set_menu(app, 0 - 1)
     if menu == 0 {
+        // Every scene opens as its own tab, so New and Open never replace
+        // authored work and never need a discard prompt. Only closing the
+        // active dirty tab asks.
         if item == 0 {
             return new_scene(next)
         }
         if item == 1 {
+            return new_2d_scene(next)
+        }
+        if item == 2 {
+            return save_scene(next)
+        }
+        if item == 3 {
+            return open_scene(next)
+        }
+        if item == 4 {
             return reset_demo(next)
+        }
+        if item == 5 {
+            return request_close(next, next.active)
         }
         return app_quit(next)
     }
@@ -1101,7 +2685,7 @@ fn menu_apply(app: App, menu: Int, item: Int) -> App {
         return delete_selected(next)
     }
     if menu == 2 {
-        return app_set_notice(next, "Asset pipeline is not implemented yet")
+        return new_tilemap_scene(next)
     }
     if menu == 3 {
         if item == 0 {
@@ -1111,14 +2695,41 @@ fn menu_apply(app: App, menu: Int, item: Int) -> App {
             return create_camera(next)
         }
         if item == 2 {
+            return create_sprite(next)
+        }
+        if item == 3 {
             return duplicate_selected(next)
         }
         return delete_selected(next)
     }
     if menu == 4 {
-        return app_set_notice(next, "No component types registered yet")
+        if item == 0 {
+            return tool_focus_selected(next)
+        }
+        if item == 1 {
+            return tool_camera_preset(next, 1)
+        }
+        if item == 2 {
+            return tool_camera_preset(next, 2)
+        }
+        if item == 3 {
+            return tool_camera_preset(next, 3)
+        }
+        return tool_camera_preset(next, 0)
     }
     if menu == 5 {
+        if item == 0 {
+            return add_camera_component(next)
+        }
+        if item == 1 {
+            return remove_camera_component(next)
+        }
+        if item == 2 {
+            return app_attach_script(next)
+        }
+        return app_remove_script(next)
+    }
+    if menu == 6 {
         if item == 0 {
             return panel_toggle(next, 0)
         }
@@ -1197,6 +2808,93 @@ fn bool_value(value: Bool) -> Int {
         return 1
     }
     return 0
+}
+
+fn default_scene_path() -> String {
+    let override = gui.env("NOVA_SCENE_FILE")
+    if override.len() > 0 {
+        return override
+    }
+    let home = gui.env("HOME")
+    if home.len() == 0 {
+        return "target/scene.nova"
+    }
+    return home + "/Library/Application Support/Nova Engine Studio/scene.nova"
+}
+
+fn scene_name_from_path(path: String) -> String {
+    let parts = path.split("/")
+    if parts.len() == 0 {
+        return path
+    }
+    let name = parts[parts.len() - 1]
+    if name.len() == 0 {
+        return "Scene"
+    }
+    return name
+}
+
+// The demo world has not been written anywhere yet, so it starts dirty and
+// keeps its demo name until the first Save adopts the file's name.
+fn default_scene_state() -> SceneState {
+    return SceneState {
+        path: default_scene_path(),
+        name: "Demo Scene",
+        dirty: true,
+        atlas: atlas_builtin(),
+        atlas_path: "",
+        id: "",
+        confirm: 0,
+        scripts: [],
+        script_log: "",
+        kind: 0,
+    }
+}
+
+// NOVA_SPRITES names a `nova-atlas 1` asset; a development run from this
+// example also finds assets/sprites.nova. Without either, the host's built-in
+// sheet keeps the installed app self-contained.
+fn load_atlas_path() -> String {
+    let override = gui.env("NOVA_SPRITES")
+    if override == "builtin" {
+        return ""
+    }
+    if override.len() > 0 {
+        return override
+    }
+    if gui.read("assets/sprites.nova").len() > 0 {
+        return "assets/sprites.nova"
+    }
+    return ""
+}
+
+// Resolves the sheet beside its atlas asset, so an atlas can live anywhere and
+// still reference its PNG by file name.
+fn atlas_sheet_path(atlas_path: String, image: String) -> String {
+    if atlas_path.len() == 0 {
+        return image
+    }
+    let parts = atlas_path.split("/")
+    var dir = ""
+    var i = 0
+    while i + 1 < parts.len() {
+        if i > 0 {
+            dir = dir + "/"
+        }
+        dir = dir + parts[i]
+        i = i + 1
+    }
+    if dir.len() == 0 {
+        return image
+    }
+    return dir + "/" + image
+}
+
+fn app_scene_named(app: App, name: String) -> App {
+    var scene = app.scene
+    scene.name = name
+    scene.dirty = true
+    return app_set_scene(app, scene)
 }
 
 fn default_layout_path() -> String {
@@ -1362,8 +3060,22 @@ fn edit_apply(world: World, command: EditCommand, after: Bool) -> World {
     return world
 }
 
-fn history_keep(history: List<EditCommand>, at: Int) -> List<EditCommand> {
-    var out: List<EditCommand> = []
+fn edit_apply_batch(world: World, batch: EditBatch, after: Bool) -> World {
+    var out = world
+    for entry in batch.entries {
+        out = edit_apply(out, entry, after)
+    }
+    return out
+}
+
+fn batch_of(command: EditCommand) -> EditBatch {
+    var entries: List<EditCommand> = []
+    entries.push(command)
+    return EditBatch { entries: entries }
+}
+
+fn history_keep(history: List<EditBatch>, at: Int) -> List<EditBatch> {
+    var out: List<EditBatch> = []
     var i = 0
     while i < at && i < history.len() {
         out.push(history[i])
@@ -1372,11 +3084,11 @@ fn history_keep(history: List<EditCommand>, at: Int) -> List<EditCommand> {
     return out
 }
 
-fn history_tail(history: List<EditCommand>) -> List<EditCommand> {
+fn history_tail(history: List<EditBatch>) -> List<EditBatch> {
     if history.len() <= 16 {
         return history
     }
-    var out: List<EditCommand> = []
+    var out: List<EditBatch> = []
     var i = history.len() - 16
     while i < history.len() {
         out.push(history[i])
@@ -1385,9 +3097,9 @@ fn history_tail(history: List<EditCommand>) -> List<EditCommand> {
     return out
 }
 
-fn history_record(history: List<EditCommand>, at: Int, command: EditCommand) -> List<EditCommand> {
+fn history_record(history: List<EditBatch>, at: Int, batch: EditBatch) -> List<EditBatch> {
     var out = history_keep(history, at)
-    out.push(command)
+    out.push(batch)
     return history_tail(out)
 }
 
@@ -1507,7 +3219,7 @@ fn edit_commit(app: App) -> App {
     }
     let command = EditCommand { entity: app.selected, field: app.edit_field, before: before, after: parsed.values }
     let world = edit_apply(app.world, command, true)
-    let history = history_record(app.history, app.history_at, command)
+    let history = history_record(app.history, app.history_at, batch_of(command))
     let notice = "Applied ${edit_field_name(command.field)} · ⌘Z undoes"
     return app_set_history(app_set_edit(app_set_world(app_set_notice(app, notice), world), 0 - 1, "", false), history, history.len())
 }
@@ -1516,9 +3228,9 @@ fn edit_undo(app: App) -> App {
     if app.history_at <= 0 {
         return app_set_notice(app, "Nothing to undo")
     }
-    let command = app.history[app.history_at - 1]
-    let world = edit_apply(app.world, command, false)
-    let notice = "Undo ${edit_field_name(command.field)} · ⇧⌘Z redoes"
+    let batch = app.history[app.history_at - 1]
+    let world = edit_apply_batch(app.world, batch, false)
+    let notice = "Undo ${edit_field_name(batch.entries[0].field)} · ⇧⌘Z redoes"
     return app_set_history(app_set_edit(app_set_world(app_set_notice(app, notice), world), 0 - 1, "", false), app.history, app.history_at - 1)
 }
 
@@ -1526,9 +3238,9 @@ fn edit_redo(app: App) -> App {
     if app.history_at >= app.history.len() {
         return app_set_notice(app, "Nothing to redo")
     }
-    let command = app.history[app.history_at]
-    let world = edit_apply(app.world, command, true)
-    let notice = "Redo ${edit_field_name(command.field)} · ⌘Z undoes"
+    let batch = app.history[app.history_at]
+    let world = edit_apply_batch(app.world, batch, true)
+    let notice = "Redo ${edit_field_name(batch.entries[0].field)} · ⌘Z undoes"
     return app_set_history(app_set_edit(app_set_world(app_set_notice(app, notice), world), 0 - 1, "", false), app.history, app.history_at + 1)
 }
 
@@ -1551,6 +3263,11 @@ fn edit_allowed_char(ch: String) -> Bool {
 }
 
 fn handle_text(app: App, text: String) -> App {
+    // The Script view owns typed text while it is the active view and no
+    // inspector field is open.
+    if app.tab == 2 && app.edit_field < 0 && text.len() > 0 {
+        return app_script_type(app, text)
+    }
     if app.edit_field < 0 || text.len() == 0 {
         return app
     }
@@ -1605,6 +3322,9 @@ fn tag_name(tag: Int) -> String {
     if tag == 6 {
         return "Game Camera"
     }
+    if tag == 7 {
+        return "Sprite"
+    }
     return "Entity"
 }
 
@@ -1638,6 +3358,9 @@ fn tag_colour(tag: Int, theme: gui.Theme) -> Int {
     if tag == 6 {
         return theme.purple
     }
+    if tag == 7 {
+        return theme.accent
+    }
     return theme.muted
 }
 
@@ -1650,11 +3373,12 @@ fn make_view(camera: CameraState, x: Int, y: Int, w: Int, h: Int) -> View3D {
     return View3D { x: x, y: y, w: w, h: h, vp: mat4_mul(projection, view) }
 }
 
-// Game mode uses the scene's camera entity. Position and rotation are ordinary
-// World components, so moving or rotating the Game Camera in the inspector is
-// immediately visible without a separate runtime camera API.
+// Game mode renders through the first entity that carries a camera component,
+// in pool-slot order. Position, rotation and field of view are ordinary World
+// data, so any entity can drive the view and removing the component falls back
+// to the editor camera instead of failing.
 fn make_game_view(app: App, x: Int, y: Int, w: Int, h: Int) -> View3D {
-    let camera = find_tag(app.world, 6)
+    let camera = world_first_camera(app.world)
     if entity_is_none(camera) || !world_has(app.world, camera) {
         return make_view(app.tool.camera, x, y, w, h)
     }
@@ -1664,12 +3388,36 @@ fn make_game_view(app: App, x: Int, y: Int, w: Int, h: Int) -> View3D {
     let up = quat_rotate_vec3(rotation, vec3(0, 65536, 0))
     let target = v3_add(eye, forward)
     let view = mat4_look_at(eye, target, up)
-    let fov = fx_mul(fx(50), fx_div(fx_pi(), fx(180)))
+    var fov = world_camera_fov(app.world, camera)
+    if fov <= 0 {
+        fov = new_camera_fov()
+    }
     let projection = mat4_perspective(fov, fx_ratio(w, h), fx_ratio(1, 10), fx(60))
     return View3D { x: x, y: y, w: w, h: h, vp: mat4_mul(projection, view) }
 }
 
+// A straight-on orthographic camera over the World's XY plane. Half-height
+// follows the editor camera distance, so the Scene camera's 2.5–40 m zoom range
+// becomes a 2–32 m tall 2D view. There is no perspective divide to hide depth,
+// so the plate entities keep their authored Z order.
+fn make_view_2d(camera: CameraState, x: Int, y: Int, w: Int, h: Int) -> View3D {
+    let offset = v3_sub(camera.eye, camera.target)
+    var distance = v3_len(offset)
+    if distance < fx_ratio(1, 2) {
+        distance = fx(10)
+    }
+    let half_h = fx_clamp(fx_mul(distance, fx_ratio(2, 5)), fx_ratio(1, 2), fx(24))
+    let half_w = fx_mul(half_h, fx_ratio(w, h))
+    let eye = vec3(camera.target.x, camera.target.y, camera.target.z + distance)
+    let view = mat4_look_at(eye, camera.target, vec3(0, fx(1), 0))
+    let projection = mat4_ortho(0 - half_w, half_w, 0 - half_h, half_h, fx_ratio(1, 10), fx(200))
+    return View3D { x: x, y: y, w: w, h: h, vp: mat4_mul(projection, view) }
+}
+
 fn view_for(app: App, x: Int, y: Int, w: Int, h: Int) -> View3D {
+    if app.tool.dim == 1 {
+        return make_view_2d(app.tool.camera_2d, x, y, w, h)
+    }
     if app.tab == 1 {
         return make_game_view(app, x, y, w, h)
     }
@@ -1689,6 +3437,29 @@ fn project_ok(point: Vec3) -> Bool {
 
 // ---------- Metal viewport ----------
 
+fn metal_add_cell(handle: Int, mvp: Mat4, uv: AtlasCell) -> Int {
+    return metal_scene_add_cell(handle,
+        mat4_get(mvp, 0, 0), mat4_get(mvp, 0, 1), mat4_get(mvp, 0, 2), mat4_get(mvp, 0, 3),
+        mat4_get(mvp, 1, 0), mat4_get(mvp, 1, 1), mat4_get(mvp, 1, 2), mat4_get(mvp, 1, 3),
+        mat4_get(mvp, 2, 0), mat4_get(mvp, 2, 1), mat4_get(mvp, 2, 2), mat4_get(mvp, 2, 3),
+        mat4_get(mvp, 3, 0), mat4_get(mvp, 3, 1), mat4_get(mvp, 3, 2), mat4_get(mvp, 3, 3),
+        uv.u0, uv.v0, uv.u1, uv.v1)
+}
+
+// The 2D workspace draws atlas cells from the scene's sheet; the 3D workspace
+// clears the scene slot and returns to the lit cube's checker texture.
+fn bind_scene_atlas(app: App, flat: Bool) -> Bool {
+    if !flat || !app.scene.atlas.ok {
+        metal_scene_texture_clear(app.metal)
+        return true
+    }
+    if app.scene.atlas.image == "builtin" {
+        return metal_scene_texture_sprites(app.metal) == 1
+    }
+    let sheet = atlas_sheet_path(app.scene.atlas_path, app.scene.atlas.image)
+    return metal_scene_texture(app.metal, sheet) == 1
+}
+
 fn metal_add_mvp(handle: Int, mvp: Mat4) -> Int {
     return metal_scene_add(handle,
         mat4_get(mvp, 0, 0), mat4_get(mvp, 0, 1), mat4_get(mvp, 0, 2), mat4_get(mvp, 0, 3),
@@ -1705,10 +3476,21 @@ fn metal_mesh_scale(scale: Vec3) -> Vec3 {
     return vec3(fx_mul(scale.x, unit), fx_mul(scale.y, unit), fx_mul(scale.z, unit))
 }
 
-fn metal_entity_mvp(world: World, id: EntityId, view: View3D) -> Mat4 {
+// The 2D quad mesh is 1.24 units wide; the cube is 1.3. A plate therefore needs
+// its own unit so a World scale of 1 renders one metre wide in both modes.
+fn metal_plate_scale(scale: Vec3) -> Vec3 {
+    let unit = fx_ratio(50, 62)
+    return vec3(fx_mul(scale.x, unit), fx_mul(scale.y, unit), fx_mul(scale.z, unit))
+}
+
+fn metal_entity_mvp(world: World, id: EntityId, view: View3D, flat: Bool) -> Mat4 {
+    var scale = metal_mesh_scale(world_scale(world, id))
+    if flat {
+        scale = metal_plate_scale(world_scale(world, id))
+    }
     let model = mat4_mul(mat4_translation(world_position(world, id)),
         mat4_mul(mat4_rotation(world_rotation(world, id)),
-            mat4_scaling(metal_mesh_scale(world_scale(world, id)))))
+            mat4_scaling(scale)))
     return mat4_mul(view.vp, model)
 }
 
@@ -1716,16 +3498,46 @@ fn draw_metal_scene(app: App, view: View3D, editor: Bool) -> Bool {
     if app.metal == 0 {
         return false
     }
+    // The 2D workspace draws unlit XY plates (geometry 0); the 3D workspace
+    // keeps the lit textured cube. Both are the same Metal session.
+    let flat = app.tool.dim == 1
+    if flat {
+        if metal_geometry(app.metal, 0) != 1 || metal_light(app.metal, 0, 0, 0, 0) != 1 {
+            return false
+        }
+    } else {
+        if metal_geometry(app.metal, 2) != 1 || metal_light(app.metal, 1, fx_ratio(9, 20), fx_ratio(17, 20), fx_ratio(11, 20)) != 1 {
+            return false
+        }
+    }
+    if !bind_scene_atlas(app, flat) {
+        return false
+    }
     metal_scene_clear(app.metal)
     var scene_ok = true
+    let active_camera = world_first_camera(app.world)
     var i = 0
     while i < world_capacity(app.world) {
         if app.world.pool.alive[i] {
             let id = EntityId { index: i, generation: app.world.pool.generations[i] }
-            let is_camera = app.world.tags[i] == 6
+            // Game hides the entity it is looking through, whatever its tag.
+            let is_camera = entity_eq(id, active_camera)
             if editor || !is_camera {
-                if metal_add_mvp(app.metal, metal_entity_mvp(app.world, id, view)) != 1 {
-                    scene_ok = false
+                let mvp = metal_entity_mvp(app.world, id, view, flat)
+                if flat && app.scene.atlas.ok {
+                    var cell = world_sprite(app.world, id)
+                    if cell > 0 {
+                        cell = cell - 1
+                    } else {
+                        cell = 0
+                    }
+                    if metal_add_cell(app.metal, mvp, atlas_uv(app.scene.atlas, cell)) != 1 {
+                        scene_ok = false
+                    }
+                } else {
+                    if metal_add_mvp(app.metal, mvp) != 1 {
+                        scene_ok = false
+                    }
                 }
             }
         }
@@ -1904,7 +3716,7 @@ fn draw_text_tool(x: Int, y: Int, w: Int, label: String, active: Bool, enabled: 
 // ---------- menu bar ----------
 
 fn menu_count() -> Int {
-    return 7
+    return 8
 }
 
 fn menu_label(index: Int) -> String {
@@ -1921,9 +3733,12 @@ fn menu_label(index: Int) -> String {
         return "GameObject"
     }
     if index == 4 {
-        return "Component"
+        return "View"
     }
     if index == 5 {
+        return "Component"
+    }
+    if index == 6 {
         return "Window"
     }
     return "Help"
@@ -1982,15 +3797,24 @@ fn menu_item_h() -> Int {
 
 fn menu_item_count(menu: Int) -> Int {
     if menu == 0 {
-        return 3
+        return 7
     }
-    if menu == 1 || menu == 3 {
+    if menu == 1 {
         return 4
     }
-    if menu == 5 {
+    if menu == 3 {
+        return 5
+    }
+    if menu == 4 {
+        return 5
+    }
+    if menu == 6 {
         return 3
     }
-    if menu == 2 || menu == 4 || menu == 6 {
+    if menu == 5 {
+        return 4
+    }
+    if menu == 2 || menu == 7 {
         return 1
     }
     return 0
@@ -2002,7 +3826,19 @@ fn menu_item_label(menu: Int, item: Int) -> String {
             return "New Scene"
         }
         if item == 1 {
+            return "New 2D Scene"
+        }
+        if item == 2 {
+            return "Save Scene"
+        }
+        if item == 3 {
+            return "Open Scene"
+        }
+        if item == 4 {
             return "Reset Demo"
+        }
+        if item == 5 {
+            return "Close Scene"
         }
         return "Quit"
     }
@@ -2019,7 +3855,7 @@ fn menu_item_label(menu: Int, item: Int) -> String {
         return "Delete"
     }
     if menu == 2 {
-        return "Asset pipeline not available"
+        return "Create Tilemap Scene"
     }
     if menu == 3 {
         if item == 0 {
@@ -2029,14 +3865,41 @@ fn menu_item_label(menu: Int, item: Int) -> String {
             return "Create Camera"
         }
         if item == 2 {
+            return "Create Sprite"
+        }
+        if item == 3 {
             return "Duplicate"
         }
         return "Delete"
     }
     if menu == 4 {
-        return "Add Component not available"
+        if item == 0 {
+            return "Focus Selected"
+        }
+        if item == 1 {
+            return "Perspective"
+        }
+        if item == 2 {
+            return "Front"
+        }
+        if item == 3 {
+            return "Top"
+        }
+        return "Right"
     }
     if menu == 5 {
+        if item == 0 {
+            return "Add Camera"
+        }
+        if item == 1 {
+            return "Remove Camera"
+        }
+        if item == 2 {
+            return "Attach Script"
+        }
+        return "Remove Script"
+    }
+    if menu == 6 {
         if item == 0 {
             return "Hierarchy"
         }
@@ -2050,7 +3913,19 @@ fn menu_item_label(menu: Int, item: Int) -> String {
 
 fn menu_item_shortcut(menu: Int, item: Int) -> String {
     if menu == 0 && item == 2 {
+        return "⌘S"
+    }
+    if menu == 0 && item == 3 {
+        return "⌘O"
+    }
+    if menu == 0 && item == 5 {
+        return "⌘W"
+    }
+    if menu == 0 && item == 6 {
         return "⌘Q"
+    }
+    if menu == 5 && item == 2 {
+        return "⌘K"
     }
     if menu == 1 {
         if item == 0 {
@@ -2065,12 +3940,15 @@ fn menu_item_shortcut(menu: Int, item: Int) -> String {
         return "⌫"
     }
     if menu == 3 {
-        if item == 2 {
+        if item == 3 {
             return "⌘D"
         }
-        if item == 3 {
+        if item == 4 {
             return "⌫"
         }
+    }
+    if menu == 4 && item == 0 {
+        return "F"
     }
     return ""
 }
@@ -2108,6 +3986,115 @@ fn draw_panel_chip(x: Int, y: Int, label: String, on: Bool, theme: gui.Theme) {
     gui.text(x + (panel_chip_w() - gui.text_width(label, 9)) / 2, y + 3, label, 9, colour)
 }
 
+// ---------- scene tab strip ----------
+
+// Scenes are open as tabs across the top of the editor, Godot-style. The strip
+// is the document switcher: each tab carries the scene name, an unsaved dot and
+// a close box, and a + at the end opens another scene.
+fn doc_tab_w() -> Int {
+    return 152
+}
+
+fn doc_tab_y() -> Int {
+    return menu_h() + 2
+}
+
+fn doc_tab_h() -> Int {
+    return strip_h() - 4
+}
+
+fn doc_tab_x(index: Int) -> Int {
+    return 14 + index * doc_tab_w()
+}
+
+fn doc_new_x(count: Int) -> Int {
+    return 14 + count * doc_tab_w() + 4
+}
+
+fn doc_tab_at(app: App, x: Int, y: Int) -> Int {
+    if y < doc_tab_y() || y >= doc_tab_y() + doc_tab_h() {
+        return 0 - 1
+    }
+    var i = 0
+    while i < app.docs.len() {
+        let tab_x = doc_tab_x(i)
+        if x >= tab_x && x < tab_x + doc_tab_w() - 2 {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn doc_close_at(app: App, x: Int, y: Int) -> Int {
+    if y < doc_tab_y() || y >= doc_tab_y() + doc_tab_h() {
+        return 0 - 1
+    }
+    var i = 0
+    while i < app.docs.len() {
+        let close_x = doc_tab_x(i) + doc_tab_w() - 24
+        if x >= close_x && x < close_x + 18 {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn doc_new_at(app: App, x: Int, y: Int) -> Bool {
+    if y < doc_tab_y() || y >= doc_tab_y() + doc_tab_h() {
+        return false
+    }
+    let new_x = doc_new_x(app.docs.len())
+    return x >= new_x && x < new_x + 26
+}
+
+fn draw_doc_tabs(app: App, theme: gui.Theme) {
+    var i = 0
+    while i < app.docs.len() {
+        let doc = app.docs[i]
+        let x = doc_tab_x(i)
+        let w = doc_tab_w() - 2
+        var fill = theme.panel
+        var text_colour = theme.muted
+        if i == app.active {
+            fill = theme.bg
+            text_colour = theme.fg_bright
+        }
+        gui.rect(x, doc_tab_y(), w, doc_tab_h(), fill)
+        if i == app.active {
+            gui.rect(x, doc_tab_y(), w, 2, theme.accent)
+        }
+        gui.line(x + w - 1, doc_tab_y() + 5, x + w - 1, doc_tab_y() + doc_tab_h() - 5, theme.border)
+        // The active tab reads the live document, not the last stashed copy,
+        // so a rename or a save shows up immediately.
+        var name = doc.scene.name
+        var unsaved = doc.scene.dirty
+        if i == app.active {
+            name = app.scene.name
+            unsaved = app.scene.dirty
+        }
+        if name.len() > 16 {
+            let chars = name.chars()
+            var short = ""
+            var c = 0
+            while c < 15 && c < chars.len() {
+                short = short + chars[c]
+                c = c + 1
+            }
+            name = short + "…"
+        }
+        gui.text(x + 12, doc_tab_y() + 6, name, 11, text_colour)
+        if unsaved {
+            gui.round_rect(x + w - 38, doc_tab_y() + 10, 6, 6, 3, theme.accent)
+        }
+        gui.text(x + w - 24, doc_tab_y() + 4, "×", 12, theme.faint)
+        i = i + 1
+    }
+    let new_x = doc_new_x(app.docs.len())
+    gui.text(new_x + 7, doc_tab_y() + 5, "+", 14, theme.muted)
+}
+
 fn draw_top(app: App, theme: gui.Theme) {
     // Full-size content puts the native buttons over the menu strip. Keep them
     // in that strip but stop the title and menu from running underneath them.
@@ -2134,9 +4121,7 @@ fn draw_top(app: App, theme: gui.Theme) {
     gui.line(0, menu_h() - 1, window_w(), menu_h() - 1, theme.border)
 
     gui.rect(0, menu_h(), window_w(), strip_h(), theme.panel)
-    gui.text_fmt(18, menu_h() + 9, "Demo Scene", 13, theme.fg_bright, gui.font_sans(), gui.style_bold())
-    gui.text(18 + gui.text_width("Demo Scene", 13) + 10, menu_h() + 11, "·  unsaved", 10, theme.faint)
-    gui.text(centre_x(app.panels) + 18, menu_h() + 10, "Nova Engine Studio", 11, theme.muted)
+    draw_doc_tabs(app, theme)
     let live = "${world_live_count(app.world)} entities"
     let rate = "60 Hz"
     gui.text(window_w() - 18 - gui.text_width(rate, 10), menu_h() + 11, rate, 10, theme.faint)
@@ -2212,8 +4197,12 @@ fn draw_hierarchy(app: App, theme: gui.Theme) {
         if app.world.pool.alive[i] {
             let id = EntityId { index: i, generation: app.world.pool.generations[i] }
             let y = hierarchy_row_y(n)
-            let selected = entity_eq(id, app.selected)
+            let primary = entity_eq(id, app.selected)
+            let selected = selection_has(app, id)
             if selected {
+                gui.rect(0, y, left_w(app.panels), hierarchy_row_h() - 2, theme.input)
+            }
+            if primary {
                 gui.rect(0, y, left_w(app.panels), hierarchy_row_h() - 2, theme.selection)
                 gui.rect(0, y, 3, hierarchy_row_h() - 2, theme.accent)
             }
@@ -2256,6 +4245,30 @@ fn draw_grid(view: View3D, theme: gui.Theme) {
     gui.line(origin.x, origin.y, x_axis.x, x_axis.y, theme.red)
     gui.line(origin.x, origin.y, y_axis.x, y_axis.y, theme.green)
     gui.line(origin.x, origin.y, z_axis.x, z_axis.y, theme.blue)
+}
+
+// 2D grid on the XY plane with the X and Y axes highlighted. There is no Z
+// axis because nothing in this workspace moves along it.
+fn draw_grid_2d(view: View3D, theme: gui.Theme) {
+    var i = 0 - 8
+    while i <= 8 {
+        let a = project(view, vec3(fx(i), fx(0 - 5), 0))
+        let b = project(view, vec3(fx(i), fx(5), 0))
+        gui.line(a.x, a.y, b.x, b.y, theme.border)
+        i = i + 1
+    }
+    var j = 0 - 5
+    while j <= 5 {
+        let c = project(view, vec3(fx(0 - 8), fx(j), 0))
+        let d = project(view, vec3(fx(8), fx(j), 0))
+        gui.line(c.x, c.y, d.x, d.y, theme.border)
+        j = j + 1
+    }
+    let origin = project(view, vec3(0, 0, 0))
+    let x_axis = project(view, vec3(fx(2), 0, 0))
+    let y_axis = project(view, vec3(0, fx(2), 0))
+    gui.line(origin.x, origin.y, x_axis.x, x_axis.y, theme.red)
+    gui.line(origin.x, origin.y, y_axis.x, y_axis.y, theme.green)
 }
 
 fn draw_cube_line(a: Vec3, b: Vec3, colour: Int) {
@@ -2303,7 +4316,7 @@ fn draw_scene_label(app: App, id: EntityId, view: View3D, theme: gui.Theme) {
 
 fn draw_scene_entity(app: App, id: EntityId, view: View3D, theme: gui.Theme, editor: Bool) {
     let tag = world_tag(app.world, id)
-    let selected = entity_eq(id, app.selected)
+    let selected = selection_has(app, id)
     var colour = tag_colour(tag, theme)
     if editor && selected {
         colour = theme.fg_bright
@@ -2318,7 +4331,9 @@ fn draw_selected_overlay(app: App, view: View3D, theme: gui.Theme) {
     if entity_is_none(app.selected) || !world_has(app.world, app.selected) {
         return
     }
-    draw_cube(app.world, app.selected, view, theme.fg_bright)
+    for id in selection_entities(app) {
+        draw_cube(app.world, id, view, theme.fg_bright)
+    }
     draw_scene_label(app, app.selected, view, theme)
 }
 
@@ -2326,14 +4341,15 @@ fn draw_cpu_scene(app: App, view: View3D, theme: gui.Theme, editor: Bool) {
     if editor && app.tool.grid {
         draw_grid(view, theme)
     }
+    let active_camera = world_first_camera(app.world)
     var pass = 0
     while pass < 2 {
         var i = 0
         while i < world_capacity(app.world) {
             if app.world.pool.alive[i] {
                 let id = EntityId { index: i, generation: app.world.pool.generations[i] }
-                let selected = entity_eq(id, app.selected)
-                let is_camera = app.world.tags[i] == 6
+                let selected = selection_has(app, id)
+                let is_camera = entity_eq(id, active_camera)
                 if (editor || !is_camera) && (!editor || (pass == 0 && !selected) || (pass == 1 && selected)) {
                     draw_scene_entity(app, id, view, theme, editor)
                 }
@@ -2357,9 +4373,14 @@ fn draw_viewport(app: App, theme: gui.Theme) {
     if metal_drawn {
         if editor {
             if app.tool.grid {
-                draw_grid(view, theme)
+                if app.tool.dim == 1 {
+                    draw_grid_2d(view, theme)
+                } else {
+                    draw_grid(view, theme)
+                }
             }
             draw_selected_overlay(app, view, theme)
+            draw_gizmo(app, view, theme)
         }
     } else {
         draw_cpu_scene(app, view, theme, editor)
@@ -2372,15 +4393,117 @@ fn draw_viewport(app: App, theme: gui.Theme) {
     }
     gui.text(x + 14, y + 12, view_name, 10, theme.faint)
     var projection = "Perspective"
+    if app.tool.dim == 1 {
+        projection = "Orthographic 2D"
+    }
     if !editor {
         projection = "Game Camera"
+        if app.tool.dim == 1 {
+            projection = "2D Game"
+        }
     }
     gui.text(x + w - 14 - gui.text_width(projection, 10), y + 12, projection, 10, theme.faint)
     if !editor {
-        gui.text(x + 14, y + h - 24, "Game view · Game Camera · editor overlays hidden", 10, theme.faint)
+        let game_camera = world_first_camera(app.world)
+        var game_footer = "Game view · no camera component · editor camera"
+        if !entity_is_none(game_camera) {
+            var degrees = fx_round_int(fx_div(world_camera_fov(app.world, game_camera), fx_div(fx_pi(), fx(180))))
+            if degrees <= 0 {
+                degrees = 60
+            }
+            game_footer = "Game view · camera ${game_camera.index}:${game_camera.generation} · ${degrees}° fov · overlays hidden"
+        }
+        gui.text(x + 14, y + h - 24, game_footer, 10, theme.faint)
+    } else if app.tool.dim == 1 {
+        gui.text(x + 14, y + h - 24, "2D · drag pans · arrows fly · F focus · scroll zoom · L local/world", 10, theme.faint)
     } else {
-        gui.text(x + 14, y + h - 24, "RMB orbit · ⇧RMB pan · scroll zoom", 10, theme.faint)
+        gui.text(x + 14, y + h - 24, "RMB orbit · ⇧RMB pan · scroll zoom · F focus · arrows fly", 10, theme.faint)
     }
+}
+
+// ---------- NovaScript view ----------
+
+// The third view of a scene: the NovaScript component on the selected entity,
+// its compile status and its last runtime message. Typing appends to the real
+// source and recompiles on every keystroke, so the status line is never stale.
+fn draw_script_view(app: App, theme: gui.Theme) {
+    let x = centre_x(app.panels)
+    let y = view_y()
+    let w = centre_w(app.panels)
+    let h = view_h(app.panels)
+    gui.rect(x, y, w, h, theme.bg)
+    gui.clip(x, y, w, h)
+    gui.text(x + 16, y + 12, "NOVASCRIPT", 10, theme.faint)
+    gui.text(x + w - 16 - gui.text_width("script view", 10), y + 12, "script view", 10, theme.faint)
+
+    if entity_is_none(app.selected) || !world_has(app.world, app.selected) {
+        gui.text(x + 16, y + 60, "No entity selected", 16, theme.muted)
+        gui.text(x + 16, y + 90, "Select an entity, then Component > Attach Script.", 12, theme.faint)
+        gui.text(x + 16, y + 110, "A NovaScript component is pure Nova: it reads and writes the", 12, theme.faint)
+        gui.text(x + 16, y + 130, "World it is attached to, on the fixed tick.", 12, theme.faint)
+        gui.clip_reset()
+        return
+    }
+
+    let name = entity_name(app.world, app.selected)
+    let at = app_script_index(app, app.selected)
+    gui.text_fmt(x + 16, y + 32, name, 14, theme.fg_bright, gui.font_sans(), gui.style_bold())
+    let meta = "NovaScript · ${app_script_kind(app)} · ${world_uid(app.world, app.selected)}"
+    gui.text(x + 26 + gui.text_width(name, 14), y + 36, meta, 10, theme.faint)
+
+    if at < 0 {
+        gui.round_rect(x + 16, y + 60, w - 32, 92, 6, theme.panel)
+        gui.stroke(x + 16, y + 60, w - 32, 92, theme.border_strong)
+        gui.text(x + 30, y + 74, "No NovaScript component", 13, theme.fg_bright)
+        gui.text(x + 30, y + 100, "Component > Attach Script adds a ${app_script_kind(app)} template with", 11, theme.faint)
+        gui.text(x + 30, y + 120, "_ready and _physics_process sections, ready to run on Play.", 11, theme.faint)
+        gui.clip_reset()
+        return
+    }
+
+    let slot = app.scene.scripts[at]
+    let lines = slot.source.split("\n")
+    let bottom = y + h - 88
+    var line_y = y + 62
+    var n = 0
+    while n < lines.len() && line_y < bottom {
+        let text = lines[n]
+        let trimmed = text.trim()
+        var colour = theme.fg
+        if trimmed.starts_with("#") {
+            colour = theme.faint
+        } else if trimmed.starts_with("on ") {
+            colour = theme.accent
+        }
+        var number = "${n + 1}"
+        if n < 9 {
+            number = " ${n + 1}"
+        }
+        gui.mono(x + 22, line_y, number, 11, theme.faint)
+        gui.mono(x + 54, line_y, text, 11, colour)
+        line_y = line_y + 17
+        n = n + 1
+    }
+    // The editor appends at the end of the buffer, so the caret sits there.
+    if n > 0 {
+        var last = lines[n - 1]
+        gui.rect(x + 54 + gui.text_width(last, 11) + 2, line_y - 30, 2, 13, theme.accent)
+    }
+    gui.clip_reset()
+
+    let footer_y = y + h - 78
+    gui.line(x, footer_y - 10, x + w, footer_y - 10, theme.border)
+    if slot.program.ok {
+        gui.text(x + 16, footer_y, "COMPILED · ${slot.program.ops.len()} ops · ${script_line_count(slot.source)} lines · _ready + _physics_process", 11, theme.green)
+    } else {
+        gui.text(x + 16, footer_y, "ERROR · ${slot.program.error}", 11, theme.red)
+    }
+    if slot.note.len() > 0 {
+        gui.text(x + 16, footer_y + 20, "last run · ${slot.note}", 10, theme.muted)
+    } else {
+        gui.text(x + 16, footer_y + 20, "not run yet · Space plays and runs this script every fixed tick", 10, theme.faint)
+    }
+    gui.text(x + 16, footer_y + 40, "type to append · Enter newline · ⌫ delete · ⌘K attach · Component > Remove Script · ⌘S saves", 10, theme.faint)
 }
 
 fn draw_centre(app: App, theme: gui.Theme) {
@@ -2390,6 +4513,7 @@ fn draw_centre(app: App, theme: gui.Theme) {
     gui.rect(x, body_y(), centre_w(app.panels), tabs_h(), theme.panel)
     let scene_active = app.tab == 0
     let game_active = app.tab == 1
+    let script_active = app.tab == 2
     if scene_active {
         gui.rect(scene_tab_x(app.panels), body_y(), 76, tabs_h(), theme.bg)
         gui.rect(scene_tab_x(app.panels), body_y() + tabs_h() - 2, 76, 2, theme.accent)
@@ -2398,8 +4522,13 @@ fn draw_centre(app: App, theme: gui.Theme) {
         gui.rect(game_tab_x(app.panels), body_y(), 76, tabs_h(), theme.bg)
         gui.rect(game_tab_x(app.panels), body_y() + tabs_h() - 2, 76, 2, theme.accent)
     }
+    if script_active {
+        gui.rect(script_tab_x(app.panels), body_y(), 76, tabs_h(), theme.bg)
+        gui.rect(script_tab_x(app.panels), body_y() + tabs_h() - 2, 76, 2, theme.accent)
+    }
     gui.text(scene_tab_x(app.panels) + 16, body_y() + 8, "Scene", 12, if scene_active { theme.fg_bright } else { theme.muted })
     gui.text(game_tab_x(app.panels) + 16, body_y() + 8, "Game", 12, if game_active { theme.fg_bright } else { theme.muted })
+    gui.text(script_tab_x(app.panels) + 16, body_y() + 8, "Script", 12, if script_active { theme.fg_bright } else { theme.muted })
     gui.line(x, body_y() + tabs_h() - 1, x + centre_w(app.panels), body_y() + tabs_h() - 1, theme.border)
 
     gui.rect(x, body_y() + tabs_h(), centre_w(app.panels), toolbar_h(), theme.panel)
@@ -2424,21 +4553,37 @@ fn draw_centre(app: App, theme: gui.Theme) {
     draw_text_tool(add_cube_x(app.panels), tool_button_y(), tool_button_w(), "Add", false, true, theme)
     draw_text_tool(duplicate_x(app.panels), tool_button_y(), tool_button_w(), "Dup", false, ready, theme)
     draw_text_tool(delete_x(app.panels), tool_button_y(), tool_button_w(), "Del", false, ready, theme)
+    draw_text_tool(dim_x(app.panels), tool_button_y(), 34, "2D", app.tool.dim == 1, true, theme)
+    var space_label = "World"
+    if app.tool.space == 1 {
+        space_label = "Local"
+    }
+    draw_text_tool(space_x(app.panels), tool_button_y(), 44, space_label, app.tool.space == 1, true, theme)
     var mode = tool_mode_name(app.tool.mode)
     var snap_state = "SNAP OFF"
     if app.tool.snap {
         snap_state = "SNAP 0.5"
     }
     var status = mode + " · " + snap_state
+    if app.tool.dim == 1 {
+        status = "2D · " + mode + " · " + snap_state
+    }
     if app.tab == 1 {
         status = "GAME VIEW"
+    }
+    if app.tab == 2 {
+        status = "SCRIPT VIEW"
     }
     if app.playing {
         status = "PLAYING"
     }
     gui.text(x + centre_w(app.panels) - 16 - gui.text_width(status, 10), tool_button_y() + 6, status, 10, theme.faint)
 
-    draw_viewport(app, theme)
+    if app.tab == 2 {
+        draw_script_view(app, theme)
+    } else {
+        draw_viewport(app, theme)
+    }
 }
 
 // ---------- inspector ----------
@@ -2464,7 +4609,12 @@ fn draw_inspector(app: App, theme: gui.Theme) {
     let tag = world_tag(app.world, app.selected)
     icon_box(x + 16, body_y() + 47, tag_colour(tag, theme), theme)
     gui.text_fmt(x + 34, body_y() + 42, name, 16, theme.fg_bright, gui.font_sans(), gui.style_bold())
-    gui.text(x + 16, body_y() + 70, "TAG ${tag}  ·  entity ${app.selected.index}:${app.selected.generation}", 10, theme.faint)
+    let group_count = selection_count(app)
+    if group_count > 1 {
+        gui.text(x + 16, body_y() + 70, "GROUP  ·  ${group_count} selected  ·  drag moves all", 10, theme.accent)
+    } else {
+        gui.text(x + 16, body_y() + 70, "TAG ${tag}  ·  entity ${app.selected.index}:${app.selected.generation}", 10, theme.faint)
+    }
 
     let transform_y = inspector_transform_y()
     component_card(inner_x, transform_y, inner_w, 126, theme)
@@ -2504,7 +4654,7 @@ fn draw_inspector(app: App, theme: gui.Theme) {
     if app.notice.len() > 0 {
         gui.text(inner_x + 12, add_y + 38, app.notice, 10, theme.faint)
     } else {
-        gui.text(inner_x + 12, add_y + 38, "No component types registered yet.", 10, theme.faint)
+        gui.text(inner_x + 12, add_y + 38, "Camera is the only registered component type.", 10, theme.faint)
     }
 }
 
@@ -2535,12 +4685,21 @@ fn draw_drawer(app: App, theme: gui.Theme) {
     if app.drawer == 1 {
         let selected = entity_name(app.world, app.selected)
         let position = world_position(app.world, app.selected)
-        gui.mono(18, y + 44, "[world]    Demo Scene ready · ${world_live_count(app.world)} entities · handle ${app.selected.index}:${app.selected.generation}", 11, theme.fg)
+        gui.mono(18, y + 44, "[world]    ${app.scene.name} ready · ${world_live_count(app.world)} entities · ${app.docs.len()} tab(s) · handle ${app.selected.index}:${app.selected.generation}", 11, theme.fg)
         gui.mono(18, y + 62, "[assembly] ${selected} · ${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)}", 11, theme.muted)
         gui.mono(18, y + 80, "[runtime]  fixed dt 1/60 s · gravity ${fixed2(app.world.gravity)} · step ${world_step(app.world)}", 11, theme.muted)
         var shell_line = "[shell]    Scene tab · perspective · grid 1 m"
+        if app.tool.dim == 1 {
+            shell_line = "[shell]    Scene tab · orthographic 2D · grid 1 m"
+        }
         if app.tab == 1 {
-            shell_line = "[shell]    Game tab · game camera · editor overlays hidden"
+            shell_line = "[shell]    Game tab · camera component · editor overlays hidden"
+            if app.tool.dim == 1 {
+                shell_line = "[shell]    Game tab · orthographic 2D · editor overlays hidden"
+            }
+        }
+        if app.tab == 2 {
+            shell_line = "[shell]    Script tab · NovaScript component · ${app_script_slot_count(app)} script(s) in scene"
         }
         gui.mono(18, y + 98, shell_line + " · history ${app.history_at}/${app.history.len()}", 11, theme.muted)
         gui.mono(18, y + 116, "[input]    click selects · click a transform row to edit · ⌘Z undo · ⇧⌘Z redo · Space play · S step", 11, theme.faint)
@@ -2569,6 +4728,105 @@ fn draw_splitters(app: App, theme: gui.Theme) {
     }
 }
 
+// ---------- unsaved-changes modal ----------
+
+fn confirm_card_w() -> Int {
+    return 460
+}
+
+fn confirm_card_h() -> Int {
+    return 176
+}
+
+fn confirm_card_x() -> Int {
+    return (window_w() - confirm_card_w()) / 2
+}
+
+fn confirm_card_y() -> Int {
+    return (window_h() - confirm_card_h()) / 2
+}
+
+fn confirm_button_w() -> Int {
+    return 128
+}
+
+fn confirm_button_h() -> Int {
+    return 30
+}
+
+fn confirm_button_y() -> Int {
+    return confirm_card_y() + 126
+}
+
+fn confirm_button_x(index: Int) -> Int {
+    return confirm_card_x() + 24 + index * (confirm_button_w() + 10)
+}
+
+fn confirm_button_at(x: Int, y: Int) -> Int {
+    var i = 0
+    while i < 3 {
+        if x >= confirm_button_x(i) && x < confirm_button_x(i) + confirm_button_w() && y >= confirm_button_y() && y < confirm_button_y() + confirm_button_h() {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn confirm_action_label(action: Int) -> String {
+    if is_close_confirm(action) {
+        return "close this scene tab"
+    }
+    if action == confirm_new_scene() {
+        return "replace the scene"
+    }
+    if action == confirm_new_2d() {
+        return "replace the scene with a 2D scene"
+    }
+    if action == confirm_open() {
+        return "open the saved scene"
+    }
+    if action == confirm_reset_demo() {
+        return "reset the demo scene"
+    }
+    if action == confirm_tilemap() {
+        return "create the tilemap scene"
+    }
+    return "continue"
+}
+
+fn draw_confirm_button(x: Int, y: Int, w: Int, label: String, primary: Bool, theme: gui.Theme) {
+    if primary {
+        gui.round_rect(x, y, w, confirm_button_h(), 4, theme.accent)
+        gui.text(x + (w - gui.text_width(label, 11)) / 2, y + 8, label, 11, theme.bg)
+    } else {
+        gui.round_rect(x, y, w, confirm_button_h(), 4, theme.bg_hard)
+        gui.stroke(x, y, w, confirm_button_h(), theme.border_strong)
+        gui.text(x + (w - gui.text_width(label, 11)) / 2, y + 8, label, 11, theme.fg)
+    }
+}
+
+fn draw_confirm(app: App, theme: gui.Theme) {
+    if app.scene.confirm == 0 {
+        return
+    }
+    gui.rect_alpha(0, 0, window_w(), window_h(), theme.bg_hard, 150)
+    let x = confirm_card_x()
+    let y = confirm_card_y()
+    let w = confirm_card_w()
+    let h = confirm_card_h()
+    gui.round_rect(x + 4, y + 4, w, h, 8, theme.bg_hard)
+    gui.round_rect(x, y, w, h, 8, theme.elevated)
+    gui.stroke(x, y, w, h, theme.border_strong)
+    gui.text_fmt(x + 24, y + 22, "Unsaved changes", 16, theme.fg_bright, gui.font_sans(), gui.style_bold())
+    gui.text(x + 24, y + 52, "Save changes to ${app.scene.name} before continuing?", 12, theme.fg)
+    gui.text(x + 24, y + 74, "Continuing will ${confirm_action_label(app.scene.confirm)}.", 11, theme.faint)
+    gui.text(x + 24, y + 94, "Discard loses unsaved edits and the undo history.", 10, theme.muted)
+    draw_confirm_button(confirm_button_x(0), confirm_button_y(), confirm_button_w(), "Save & Continue", true, theme)
+    draw_confirm_button(confirm_button_x(1), confirm_button_y(), confirm_button_w(), "Discard", false, theme)
+    draw_confirm_button(confirm_button_x(2), confirm_button_y(), confirm_button_w(), "Cancel", false, theme)
+}
+
 fn draw(app: App) {
     let theme = gui.dark()
     gui.clear(theme.bg)
@@ -2585,6 +4843,7 @@ fn draw(app: App) {
     }
     draw_splitters(app, theme)
     draw_menu(app, theme)
+    draw_confirm(app, theme)
 }
 
 // ---------- input ----------
@@ -2613,6 +4872,14 @@ fn scene_pick(app: App, x: Int, y: Int) -> EntityId {
 }
 
 fn handle_key(app: App, code: Int, mods: Int) -> App {
+    // The confirmation modal owns the keyboard while it is up: Escape cancels,
+    // and no shortcut may replace the document behind the prompt.
+    if app.scene.confirm != 0 {
+        if code == gui.key_escape() {
+            return confirm_choice(app, 2)
+        }
+        return app
+    }
     let command = mods % 2 == 1
     let shift = (mods / 2) % 2 == 1
     if command && code == 113 {
@@ -2672,8 +4939,30 @@ fn handle_key(app: App, code: Int, mods: Int) -> App {
         }
         return tool_set_mode(app, 0)
     }
-    if code == 32 {
+    // In the Script view, editing keys belong to the script buffer instead of
+    // the entity, the tool or the transport.
+    if app.tab == 2 && app.edit_field < 0 {
+        if code == gui.key_enter() {
+            return app_script_newline(app)
+        }
+        if code == gui.key_backspace() || code == gui.key_delete() {
+            return app_script_backspace(app)
+        }
+        if code == gui.key_tab() {
+            return app_script_type(app, "  ")
+        }
+    }
+    if command && code == 107 {
+        return app_attach_script(app)
+    }
+    if code == 32 && app.tab != 2 {
         return app_set_playing(app, !app.playing)
+    }
+    if command && code == 115 {
+        return save_scene(app)
+    }
+    if command && code == 111 {
+        return request_replace(app, confirm_open())
     }
     if command && code == 100 {
         return duplicate_selected(app)
@@ -2684,8 +4973,29 @@ fn handle_key(app: App, code: Int, mods: Int) -> App {
     if shift && code == 115 {
         return tool_toggle_snap(app)
     }
-    if code == 115 {
-        return app_set_world(app_set_playing(app, false), world_tick(app.world, fx_ratio(1, 60)))
+    if code == 115 && app.tab != 2 {
+        return app_set_playing(app_tick(app), false)
+    }
+    if code == 102 {
+        return tool_focus_selected(app)
+    }
+    if code == gui.key_left() {
+        return camera_key_nudge(app, 0 - 1, 0)
+    }
+    if code == gui.key_right() {
+        return camera_key_nudge(app, 1, 0)
+    }
+    if code == gui.key_up() {
+        return camera_key_nudge(app, 0, 0 - 1)
+    }
+    if code == gui.key_down() {
+        return camera_key_nudge(app, 0, 1)
+    }
+    if code == gui.key_page_up() {
+        return camera_key_zoom(app, 120)
+    }
+    if code == gui.key_page_down() {
+        return camera_key_zoom(app, 0 - 120)
     }
     if code == 113 {
         return tool_set_mode(app, 0)
@@ -2701,6 +5011,12 @@ fn handle_key(app: App, code: Int, mods: Int) -> App {
     }
     if code == 103 {
         return tool_toggle_grid(app)
+    }
+    if code == 50 {
+        return tool_toggle_dim(app)
+    }
+    if code == 108 {
+        return tool_toggle_space(app)
     }
     if code == gui.key_tab() {
         return app_set_selected(app, next_live(app.world, app.selected))
@@ -2915,21 +5231,34 @@ fn toolbar_test_action(app: App, action: String) -> App {
     if action == "delete" {
         return handle_mouse_down(app, delete_x(app.panels) + 15, y)
     }
+    if action == "2d" {
+        return handle_mouse_down(app, dim_x(app.panels) + 17, y)
+    }
+    if action == "local" {
+        return handle_mouse_down(app, space_x(app.panels) + 22, y)
+    }
     return app
 }
 
+// `0:2` clicks File > Save Scene. Comma-separated specs run in order through
+// the same hit test, so one process can remove and re-add a component.
 fn menu_test(app: App, spec: String) -> App {
-    let parts = spec.split(":")
-    if parts.len() != 2 {
-        return app
+    var next = app
+    for entry in spec.split(",") {
+        let parts = entry.trim().split(":")
+        if parts.len() == 2 {
+            let menu = parse_int(parts[0])
+            let item = parse_int(parts[1])
+            if menu >= 0 && menu < menu_count() && item >= 0 && item < menu_item_count(menu) {
+                next = handle_mouse_down(next, menu_label_x(menu) + 4, 10)
+                next = handle_mouse_down(next, menu_drop_x(menu) + 20, menu_drop_y() + 4 + item * menu_item_h() + 8)
+                // A guarded command leaves the confirmation modal up; the test
+                // env resolves it with the same three choices a click offers.
+                next = confirm_env(next)
+            }
+        }
     }
-    let menu = parse_int(parts[0])
-    let item = parse_int(parts[1])
-    if menu < 0 || menu >= menu_count() || item < 0 || item >= menu_item_count(menu) {
-        return app
-    }
-    var next = handle_mouse_down(app, menu_label_x(menu) + 4, 10)
-    return handle_mouse_down(next, menu_drop_x(menu) + 20, menu_drop_y() + 4 + item * menu_item_h() + 8)
+    return next
 }
 
 fn drag_test(app: App, spec: String) -> App {
@@ -2982,12 +5311,105 @@ fn camera_test(app: App, spec: String) -> App {
     return handle_mouse_up(next, x + dx, y + dy)
 }
 
+// Presses the real gizmo handle for one axis and drags by a pixel delta. The
+// handle hit test, axis constraint and undo batch are the live code paths.
+// Keyboard acceptance goes through handle_key, the same entry the live event
+// loop uses, so a shortcut that was painted in a menu but never wired fails.
+fn key_code_named(name: String) -> Int {
+    if name == "f" {
+        return 102
+    }
+    if name == "left" {
+        return gui.key_left()
+    }
+    if name == "right" {
+        return gui.key_right()
+    }
+    if name == "up" {
+        return gui.key_up()
+    }
+    if name == "down" {
+        return gui.key_down()
+    }
+    if name == "pageup" {
+        return gui.key_page_up()
+    }
+    if name == "pagedown" {
+        return gui.key_page_down()
+    }
+    return 0
+}
+
+fn keys_test(app: App, spec: String) -> App {
+    var next = app
+    for item in spec.split(",") {
+        let code = key_code_named(item.trim())
+        if code != 0 {
+            next = handle_key(next, code, 0)
+        }
+    }
+    return next
+}
+
+fn gizmo_test(app: App, spec: String) -> App {
+    let parts = spec.split(":")
+    if parts.len() != 2 {
+        return app
+    }
+    let name = parts[0].trim()
+    var axis = 0
+    if name == "y" {
+        axis = 1
+    }
+    if name == "z" {
+        axis = 2
+    }
+    let args = parts[1].split(",")
+    if args.len() != 2 {
+        return app
+    }
+    let view = view_for(app, centre_x(app.panels), view_y(), centre_w(app.panels), view_h(app.panels))
+    let end = gizmo_end(app, view, axis)
+    var next = handle_mouse_down(app, end.x, end.y)
+    if !next.tool.drag {
+        return app_set_notice(next, "Gizmo handle missed")
+    }
+    // `x:80,40` drags by a fixed pixel delta; `x:along,80` drags 80 px along
+    // the projected handle, which is stable for an axis that is not screen
+    // horizontal.
+    var drag_x = end.x + parse_int(args[0])
+    var drag_y = end.y + parse_int(args[1])
+    if args[0].trim() == "along" {
+        let amount = parse_int(args[1])
+        drag_x = end.x + next.tool.drag_dir_x * amount / 1024
+        drag_y = end.y + next.tool.drag_dir_y * amount / 1024
+    }
+    next = tool_update_drag(next, drag_x, drag_y)
+    return tool_finish_drag(next)
+}
+
+// ⇧-clicks one hierarchy row through the same mouse handler, extending the
+// selection without touching the World.
+fn multi_test(app: App, spec: String) -> App {
+    let row = parse_int(spec)
+    let y = hierarchy_row_y(row) + 8
+    return handle_mouse_down_button(app, 60, y, 1, 2)
+}
+
 fn handle_mouse_down(app: App, x: Int, y: Int) -> App {
     return handle_mouse_down_button(app, x, y, 1, 0)
 }
 
 fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) -> App {
     var app = app
+    // A modal prompt swallows every click outside its buttons.
+    if app.scene.confirm != 0 {
+        let choice = confirm_button_at(x, y)
+        if choice >= 0 {
+            return confirm_choice(app, choice)
+        }
+        return app
+    }
     if app.edit_field >= 0 && !edit_hit(app, x, y) {
         app = edit_commit(app)
         if app.edit_field >= 0 {
@@ -3017,11 +5439,26 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) ->
     if panel_drag_at(app, x, y) > 0 {
         return panel_drag_start(app, x, y)
     }
+    // Scene tabs: close box first, then the tab itself, then the + button.
+    let close_tab = doc_close_at(app, x, y)
+    if close_tab >= 0 {
+        return request_close(app, close_tab)
+    }
+    let open_tab = doc_tab_at(app, x, y)
+    if open_tab >= 0 {
+        return app_switch_doc(app, open_tab)
+    }
+    if doc_new_at(app, x, y) {
+        return new_scene(app)
+    }
     if x >= scene_tab_x(app.panels) && x < scene_tab_x(app.panels) + 76 && y >= body_y() && y < body_y() + tabs_h() {
         return app_set_tab(app, 0)
     }
     if x >= game_tab_x(app.panels) && x < game_tab_x(app.panels) + 76 && y >= body_y() && y < body_y() + tabs_h() {
         return app_set_tab(app, 1)
+    }
+    if x >= script_tab_x(app.panels) && x < script_tab_x(app.panels) + 76 && y >= body_y() && y < body_y() + tabs_h() {
+        return app_set_tab(app, 2)
     }
     if x >= play_x(app.panels) && x < play_x(app.panels) + 30 && y >= tool_button_y() && y < tool_button_y() + 24 {
         return app_set_playing(app, true)
@@ -3030,8 +5467,7 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) ->
         return app_set_playing(app, false)
     }
     if x >= step_x(app.panels) && x < step_x(app.panels) + 30 && y >= tool_button_y() && y < tool_button_y() + 24 {
-        let world = world_tick(app.world, fx_ratio(1, 60))
-        return app_set_playing(app_set_world(app, world), false)
+        return app_set_playing(app_tick(app), false)
     }
     if x >= select_tool_x(app.panels) && x < select_tool_x(app.panels) + tool_button_w() && y >= tool_button_y() && y < tool_button_y() + 24 {
         return tool_set_mode(app, 0)
@@ -3060,6 +5496,12 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) ->
     if x >= delete_x(app.panels) && x < delete_x(app.panels) + tool_button_w() && y >= tool_button_y() && y < tool_button_y() + 24 {
         return delete_selected(app)
     }
+    if x >= dim_x(app.panels) && x < dim_x(app.panels) + 34 && y >= tool_button_y() && y < tool_button_y() + 24 {
+        return tool_toggle_dim(app)
+    }
+    if x >= space_x(app.panels) && x < space_x(app.panels) + 44 && y >= tool_button_y() && y < tool_button_y() + 24 {
+        return tool_toggle_space(app)
+    }
     if y >= history_button_y() && y < history_button_y() + 18 {
         if x >= undo_x(app.panels) && x < undo_x(app.panels) + 38 {
             return edit_undo(app)
@@ -3076,7 +5518,7 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) ->
         return edit_begin(app, field)
     }
     if x >= inspector_x(app.panels) + 12 && x < inspector_x(app.panels) + 12 + right_w(app.panels) - 24 && y >= add_component_y(app.panels) && y < add_component_y(app.panels) + 28 {
-        return app_set_notice(app, "No component types registered yet.")
+        return add_camera_component(app)
     }
     if y >= drawer_y(app.panels) + 4 && y < drawer_y(app.panels) + 30 {
         if x >= 16 && x < 80 {
@@ -3086,9 +5528,13 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) ->
             return app_set_drawer(app, 1)
         }
     }
+    let shift = (mods / 2) % 2 == 1
     if x >= 0 && x < left_w(app.panels) && y >= hierarchy_first_row() && y < hierarchy_first_row() + world_live_count(app.world) * hierarchy_row_h() {
         let picked = hierarchy_pick(app.world, app.panels, x, y)
         if !entity_is_none(picked) {
+            if shift {
+                return selection_toggle(app, picked)
+            }
             return app_set_selected(app, picked)
         }
     }
@@ -3097,11 +5543,27 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int) ->
         if camera_mode > 0 {
             return camera_begin_drag(app, x, y, button, mods)
         }
+        // A handle press constrains the drag before picking, so grabbing a
+        // handle never changes the selection underneath it.
+        let axis = gizmo_axis_at(app, x, y)
+        if axis >= 0 {
+            return tool_begin_axis_drag(app, x, y, axis)
+        }
         let picked = scene_pick(app, x, y)
+        if shift && !entity_is_none(picked) {
+            return selection_toggle(app, picked)
+        }
+        // Pressing an entity that is already part of the selection keeps the
+        // group, so a drag on any member moves all of them. Picking something
+        // new replaces it, and clicking empty space clears it.
+        let keep_group = !entity_is_none(picked) && selection_has(app, picked)
         if app.tool.mode == 0 {
+            if keep_group {
+                return app
+            }
             return app_set_selected(app, picked)
         }
-        if !entity_is_none(picked) {
+        if !entity_is_none(picked) && !keep_group {
             app = app_set_selected(app, picked)
         }
         return tool_begin_drag(app, x, y)
@@ -3176,12 +5638,42 @@ fn main() {
         quit: false,
         metal: 0,
         panels: load_panels(),
+        scene: default_scene_state(),
         tool: default_tool(),
+        docs: [],
+        active: 0,
+    }
+    let atlas_path = load_atlas_path()
+    if atlas_path.len() > 0 {
+        let loaded = atlas_parse(gui.read(atlas_path))
+        if loaded.ok {
+            var scene = app.scene
+            scene.atlas = loaded
+            scene.atlas_path = atlas_path
+            app = app_set_scene(app, scene)
+        } else {
+            println("scene-gui: atlas ${atlas_path} rejected: ${loaded.error}")
+        }
     }
     app = app_set_selected(app, find_tag(app.world, 3))
     if gui.env("NOVA_SCENE_SELECT") == "camera" {
         app = app_set_selected(app, find_tag(app.world, 6))
     }
+    if gui.env("NOVA_SCENE_SELECT") == "ball" {
+        app = app_set_selected(app, find_tag(app.world, 7))
+    }
+    if gui.env("NOVA_SCENE_SELECT") == "player" {
+        app = app_set_selected(app, find_tag(app.world, 3))
+    }
+    if gui.env("NOVA_SCENE_SPACE") == "local" {
+        app = tool_toggle_space(app)
+    }
+    if gui.env("NOVA_SCENE_2D") == "1" {
+        app = tool_toggle_dim(app)
+    }
+    // The live document becomes tab 0 once every startup override has been
+    // applied, so the strip and the shell agree from the first frame.
+    app = app_seed_docs(app)
 
     let shot = gui.env("NOVA_SCENE_SHOT")
     if shot.len() > 0 {
@@ -3198,6 +5690,10 @@ fn main() {
         if gui.env("NOVA_SCENE_CLICK") == "game" {
             app = handle_mouse_down(app, game_tab_x(app.panels) + 16, body_y() + 8)
         }
+        if gui.env("NOVA_SCENE_CLICK") == "script" {
+            app = handle_mouse_down(app, script_tab_x(app.panels) + 16, body_y() + 8)
+        }
+
         let edit = edit_field_from_env(gui.env("NOVA_SCENE_EDIT"))
         if edit >= 0 {
             app = handle_mouse_down(app, inspector_inner_x(app.panels) + 20, inspector_field_y(edit) + 8)
@@ -3218,6 +5714,33 @@ fn main() {
         if menu_spec.len() > 0 {
             app = menu_test(app, menu_spec)
         }
+        // Scene tab and script authoring hooks run after the menu spec, so one
+        // process can create a scene, switch tabs and type into its script.
+        let doc_spec = gui.env("NOVA_SCENE_DOC")
+        if doc_spec.len() > 0 {
+            app = handle_mouse_down(app, doc_tab_x(parse_int(doc_spec)) + 40, doc_tab_y() + 10)
+        }
+        let close_spec = gui.env("NOVA_SCENE_CLOSE_DOC")
+        if close_spec.len() > 0 {
+            app = handle_mouse_down(app, doc_tab_x(parse_int(close_spec)) + doc_tab_w() - 16, doc_tab_y() + 10)
+            app = confirm_env(app)
+        }
+        let typed_script = gui.env("NOVA_SCENE_SCRIPT")
+        if typed_script.len() > 0 {
+            app = handle_text(app, typed_script)
+        }
+        let script_key = gui.env("NOVA_SCENE_SCRIPT_KEY")
+        if script_key == "enter" {
+            app = handle_key(app, gui.key_enter(), 0)
+        }
+        if script_key == "backspace" {
+            app = handle_key(app, gui.key_backspace(), 0)
+        }
+        // ⇧-click extends the selection before the drag that moves the group.
+        let multi_spec = gui.env("NOVA_SCENE_MULTI")
+        if multi_spec.len() > 0 {
+            app = multi_test(app, multi_spec)
+        }
         let drag_spec = gui.env("NOVA_SCENE_DRAG")
         if drag_spec.len() > 0 {
             app = drag_test(app, drag_spec)
@@ -3226,8 +5749,23 @@ fn main() {
         if camera_spec.len() > 0 {
             app = camera_test(app, camera_spec)
         }
+        let gizmo_spec = gui.env("NOVA_SCENE_GIZMO")
+        if gizmo_spec.len() > 0 {
+            app = gizmo_test(app, gizmo_spec)
+        }
+        let keys_spec = gui.env("NOVA_SCENE_KEYS")
+        if keys_spec.len() > 0 {
+            app = keys_test(app, keys_spec)
+        }
         if gui.env("NOVA_SCENE_UNDO_AFTER") == "1" {
             app = handle_mouse_down(app, undo_x(app.panels) + 10, history_button_y() + 8)
+        }
+        // Simulation acceptance: tick the real World before the single capture.
+        let tick_count = parse_int(gui.env("NOVA_SCENE_TICKS"))
+        var tick = 0
+        while tick < tick_count {
+            app = app_tick(app)
+            tick = tick + 1
         }
         if gui.open("Nova Engine Studio", window_w(), window_h()) {
             app = app_set_metal(app, start_metal(app.panels))
@@ -3239,6 +5777,17 @@ fn main() {
             if app.tab == 1 {
                 tab_label = "game"
             }
+            if app.tab == 2 {
+                tab_label = "script"
+            }
+            var script_label = "none"
+            if app_script_index(app, app.selected) >= 0 {
+                script_label = "attached"
+            }
+            var script_ok = 0
+            if app_script_program_ok(app) {
+                script_ok = 1
+            }
             var viewport = "cpu"
             if app.metal != 0 {
                 viewport = "metal"
@@ -3246,10 +5795,33 @@ fn main() {
             let position = world_position(app.world, app.selected)
             let rotation = world_rotation(app.world, app.selected)
             let scale = world_scale(app.world, app.selected)
-            let camera_eye = app.tool.camera.eye
-            let camera_target = app.tool.camera.target
+            var camera_eye = app.tool.camera.eye
+            var camera_target = app.tool.camera.target
+            if app.tool.dim == 1 {
+                camera_eye = app.tool.camera_2d.eye
+                camera_target = app.tool.camera_2d.target
+            }
             let camera_distance = v3_len(v3_sub(camera_eye, camera_target))
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu}")
+            var dim_label = "3d"
+            if app.tool.dim == 1 {
+                dim_label = "2d"
+            }
+            var space_label = "world"
+            if app.tool.space == 1 {
+                space_label = "local"
+            }
+            var group_text = ""
+            for id in selection_entities(app) {
+                let picked_at = world_position(app.world, id)
+                group_text = group_text + "${id.index}:${fixed2(picked_at.x)},${fixed2(picked_at.y)},${fixed2(picked_at.z)}|"
+            }
+            let ball_entity = find_tag(app.world, 7)
+            var ball_text = "none"
+            if !entity_is_none(ball_entity) {
+                let ball_at = world_position(app.world, ball_entity)
+                ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
+            }
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }
@@ -3272,7 +5844,7 @@ fn main() {
             event = gui.next_event()
         }
         if app.playing {
-            app = app_set_world(app, world_tick(app.world, fx_ratio(1, 60)))
+            app = app_tick(app)
         }
         gui.begin()
         draw(app)

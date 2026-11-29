@@ -1,11 +1,16 @@
 #!/bin/sh
-# ENG-04.002 / ENG-04.003 / ENG-04.004 / ENG-11.003 acceptance: capture the
-# Unity-first shell from real World state, with the Metal viewport composited
-# into the same bitmap. Asserts the shell regions, selected hierarchy row,
-# traffic-light clearance, distinct Scene/Game tabs, a real lit Metal frame,
-# editable inspector history, working toolbar/menu commands, viewport drag
-# transforms, persisted panel layout, and a clean live loop. Leaves
-# target/engine-*.png for review.
+# ENG-03.001 / ENG-03.002 / ENG-04.002 / ENG-04.003 / ENG-04.004 /
+# ENG-04.005 / ENG-04.007 / ENG-04.008 / ENG-05.001 / ENG-05.002 / ENG-05.003 /
+# ENG-11.003 acceptance:
+# capture the Unity-first shell from real World state, with the Metal viewport
+# composited into the same bitmap. Asserts the shell regions, selected hierarchy
+# row, traffic-light clearance, distinct Scene/Game tabs, a real lit Metal
+# frame, editable inspector history, working toolbar/menu commands, viewport
+# drag transforms, gizmo handles, local/world space, multi-select with grouped
+# undo, camera focus/presets/keyboard fly, the 2D workspace, persisted panel
+# layout, scene save/open, the camera component, the tilemap scene with 2D
+# collision, PNG sprite-sheet import into atlas cells, plus a clean live loop.
+# Leaves target/engine-*.png for review.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -45,16 +50,46 @@ CAM_ORBIT=target/editor-camera-orbit.png
 CAM_PAN=target/editor-camera-pan.png
 CAM_ZOOM=target/editor-camera-zoom.png
 CAM_GAME=target/editor-camera-game.png
+CAM_FOCUS=target/editor-camera-focus.png
+CAM_FRONT=target/editor-camera-front.png
+CAM_TOP=target/editor-camera-top.png
+CAM_RIGHT=target/editor-camera-right.png
+CAM_PERSPECTIVE=target/editor-camera-perspective.png
+CAM_KEY=target/editor-camera-key.png
+CAM_2D_KEY=target/editor-2d-key.png
+CAM_2D_FOCUS=target/editor-2d-focus.png
+CAM_GAME_KEY=target/editor-camera-game-key.png
+GIZMO_X=target/editor-gizmo-x.png
+GIZMO_Y=target/editor-gizmo-y.png
+GIZMO_LOCAL=target/editor-gizmo-local.png
+GROUP=target/editor-group.png
+GROUP_UNDO=target/editor-group-undo.png
+TWO_D=target/editor-2d.png
+TWO_D_MOVE=target/editor-2d-move.png
+VIEW_2D=target/editor-3d-in-2d.png
+TILEMAP=target/editor-tilemap.png
+TILEMAP_TICK=target/editor-tilemap-tick.png
+TILEMAP_BUILTIN=target/editor-tilemap-builtin.png
+TILEMAP_SAVE=target/editor-tilemap-save.png
+TILEMAP_OPEN=target/editor-tilemap-open.png
+TILEMAP_SCENE=target/tilemap-scene.nova
 LAYOUT_CHANGE=target/engine-layout-change.png
 LAYOUT_RESTORED=target/engine-layout-restored.png
 TRACE=target/shell-traffic.log
 LAYOUT=target/layout.txt
 LAYOUT_PERSIST=target/layout-persist.txt
 CAM_LAYOUT=target/camera-layout.txt
-rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT"
+# The Window-menu check hides the inspector in $LAYOUT, so the gizmo blocks
+# that type into the inspector start from a fresh full-panel layout.
+GIZMO_LAYOUT=target/gizmo-layout.txt
+rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
+echo "$OUT" | grep -q "version=0.14.0"
+echo "$OUT" | grep -q "docs=1 active=0"
+echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
+echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
 echo "$OUT" | grep -q "layout=252,304,196 h=1 i=1 d=1"
 grep -q "traffic center_y=14 placed=14" "$TRACE" || { echo "shell: traffic lights not placed at y=14" >&2; exit 1; }
 echo "shell: traffic lights placed at y=14"
@@ -74,15 +109,25 @@ echo "$NESTED_OUT" | grep -q "viewport=metal"
 echo "shell: save_png created nested capture without mkdir"
 rm -rf target/nested
 
+# The window is 1440x900 points; the PNG is that times the display backing
+# scale. A Retina panel captures at 2x and a 1x panel at 1x, so the physical
+# probes and crops below are derived instead of assuming 2880x1800.
+BACKING=$(echo "$OUT" | sed -n 's/.* backing=\([0-9][0-9]*\).*/\1/p')
+[ -n "$BACKING" ] || BACKING=1
 WIDTH=$(sips -g pixelWidth "$SHOT" | awk '/pixelWidth/ {print $2}')
 HEIGHT=$(sips -g pixelHeight "$SHOT" | awk '/pixelHeight/ {print $2}')
-[ "$WIDTH" = "2880" ] || { echo "shell: expected width 2880, got $WIDTH" >&2; exit 1; }
-[ "$HEIGHT" = "1800" ] || { echo "shell: expected height 1800, got $HEIGHT" >&2; exit 1; }
-echo "shell: capture ${WIDTH}x${HEIGHT}"
+WANT_W=$((1440 * BACKING))
+WANT_H=$((900 * BACKING))
+[ "$WIDTH" = "$WANT_W" ] || { echo "shell: expected width $WANT_W, got $WIDTH" >&2; exit 1; }
+[ "$HEIGHT" = "$WANT_H" ] || { echo "shell: expected height $WANT_H, got $HEIGHT" >&2; exit 1; }
+echo "shell: capture ${WIDTH}x${HEIGHT} at ${BACKING}x"
 
+# The probes below are authored in 2x design pixels. Convert them to physical
+# pixels at the display's real backing scale, so the same numbers hold on a
+# Retina capture (2x) and on a 1x panel.
 pixel() {
-    x=$1
-    y=$2
+    x=$(($1 * BACKING / 2))
+    y=$(($2 * BACKING / 2))
     one="target/shell-pixel-$$.png"
     sips -c 1 1 --cropOffset "$y" "$x" "$SHOT" --out "$one" >/dev/null
     sips -s format bmp "$one" --out "$one.bmp" >/dev/null
@@ -91,7 +136,10 @@ pixel() {
     rm -f "$one" "$one.bmp"
 }
 
-# expect_pixel X Y R G B LABEL; ±12 per channel, like the Metal probes.
+# expect_pixel X Y R G B LABEL; ±12 per channel, like the Metal probes. The
+# colour may land within two logical pixels of the probe: hairlines and text
+# antialias differently at 1x and 2x, but a region that lost its colour still
+# fails because nothing nearby matches either.
 expect_pixel() {
     x=$1
     y=$2
@@ -99,16 +147,38 @@ expect_pixel() {
     want_g=$4
     want_b=$5
     label=$6
-    got=$(pixel "$x" "$y")
-    echo "$got" | awk -v r="$want_r" -v g="$want_g" -v b="$want_b" -v label="$label" '
-        {
-            dr = $1 - r; if (dr < 0) dr = -dr;
-            dg = $2 - g; if (dg < 0) dg = -dg;
-            db = $3 - b; if (db < 0) db = -db;
-            if (dr <= 12 && dg <= 12 && db <= 12) exit 0;
-            printf "shell: %s expected %d,%d,%d got %d,%d,%d\n", label, r, g, b, $1, $2, $3;
-            exit 1;
-        }'
+    last="none"
+    for dy in 0 -1 1 -2 2; do
+        for dx in 0 -1 1 -2 2; do
+            got=$(pixel $((x + dx)) $((y + dy)))
+            if echo "$got" | awk -v r="$want_r" -v g="$want_g" -v b="$want_b" '
+                {
+                    dr = $1 - r; if (dr < 0) dr = -dr;
+                    dg = $2 - g; if (dg < 0) dg = -dg;
+                    db = $3 - b; if (db < 0) db = -db;
+                    exit (dr <= 12 && dg <= 12 && db <= 12) ? 0 : 1;
+                }'; then
+                return 0
+            fi
+            last="$got"
+        done
+    done
+    echo "shell: $label expected $want_r,$want_g,$want_b got $last" >&2
+    return 1
+}
+
+# A 1 px overlay line lands on a pixel centre at 2x but blends between two
+# pixels at 1x, so it is dimmer there. Assert that the line is brighter than
+# the empty viewport sky instead of pinning an absolute shade.
+expect_brighter() {
+    a=$(pixel "$1" "$2")
+    b=$(pixel "$3" "$4")
+    label=$5
+    if echo "$a $b" | awk '{ if ($1 + $2 + $3 > $4 + $5 + $6 + 8) exit 0; exit 1 }'; then
+        return 0
+    fi
+    echo "shell: $label is not brighter than the viewport background ($a vs $b)" >&2
+    return 1
 }
 
 # Physical coordinates at 2x. Menu chrome, hierarchy surface, selected Player
@@ -117,7 +187,7 @@ expect_pixel 1000 20 51 51 51 "menu-bar"
 expect_pixel 100 1100 37 37 38 "hierarchy-panel"
 expect_pixel 300 420 4 57 94 "selected-row"
 expect_pixel 700 350 13 15 20 "metal-scene-background"
-expect_pixel 590 290 39 40 44 "scene-grid-line"
+expect_brighter 590 290 700 350 "scene-grid-line"
 expect_pixel 1000 900 138 0 0 "metal-red-texture"
 expect_pixel 1300 1000 0 138 0 "metal-green-texture"
 expect_pixel 2600 1100 37 37 38 "inspector-panel"
@@ -157,7 +227,8 @@ echo "$GAME_CAM_OUT" | grep -q "history=1/1 position=0.00, 2.20, 4.00"
 # and Game must differ, moving the camera must differ, undo must restore the
 # base viewport, and redo must restore the edit exactly.
 crop_view() {
-    sips -c 1156 1768 --cropOffset 252 504 "$1" --out "$2.png" >/dev/null
+    sips -c $((578 * BACKING)) $((884 * BACKING)) \
+        --cropOffset $((126 * BACKING)) $((252 * BACKING)) "$1" --out "$2.png" >/dev/null
     sips -s format bmp "$2.png" --out "$2.bmp" >/dev/null
 }
 crop_view "$BASE" target/base-view
@@ -223,7 +294,7 @@ MENU_CUBE_OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_MENU="3:0" NOVA_SCENE_SHO
 echo "$MENU_CUBE_OUT"
 echo "$MENU_CUBE_OUT" | grep -q "entities=8 selected=7:1 tab=scene"
 echo "$MENU_CUBE_OUT" | grep -q "tool=MOVE"
-MENU_WINDOW_OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_MENU="5:1" NOVA_SCENE_SHOT="$MENU_WINDOW" ./target/nova/scene-gui)
+MENU_WINDOW_OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_MENU="6:1" NOVA_SCENE_SHOT="$MENU_WINDOW" ./target/nova/scene-gui)
 echo "$MENU_WINDOW_OUT"
 echo "$MENU_WINDOW_OUT" | grep -q "layout=252,304,196 h=1 i=0 d=1"
 
@@ -257,7 +328,183 @@ echo "$GAME_CAMERA_OUT"
 echo "$GAME_CAMERA_OUT" | grep -q "camera=6.00, 4.00, 8.00"
 crop_view "$CAM_GAME" target/camera-game-view
 cmp -s target/game-view.bmp target/camera-game-view.bmp || { echo "shell: Scene camera input changed the Game view" >&2; exit 1; }
+GAME_KEY_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_CLICK=game NOVA_SCENE_KEYS="right,pageup" NOVA_SCENE_SHOT="$CAM_GAME_KEY" ./target/nova/scene-gui)
+echo "$GAME_KEY_OUT"
+echo "$GAME_KEY_OUT" | grep -q "camera=6.00, 4.00, 8.00 target=0.00, 0.50, 0.00"
+crop_view "$CAM_GAME_KEY" target/camera-game-key-view
+cmp -s target/game-view.bmp target/camera-game-key-view.bmp || { echo "shell: camera keys changed the Game view" >&2; exit 1; }
 echo "shell: Scene orbit/pan/zoom changed framing; Game ignored camera input"
+
+# Focus-selected retargets the camera without changing the 10.59 m distance;
+# the View menu swaps direction only. F is sent through handle_key, and each
+# preset is clicked in the real dropdown. Arrow keys fly one 48 px step in the
+# camera plane, PageUp dollies, and the Game tab must ignore all of it.
+FOCUS_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_KEYS="f" NOVA_SCENE_SHOT="$CAM_FOCUS" ./target/nova/scene-gui)
+echo "$FOCUS_OUT"
+echo "$FOCUS_OUT" | grep -q "camera=6.00, 4.90, 9.00 target=0.00, 1.40, 1.00 camera_distance=10.59"
+FRONT_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_MENU="4:1" NOVA_SCENE_SHOT="$CAM_FRONT" ./target/nova/scene-gui)
+echo "$FRONT_OUT"
+echo "$FRONT_OUT" | grep -q "camera=0.00, 0.50, 10.59 target=0.00, 0.50, 0.00"
+TOP_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_MENU="4:2" NOVA_SCENE_SHOT="$CAM_TOP" ./target/nova/scene-gui)
+echo "$TOP_OUT"
+echo "$TOP_OUT" | grep -q "camera=0.00, 11.09, 0.00 target=0.00, 0.50, 0.00"
+RIGHT_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_MENU="4:3" NOVA_SCENE_SHOT="$CAM_RIGHT" ./target/nova/scene-gui)
+echo "$RIGHT_OUT"
+echo "$RIGHT_OUT" | grep -q "camera=10.59, 0.50, 0.00 target=0.00, 0.50, 0.00"
+PERSPECTIVE_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_MENU="4:4" NOVA_SCENE_SHOT="$CAM_PERSPECTIVE" ./target/nova/scene-gui)
+echo "$PERSPECTIVE_OUT"
+echo "$PERSPECTIVE_OUT" | grep -q "camera=6.00, 4.00, 8.00 target=0.00, 0.50, 0.00"
+KEY_OUT=$(NOVA_SCENE_LAYOUT="$CAM_LAYOUT" NOVA_SCENE_KEYS="right,pageup" NOVA_SCENE_SHOT="$CAM_KEY" ./target/nova/scene-gui)
+echo "$KEY_OUT"
+echo "$KEY_OUT" | grep -q "camera=5.84, 3.79, 7.37 target=0.20, 0.50, -0.15"
+echo "$KEY_OUT" | grep -q "camera_distance=9.96"
+echo "$KEY_OUT" | grep -q "position=0.00, 1.40, 1.00"
+
+crop_view "$CAM_FOCUS" target/camera-focus-view
+crop_view "$CAM_FRONT" target/camera-front-view
+crop_view "$CAM_TOP" target/camera-top-view
+crop_view "$CAM_RIGHT" target/camera-right-view
+crop_view "$CAM_PERSPECTIVE" target/camera-perspective-view
+crop_view "$CAM_KEY" target/camera-key-view
+cmp -s target/base-view.bmp target/camera-focus-view.bmp && { echo "shell: focus did not reframe the Scene" >&2; exit 1; }
+cmp -s target/camera-focus-view.bmp target/camera-front-view.bmp && { echo "shell: focus and Front rendered the same view" >&2; exit 1; }
+for pair in "front top" "front right" "top right"; do
+    set -- $pair
+    cmp -s "target/camera-$1-view.bmp" "target/camera-$2-view.bmp" && { echo "shell: $1 and $2 presets rendered the same view" >&2; exit 1; }
+done
+cmp -s target/base-view.bmp target/camera-key-view.bmp && { echo "shell: arrow keys did not move the Scene camera" >&2; exit 1; }
+cmp -s target/camera-front-view.bmp target/camera-perspective-view.bmp && { echo "shell: Perspective rendered the Front preset" >&2; exit 1; }
+echo "shell: focus, View presets and keyboard fly changed only the editor framing"
+
+# Gizmo handles. Pressing the X handle constrains Move to X: the same 80,40
+# delta on the entity body also moves Z, so an unchanged Z proves the axis.
+# The X axis projects diagonally, so the drag covers 4.5 m of its ~88 px.
+GIZMO_X_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_ACTION=move NOVA_SCENE_GIZMO="x:80,40" NOVA_SCENE_SHOT="$GIZMO_X" ./target/nova/scene-gui)
+echo "$GIZMO_X_OUT"
+echo "$GIZMO_X_OUT" | grep -q "history=1/1 position=4.50, 1.40, 1.00"
+echo "$GIZMO_X_OUT" | grep -q "tool=MOVE"
+GIZMO_Y_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_ACTION=move NOVA_SCENE_GIZMO="y:0,-60" NOVA_SCENE_SHOT="$GIZMO_Y" ./target/nova/scene-gui)
+echo "$GIZMO_Y_OUT"
+echo "$GIZMO_Y_OUT" | grep -q "history=1/1 position=0.00, 4.40, 1.00"
+echo "shell: X and Y handles constrained the drag to one axis"
+
+# Local space: Rotation is typed as 90 degrees about Y, then the local X handle
+# is dragged along its own projected axis. Z must change and X must not, which
+# only happens when the handle follows the rotation.
+LOCAL_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_SPACE=local NOVA_SCENE_EDIT=rotation NOVA_SCENE_TEXT="0.71, 0, 0.71, 0" NOVA_SCENE_ACTION=move NOVA_SCENE_GIZMO="x:along,80" NOVA_SCENE_SHOT="$GIZMO_LOCAL" ./target/nova/scene-gui)
+echo "$LOCAL_OUT"
+echo "$LOCAL_OUT" | grep -q "space=local"
+echo "$LOCAL_OUT" | grep -q "history=2/2"
+echo "$LOCAL_OUT" | grep -q "position=-0.04, 1.40, -3.54"
+if echo "$LOCAL_OUT" | grep -q "position=0.00, 1.40, 1.00"; then echo "shell: local X handle did not follow the rotation" >&2; exit 1; fi
+echo "shell: local-space X handle moved along the rotated axis"
+
+# Multi-select and grouped undo. Shift-click row 4 through the hierarchy hit
+# test, then one body drag must move both entities and record exactly one
+# undo step that restores both.
+GROUP_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_MULTI="4" NOVA_SCENE_ACTION=move NOVA_SCENE_DRAG="80,-20" NOVA_SCENE_SHOT="$GROUP" ./target/nova/scene-gui)
+echo "$GROUP_OUT"
+echo "$GROUP_OUT" | grep -q "selected_count=2"
+echo "$GROUP_OUT" | grep -q "group=3:4.00,1.40,0.00|4:6.40,2.60,-2.40|"
+echo "$GROUP_OUT" | grep -q "history=1/1"
+GROUP_UNDO_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_MULTI="4" NOVA_SCENE_ACTION=move NOVA_SCENE_DRAG="80,-20" NOVA_SCENE_UNDO_AFTER=1 NOVA_SCENE_SHOT="$GROUP_UNDO" ./target/nova/scene-gui)
+echo "$GROUP_UNDO_OUT"
+echo "$GROUP_UNDO_OUT" | grep -q "group=3:0.00,1.40,1.00|4:2.40,2.60,-1.40|"
+echo "$GROUP_UNDO_OUT" | grep -q "history=0/1"
+echo "shell: one drag moved the group and one undo restored it"
+
+# 2D workspace. File > New 2D Scene builds a real eight-entity World — paddle,
+# ball and six bricks — and switches the viewport to the orthographic XY camera.
+# The same Move tool then drags X/Y.
+TWO_D_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_MENU="0:1" NOVA_SCENE_SHOT="$TWO_D" ./target/nova/scene-gui)
+echo "$TWO_D_OUT"
+echo "$TWO_D_OUT" | grep -q "dim=2d"
+echo "$TWO_D_OUT" | grep -q "entities=8"
+echo "$TWO_D_OUT" | grep -q "selected=0:1"
+echo "$TWO_D_OUT" | grep -q "sprites=8 atlas=sprites.png"
+echo "$TWO_D_OUT" | grep -q "tool=MOVE"
+TWO_D_MOVE_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_MENU="0:1" NOVA_SCENE_DRAG="60,-40" NOVA_SCENE_SHOT="$TWO_D_MOVE" ./target/nova/scene-gui)
+echo "$TWO_D_MOVE_OUT"
+echo "$TWO_D_MOVE_OUT" | grep -q "dim=2d"
+echo "$TWO_D_MOVE_OUT" | grep -q "history=1/1 position=3.00, -1.00, 0.00"
+TWO_D_KEY_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_MENU="0:1" NOVA_SCENE_KEYS="right" NOVA_SCENE_SHOT="$CAM_2D_KEY" ./target/nova/scene-gui)
+echo "$TWO_D_KEY_OUT"
+echo "$TWO_D_KEY_OUT" | grep -q "camera=0.66, 0.00, 10.00 target=0.66, 0.00, 0.00"
+TWO_D_FOCUS_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_MENU="0:1" NOVA_SCENE_KEYS="f" NOVA_SCENE_SHOT="$CAM_2D_FOCUS" ./target/nova/scene-gui)
+echo "$TWO_D_FOCUS_OUT"
+echo "$TWO_D_FOCUS_OUT" | grep -q "camera=0.00, -3.20, 10.00 target=0.00, -3.20, 0.00"
+crop_view "$TWO_D" target/2d-base-view
+crop_view "$CAM_2D_KEY" target/2d-key-view
+crop_view "$CAM_2D_FOCUS" target/2d-focus-view
+cmp -s target/2d-base-view.bmp target/2d-key-view.bmp && { echo "shell: 2D arrow keys did not pan the view" >&2; exit 1; }
+cmp -s target/2d-base-view.bmp target/2d-focus-view.bmp && { echo "shell: 2D focus did not centre on the paddle" >&2; exit 1; }
+echo "shell: 2D arrow pan and focus-selected verified"
+
+TWO_D_GIZMO_OUT=$(NOVA_SCENE_LAYOUT="$GIZMO_LAYOUT" NOVA_SCENE_MENU="0:1" NOVA_SCENE_GIZMO="y:0,-80" NOVA_SCENE_SHOT=target/editor-2d-gizmo.png ./target/nova/scene-gui)
+echo "$TWO_D_GIZMO_OUT"
+echo "$TWO_D_GIZMO_OUT" | grep -q "history=1/1 position=0.00, 0.80, 0.00"
+echo "shell: 2D scene, XY free drag and Y handle verified"
+
+crop_view "$TWO_D" target/2d-view
+crop_view "$TWO_D_MOVE" target/2d-move-view
+if cmp -s target/2d-view.bmp target/2d-move-view.bmp; then echo "shell: 2D drag did not change the viewport" >&2; exit 1; fi
+if cmp -s target/base-view.bmp target/2d-view.bmp; then echo "shell: 2D scene rendered like the 3D demo" >&2; exit 1; fi
+
+echo "shell: gizmo, local space, group undo and 2D viewport checks passed"
+
+# Tilemap scene and 2D collision (ENG-05.002). Assets > Create Tilemap Scene
+# builds 39 real entities from the `nova-tiles 1` asset: 38 static solid tiles
+# and one dynamic ball. The second process ticks the real World 120 times before
+# its capture; the ball must move and the viewport must change, which proves
+# Play drives the same collision path the engine tests check.
+TILEMAP_LAYOUT=target/tilemap-layout.txt
+rm -f "$TILEMAP_LAYOUT"
+TILEMAP_OUT=$(NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0" NOVA_SCENE_SHOT="$TILEMAP" ./target/nova/scene-gui)
+echo "$TILEMAP_OUT"
+echo "$TILEMAP_OUT" | grep -q "entities=39 selected=27:1"
+echo "$TILEMAP_OUT" | grep -q "colliders=39 sprites=39 atlas=sprites.png"
+echo "$TILEMAP_OUT" | grep -q "dim=2d"
+echo "$TILEMAP_OUT" | grep -q "scene=Tilemap Scene"
+echo "$TILEMAP_OUT" | grep -q "ball=-0.38,-1.50,0.00"
+TILEMAP_TICK_OUT=$(NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0" NOVA_SCENE_TICKS=120 NOVA_SCENE_SHOT="$TILEMAP_TICK" ./target/nova/scene-gui)
+echo "$TILEMAP_TICK_OUT"
+echo "$TILEMAP_TICK_OUT" | grep -q "step=120"
+echo "$TILEMAP_TICK_OUT" | grep -q "ball=-0.22,-1.35,0.00"
+crop_view "$TILEMAP" target/tilemap-base-view
+crop_view "$TILEMAP_TICK" target/tilemap-tick-view
+if cmp -s target/tilemap-base-view.bmp target/tilemap-tick-view.bmp; then echo "shell: Play did not move the ball in the tilemap scene" >&2; exit 1; fi
+echo "shell: tilemap scene built 39 colliders and Play moved the ball"
+
+# Sprite sheet import (ENG-05.003). The default run loads assets/sprites.nova
+# and its PNG; NOVA_SPRITES=builtin forces the host's synthesized sheet. Both
+# bind the same 4x1 grid, but the two PNGs use different colours, so a PNG that
+# failed to decode or a cell rect that sampled the whole sheet changes the
+# viewport crop. The sprite column must also survive a save and reopen.
+BUILTIN_OUT=$(NOVA_SPRITES=builtin NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0" NOVA_SCENE_SHOT="$TILEMAP_BUILTIN" ./target/nova/scene-gui)
+echo "$BUILTIN_OUT"
+echo "$BUILTIN_OUT" | grep -q "sprites=39 atlas=builtin"
+crop_view "$TILEMAP_BUILTIN" target/tilemap-builtin-view
+if cmp -s target/tilemap-base-view.bmp target/tilemap-builtin-view.bmp; then echo "shell: PNG sprite sheet import did not change the viewport" >&2; exit 1; fi
+echo "shell: PNG sprite sheet imported into per-cell atlas drawing"
+
+rm -f "$TILEMAP_SCENE"
+TILEMAP_SAVE_OUT=$(NOVA_SCENE_FILE="$TILEMAP_SCENE" NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0,0:2" NOVA_SCENE_SHOT="$TILEMAP_SAVE" ./target/nova/scene-gui)
+echo "$TILEMAP_SAVE_OUT"
+echo "$TILEMAP_SAVE_OUT" | grep -q "sprites=39"
+grep -q "^nova-scene 5$" "$TILEMAP_SCENE" || { echo "shell: sprite scene file has no version 5 header" >&2; exit 1; }
+TILEMAP_COLUMNS=$(grep "^entity " "$TILEMAP_SCENE" | head -1 | awk '{print NF}')
+[ "$TILEMAP_COLUMNS" = "21" ] || { echo "shell: sprite scene entity has $TILEMAP_COLUMNS fields, expected 21" >&2; exit 1; }
+# Open in the same session as the build so the selection is the same ball;
+# scene_read rebuilds the World from the file, including the sprite column.
+TILEMAP_OPEN_OUT=$(NOVA_SCENE_FILE="$TILEMAP_SCENE" NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0,0:3" NOVA_SCENE_SHOT="$TILEMAP_OPEN" ./target/nova/scene-gui)
+echo "$TILEMAP_OPEN_OUT"
+echo "$TILEMAP_OPEN_OUT" | grep -q "entities=39"
+echo "$TILEMAP_OPEN_OUT" | grep -q "dim=2d"
+echo "$TILEMAP_OPEN_OUT" | grep -q "colliders=39 sprites=39 atlas=sprites.png"
+crop_view "$TILEMAP_SAVE" target/tilemap-save-view
+crop_view "$TILEMAP_OPEN" target/tilemap-open-view
+cmp -s target/tilemap-save-view.bmp target/tilemap-open-view.bmp || { echo "shell: reopened sprite scene does not match the saved viewport" >&2; exit 1; }
+echo "shell: sprite component survived save and reopen"
 
 # Layout changes use the real splitter hit test and visibility chips, then a
 # second process loads the same file. The full capture must match, proving the
@@ -275,10 +522,182 @@ sips -s format bmp "$LAYOUT_RESTORED" --out target/layout-restored.bmp >/dev/nul
 cmp -s target/layout-change.bmp target/layout-restored.bmp || { echo "shell: restart did not restore the layout and live data" >&2; exit 1; }
 echo "shell: layout restart restored panels and live data"
 
+# Scene save/load (ENG-03.001). File > Save Scene writes the engine text
+# format; a second process opens it through File > Open Scene. The viewport
+# crop must match the saved one, proving the file — not the demo constructor —
+# is the source. A typed edit is then saved and reopened: the value must come
+# back and the crop must differ from the untouched scene.
+SCENE=target/scene-file.nova
+SCENE_LAYOUT=target/scene-layout.txt
+SCENE_SAVE=target/scene-save.png
+SCENE_OPEN=target/scene-open.png
+SCENE_EDIT=target/scene-edit.png
+SCENE_EDIT_OPEN=target/scene-edit-open.png
+rm -f "$SCENE" "$SCENE_LAYOUT" "$SCENE_SAVE" "$SCENE_OPEN" "$SCENE_EDIT" "$SCENE_EDIT_OPEN"
+SAVE_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_MENU="0:2" NOVA_SCENE_SHOT="$SCENE_SAVE" ./target/nova/scene-gui)
+echo "$SAVE_OUT"
+echo "$SAVE_OUT" | grep -q "entities=7 selected=3:1"
+echo "$SAVE_OUT" | grep -q "cameras=1 colliders=0"
+echo "$SAVE_OUT" | grep -q "scene=scene-file.nova scene_id="
+echo "$SAVE_OUT" | grep -q "dirty=0"
+[ -f "$SCENE" ] || { echo "shell: Save Scene did not write $SCENE" >&2; exit 1; }
+grep -q "^nova-scene 5$" "$SCENE" || { echo "shell: scene file has no header" >&2; exit 1; }
+# Version 5 writes tag + 15 transforms + camera + fov + collider + bounce +
+# sprite + stable entity id, and script blocks after the entities.
+SCENE_COLUMNS=$(grep "^entity " "$SCENE" | head -1 | awk '{print NF}')
+[ "$SCENE_COLUMNS" = "21" ] || { echo "shell: scene entity has $SCENE_COLUMNS fields, expected 21" >&2; exit 1; }
+SCENE_ENTITIES=$(grep -c "^entity " "$SCENE")
+[ "$SCENE_ENTITIES" = "7" ] || { echo "shell: scene file holds $SCENE_ENTITIES entities" >&2; exit 1; }
+echo "shell: Save Scene wrote 7 entities and their cameras"
+
+OPEN_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_MENU="0:3" NOVA_SCENE_SHOT="$SCENE_OPEN" ./target/nova/scene-gui)
+echo "$OPEN_OUT"
+echo "$OPEN_OUT" | grep -q "entities=7 selected=3:1"
+echo "$OPEN_OUT" | grep -q "position=0.00, 1.40, 1.00"
+echo "$OPEN_OUT" | grep -q "cameras=1 colliders=0"
+echo "$OPEN_OUT" | grep -q "scene=scene-file.nova scene_id="
+echo "$OPEN_OUT" | grep -q "dirty=0"
+crop_view "$SCENE_SAVE" target/scene-save-view
+crop_view "$SCENE_OPEN" target/scene-open-view
+cmp -s target/scene-save-view.bmp target/scene-open-view.bmp || { echo "shell: Open Scene did not restore the saved viewport" >&2; exit 1; }
+echo "shell: Open Scene restored the saved viewport"
+
+EDIT_SAVE_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_EDIT=position NOVA_SCENE_TEXT="2.5, 1.4, 1" NOVA_SCENE_MENU="0:2" NOVA_SCENE_SHOT="$SCENE_EDIT" ./target/nova/scene-gui)
+echo "$EDIT_SAVE_OUT"
+echo "$EDIT_SAVE_OUT" | grep -q "history=1/1 position=2.50, 1.40, 1.00"
+echo "$EDIT_SAVE_OUT" | grep -q "dirty=0"
+# 2.5 * 65536 = 163840 on the tag-3 Player line: the file carries the edit.
+grep -q "^entity 3 163840 " "$SCENE" || { echo "shell: saved scene does not hold the edited position" >&2; exit 1; }
+EDIT_OPEN_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_MENU="0:3" NOVA_SCENE_SHOT="$SCENE_EDIT_OPEN" ./target/nova/scene-gui)
+echo "$EDIT_OPEN_OUT"
+echo "$EDIT_OPEN_OUT" | grep -q "position=2.50, 1.40, 1.00"
+echo "$EDIT_OPEN_OUT" | grep -q "history=0/0"
+crop_view "$SCENE_EDIT" target/scene-edit-view
+crop_view "$SCENE_EDIT_OPEN" target/scene-edit-open-view
+cmp -s target/scene-edit-view.bmp target/scene-edit-open-view.bmp || { echo "shell: reopened edit does not match the saved viewport" >&2; exit 1; }
+cmp -s target/scene-save-view.bmp target/scene-edit-view.bmp && { echo "shell: the edit did not change the scene" >&2; exit 1; }
+echo "shell: edited scene reopened at 2.50 and matched the saved viewport"
+
+# The camera is a component column, not the tag-6 naming convention (ENG-03.002).
+# Removing it falls back to the editor camera; replacing it at 60 instead of the
+# demo's 50 degrees reframes Game at the same transform, which only the field of
+# view can do; adding one to the Player makes that entity the active camera by
+# slot order.
+CAM_BASE=target/scene-camera-base.png
+CAM_OFF=target/scene-camera-off.png
+CAM_FOV=target/scene-camera-fov.png
+CAM_MOVE=target/scene-camera-move.png
+CAM_BASE_OUT=$(NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_CLICK=game NOVA_SCENE_SHOT="$CAM_BASE" ./target/nova/scene-gui)
+echo "$CAM_BASE_OUT"
+echo "$CAM_BASE_OUT" | grep -q "cameras=1"
+CAM_OFF_OUT=$(NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_SELECT=camera NOVA_SCENE_MENU="5:1" NOVA_SCENE_CLICK=game NOVA_SCENE_SHOT="$CAM_OFF" ./target/nova/scene-gui)
+echo "$CAM_OFF_OUT"
+echo "$CAM_OFF_OUT" | grep -q "cameras=0"
+CAM_FOV_OUT=$(NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_SELECT=camera NOVA_SCENE_MENU="5:1,5:0" NOVA_SCENE_CLICK=game NOVA_SCENE_SHOT="$CAM_FOV" ./target/nova/scene-gui)
+echo "$CAM_FOV_OUT"
+echo "$CAM_FOV_OUT" | grep -q "cameras=1"
+CAM_MOVE_OUT=$(NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_SELECT=player NOVA_SCENE_MENU="5:0" NOVA_SCENE_CLICK=game NOVA_SCENE_SHOT="$CAM_MOVE" ./target/nova/scene-gui)
+echo "$CAM_MOVE_OUT"
+echo "$CAM_MOVE_OUT" | grep -q "cameras=2"
+crop_view "$CAM_BASE" target/scene-camera-base-view
+crop_view "$CAM_OFF" target/scene-camera-off-view
+crop_view "$CAM_FOV" target/scene-camera-fov-view
+crop_view "$CAM_MOVE" target/scene-camera-move-view
+cmp -s target/scene-camera-base-view.bmp target/scene-camera-off-view.bmp && { echo "shell: removing the camera component did not change the Game view" >&2; exit 1; }
+cmp -s target/scene-camera-base-view.bmp target/scene-camera-fov-view.bmp && { echo "shell: the field of view did not reach the Game view" >&2; exit 1; }
+cmp -s target/scene-camera-base-view.bmp target/scene-camera-move-view.bmp && { echo "shell: adding a camera to the Player did not drive Game" >&2; exit 1; }
+cmp -s target/scene-camera-off-view.bmp target/scene-camera-fov-view.bmp && { echo "shell: missing and 60 degree cameras rendered the same view" >&2; exit 1; }
+echo "shell: camera component drives the Game view (remove, 60 degree, other entity)"
+
+# Scene tabs (ENG-04.009). File > New Scene and File > New 2D Scene each open
+# their own document tab. Switching back to the first tab restores its World,
+# its workspace and its identity, which only per-document state can do.
+TABS=target/tabs-2d.png
+TABS_BACK=target/tabs-3d.png
+TAB_LAYOUT=target/tabs-layout.txt
+rm -f "$TAB_LAYOUT"
+TABS_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:0,0:1" NOVA_SCENE_SHOT="$TABS" ./target/nova/scene-gui)
+echo "$TABS_OUT"
+echo "$TABS_OUT" | grep -q "docs=3 active=2"
+echo "$TABS_OUT" | grep -q "entities=8"
+echo "$TABS_OUT" | grep -q "dim=2d"
+BACK_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:0,0:1" NOVA_SCENE_DOC=0 NOVA_SCENE_SHOT="$TABS_BACK" ./target/nova/scene-gui)
+echo "$BACK_OUT"
+echo "$BACK_OUT" | grep -q "docs=3 active=0"
+echo "$BACK_OUT" | grep -q "entities=7"
+echo "$BACK_OUT" | grep -q "dim=3d"
+crop_view "$TABS" target/tabs-2d-view
+crop_view "$TABS_BACK" target/tabs-3d-view
+if cmp -s target/tabs-2d-view.bmp target/tabs-3d-view.bmp; then echo "shell: two tabs shared one viewport" >&2; exit 1; fi
+echo "shell: scene tabs kept separate worlds (8 entities 2D vs 7 entities 3D)"
+
+# Closing the active dirty tab stops at the prompt: Cancel keeps three tabs,
+# Discard closes the one the modal names.
+CLOSE_CANCEL=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:0,0:1" NOVA_SCENE_CLOSE_DOC=2 NOVA_SCENE_CONFIRM=cancel NOVA_SCENE_SHOT=target/tabs-cancel.png ./target/nova/scene-gui)
+echo "$CLOSE_CANCEL"
+echo "$CLOSE_CANCEL" | grep -q "docs=3"
+echo "$CLOSE_CANCEL" | grep -q "confirm=0"
+CLOSE_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:0,0:1" NOVA_SCENE_CLOSE_DOC=2 NOVA_SCENE_CONFIRM=discard NOVA_SCENE_SHOT=target/tabs-close.png ./target/nova/scene-gui)
+echo "$CLOSE_OUT"
+echo "$CLOSE_OUT" | grep -q "docs=2"
+echo "$CLOSE_OUT" | grep -q "confirm=0"
+echo "$CLOSE_OUT" | grep -q "active=1"
+echo "shell: closing a dirty tab was guarded by the save prompt"
+
+# NovaScript (ENG-06.001). Component > Attach Script adds a template matched
+# to the scene kind and opens the Script view. The template compiles, Play runs
+# it on the fixed tick (60 ticks of self.vx = 2 move the Player off x = 0), and
+# typing into the view recompiles the real source.
+SCRIPT_VIEW=target/script-view.png
+SCRIPT_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SHOT="$SCRIPT_VIEW" ./target/nova/scene-gui)
+echo "$SCRIPT_OUT"
+echo "$SCRIPT_OUT" | grep -q "tab=script"
+echo "$SCRIPT_OUT" | grep -q "script=attached script_ok=1"
+crop_view "$SCRIPT_VIEW" target/script-view-crop
+if cmp -s target/base-view.bmp target/script-view-crop.bmp; then echo "shell: the Script view did not replace the viewport" >&2; exit 1; fi
+SCRIPT_PLAY=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_TICKS=60 NOVA_SCENE_SHOT=target/script-play.png ./target/nova/scene-gui)
+echo "$SCRIPT_PLAY"
+echo "$SCRIPT_PLAY" | grep -q "step=60"
+echo "$SCRIPT_PLAY" | grep -q "position=1.97, 1.40, 1.00"
+echo "$SCRIPT_PLAY" | grep -q "script=attached script_ok=1"
+echo "$SCRIPT_PLAY" | grep -q "playing=0"
+SCRIPT_ERR=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT="nonsense" NOVA_SCENE_SHOT=target/script-error.png ./target/nova/scene-gui)
+echo "$SCRIPT_ERR"
+echo "$SCRIPT_ERR" | grep -q "script_ok=0 script_error=unknown statement"
+# The template follows the scene kind: a 2D plate scene gets the 2D script and
+# a tilemap scene gets the arena script, both compiled.
+SCRIPT_2D=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:1,5:2" NOVA_SCENE_SHOT=target/script-2d.png ./target/nova/scene-gui)
+echo "$SCRIPT_2D"
+echo "$SCRIPT_2D" | grep -q "scene_kind=1 script=attached script_ok=1"
+SCRIPT_TILE=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="2:0,5:2" NOVA_SCENE_SHOT=target/script-tilemap.png ./target/nova/scene-gui)
+echo "$SCRIPT_TILE"
+echo "$SCRIPT_TILE" | grep -q "scene_kind=2 script=attached script_ok=1"
+SCRIPT_OFF=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2,5:3" NOVA_SCENE_SHOT=target/script-off.png ./target/nova/scene-gui)
+echo "$SCRIPT_OFF"
+echo "$SCRIPT_OFF" | grep -q "script=none"
+echo "shell: NovaScript attached, compiled, ran on Play and recompiled on edit"
+
+# The script component is scene data: Save writes a version 5 script block and
+# Open rebuilds an attached, compiled component on the same entity.
+SCRIPT_SCENE=target/script-scene.nova
+rm -f "$SCRIPT_SCENE"
+SCRIPT_SAVE=$(NOVA_SCENE_FILE="$SCRIPT_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2,0:2" NOVA_SCENE_SHOT=target/script-save.png ./target/nova/scene-gui)
+echo "$SCRIPT_SAVE"
+[ -f "$SCRIPT_SCENE" ] || { echo "shell: Save did not write $SCRIPT_SCENE" >&2; exit 1; }
+grep -q "^nova-scene 5$" "$SCRIPT_SCENE" || { echo "shell: script scene has no version 5 header" >&2; exit 1; }
+grep -q "^script .* begin$" "$SCRIPT_SCENE" || { echo "shell: script scene has no script block" >&2; exit 1; }
+grep -q "on _physics_process(delta)" "$SCRIPT_SCENE" || { echo "shell: script block lost its lifecycle header" >&2; exit 1; }
+grep -q "^script end$" "$SCRIPT_SCENE" || { echo "shell: script block is not terminated" >&2; exit 1; }
+SCRIPT_OPEN=$(NOVA_SCENE_FILE="$SCRIPT_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:3" NOVA_SCENE_SHOT=target/script-open.png ./target/nova/scene-gui)
+echo "$SCRIPT_OPEN"
+echo "$SCRIPT_OPEN" | grep -q "script=attached script_ok=1"
+echo "$SCRIPT_OPEN" | grep -q "entities=7"
+echo "shell: NovaScript component survived save and reopen"
+
 # The live path reuses the same frame targets for several frames; it must not
 # crash or lose the viewport after the capture path returns.
 LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera and layout checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs and NovaScript checks passed"

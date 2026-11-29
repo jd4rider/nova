@@ -81,6 +81,56 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   1280×960, visible +Z/+Y/+X face pixels within ±12, and no hidden -Z/-X face
   leak; `metal.sh` and `shutdown.sh` stay green.
 
+## ENG-03 — Scene and asset system
+
+- **ENG-03.001 — Scene save/load.** DONE.
+  `libraries/nova-engine/src/scene_file.nova` writes a World as a
+  deterministic `nova-scene` text file and parses it back (the format is now
+  version 3 with the sprite column; version 1 and 2 files still load); the
+  collider columns ride along with the camera. Values are raw
+  Q16.16 integers, so the round trip is bit-exact; each entity's tag,
+  position, rotation, scale, velocity and camera component is written in slot
+  order, with gravity in the header. Parsing is strict and all-or-nothing, and
+  the module does no I/O: Studio owns the path and calls `gui.read`/`gui.write`.
+  File > Save Scene (`⌘S`) and File > Open Scene (`⌘O`) write and rebuild the
+  World, keep a selection that still resolves, clear history, and drive the
+  title strip's file name and saved/unsaved state. Acceptance:
+  `engine_test.nova::scene_file_roundtrip` (hash equality, byte-identical
+  second write, camera preserved) and `::scene_file_rejects_broken_input`;
+  `shell.sh` saves seven entities, reopens in a second process with a
+  byte-identical Scene viewport crop, edits the Player to `2.50`, saves,
+  reopens and matches the edited crop while differing from the untouched
+  scene. Installed as 0.10.0.
+- **ENG-03.002 — Camera component.** DONE. `World` gained `cams`/`cam_fov`
+  columns with `world_has_camera`, `world_camera_fov`, `world_set_camera`,
+  `world_clear_camera`, `world_first_camera` and `world_camera_count`. Game
+  renders through the first live camera in slot order, using that entity's
+  transform and field of view, and falls back to the editor camera when no
+  entity has one. Component > Add Camera / Remove Camera, `Create Camera`,
+  duplication and scene save/load all maintain the column, and the viewport
+  footer names the active camera and its field of view. The demo camera keeps
+  50°; new cameras default to 60°. Acceptance:
+  `engine_test.nova::camera_component_lifecycle` (presence, fov, slot order,
+  clear, despawn, reused slot) and `shell.sh` removes the component
+  (`cameras=0`, Game crop changes), replaces it at 60° at the same transform
+  (crop changes, which only the fov can cause) and adds one to the Player
+  (`cameras=2`, active by slot order).
+
+- **ENG-03.003 — Scene and entity identity.** DONE. `identity.nova` generates
+  canonical UUID text from a deterministic 128-bit mix of a caller seed and a
+  key (no entropy source, so a scene replays reproducibly), and validates it
+  strictly. `World` gained a `uid` column generated at spawn from the slot,
+  the generation and `uid_seed`; `world_uid`, `world_set_uid`,
+  `world_set_uid_seed` and `world_find_uid` are the public surface. The scene
+  file is now `nova-scene 5`: it carries the document's stable id, its atlas
+  path and a UUID per entity, parsed strictly with duplicate detection, and
+  versions 1-4 still load. New and Open stop at a Save / Discard / Cancel
+  modal when the document is dirty, and Save adopts a path-derived id once.
+  Acceptance: `engine_test.nova::scene_file_roundtrip` (ids written and read
+  verbatim, reseeded world, duplicate/malformed ids rejected) and
+  `shell.sh` save/open crops; the prompt is exercised by the scene-tab close
+  check.
+
 ## Cross-cutting
 
 - **ENG-X.001 — Imported qualified struct signatures.** DONE.
@@ -148,6 +198,22 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   to `1.20, 2.60, 1.20`, creates entity `7:1`, duplicates, deletes, toggles
   snap/grid, opens GameObject and Window menus, and checks drag undo. Installed
   as Studio 0.6.0.
+- **ENG-04.007 — Gizmo handles, local/world space and grouped undo.** DONE.
+  Move/Rotate/Scale draw X/Y/Z handles from the selected entity (X/Y only in
+  the 2D workspace). Pressing a handle constrains the drag to that axis, and a
+  14 px dead zone keeps a press on the entity body a free drag. `L` toggles
+  local space, where the handles rotate with the entity and a Move follows the
+  rotated axis. ⇧-click adds or removes a hierarchy or Scene entity; one drag
+  moves the whole selection and records one `EditBatch`, so a single undo
+  restores every member. History is now a list of batches; a typed edit or a
+  single-entity drag is a batch of one. Acceptance:
+  `sh examples/scene-gui/tests/shell.sh` presses the X handle with an 80,40
+  delta and requires Z to stay at `1.00`, presses the Y handle to `4.40`,
+  rotates to `0.71,0,0.71,0` and requires the local X handle to move along -Z
+  (`-0.04, 1.40, -3.54`, `history=2/2`), and ⇧-clicks the Key Light so one drag
+  yields `group=3:4.00,1.40,0.00|4:6.40,2.60,-2.40|` with `history=1/1`, then
+  `group=3:0.00,1.40,1.00|4:2.40,2.60,-1.40|` and `history=0/1` after one undo.
+  Installed as Studio 0.8.0.
 - **ENG-04.005 — Editor camera controls.** DONE. Scene keeps an editor-only
   `CameraState { eye, target, fov }` in `ToolState`, separate from the World.
   Right-drag orbits, Shift+right-drag pans, Option+left-drag orbits and scroll
@@ -158,6 +224,129 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   `80,-20`, pan `40,10` and zoom `120`; Scene eye/target/distance and crops
   change, while the same orbit in Game leaves the Game crop byte-identical.
   Installed as Studio 0.7.0.
+- **ENG-04.008 — Camera focus, presets and keyboard fly.** DONE. `F` and
+  View > Focus Selected keep the current viewing direction and distance and
+  move the Scene target onto the selected entity. A View menu sets Perspective,
+  Front, Top and Right while preserving the current distance, so a zoomed-in
+  camera stays zoomed in; `mat4_look_at` already falls back to a +Z up vector
+  when the view is vertical, so Top renders. Arrow keys fly the editor camera
+  one 48 px step in its screen plane, PageUp/PageDown dolly, and the 2D camera
+  uses the same keys in XY. Every path is gated on the Scene tab, so Game keeps
+  its tag-6 camera and ignores the keys. Acceptance:
+  `sh examples/scene-gui/tests/shell.sh` sends `F` through `handle_key` and
+  requires `camera=6.00, 4.90, 9.00 target=0.00, 1.40, 1.00` at the unchanged
+  `10.59 m`; clicks View > Front/Top/Right and requires
+  `0.00, 0.50, 10.59`, `0.00, 11.09, 0.00` and `10.59, 0.50, 0.00`, with
+  Perspective back at `6.00, 4.00, 8.00`; presses Right then PageUp and
+  requires `5.84, 3.79, 7.37 target=0.20, 0.50, -0.15` at `9.96 m`; pans the 2D
+  camera to `target=0.66, 0.00, 0.00` and focuses the paddle at
+  `camera=0.00, -3.20, 10.00`; and requires the same keys in Game to leave the
+  Game crop byte-identical. Installed as Studio 0.9.0.
+
+- **ENG-04.009 — Godot-style scene tabs.** DONE. A `SceneDoc` holds one
+  document's World, selection, editor camera, tool state, undo history and
+  scene state; the live `App` fields mirror the active tab and every switch
+  stashes them back. The title strip is the document strip: name, unsaved dot,
+  close box and a `+` that opens a scene. New Scene, New 2D Scene, Create
+  Tilemap Scene, Reset Demo and Open Scene all open a tab instead of replacing
+  the current document, so none of them can destroy authored work; closing the
+  active dirty tab goes through the existing Save / Discard / Cancel modal
+  (close codes are `10 + index`). Opening a file carries the previous
+  selection by stable id, so the camera, workspace and inspected entity come
+  back. Acceptance: `sh examples/scene-gui/tests/shell.sh` requires
+  `docs=3 active=2` with 8 entities in 2D, then `docs=3 active=0` with 7
+  entities in 3D after clicking tab 0, requires the two viewport crops to
+  differ, and requires Cancel to keep three tabs while Discard closes the one
+  the prompt names.
+- **ENG-06.001 — NovaScript core and Script view.** DONE.
+  `libraries/nova-engine/src/script.nova` is a real compiler and VM: a
+  line-oriented lexer with Q16.16 decimal literals, a Pratt expression compiler
+  (`+ - * / %`, comparisons, `&&`, `||`, unary minus, parentheses), a block
+  compiler for `if`/`else`/`end` and `while`/`end`, and a flat instruction list
+  with integer jumps executed by a stack VM under a 20,000-instruction budget.
+  Sections follow Godot's node lifecycle (`on _ready`, `on _process`,
+  `on _physics_process(delta)`, with `on start`/`on tick` as short spellings)
+  and `let` declares persistent per-entity variables. Bindings are
+  `self.x/y/z`, `self.vx/vy/vz` and `self.sx/sy/sz` plus read-only `time`,
+  `step`, `dt`/`delta` and `gravity`; every write goes through the `world_set_*`
+  mutators, so a script cannot corrupt a column, and a despawned entity is an
+  error rather than a silent write. Three templates (3D bounce, 2D wander,
+  tilemap body) are chosen by the authored scene kind, attached through
+  Component > Attach Script (`⌘K`) and written into the scene file as
+  `script <uid> begin … script end` blocks. The Script view draws the source
+  with line numbers, section highlighting, compile status and the last runtime
+  message, and typing appends to the real buffer and recompiles per keystroke.
+  Acceptance: `engine_test.nova::novascript_compiles_expressions`,
+  `::novascript_runs_start_and_tick_with_statics`,
+  `::novascript_rejects_bad_scripts`,
+  `::novascript_accepts_godot_lifecycle_headers` (39 passed) and `shell.sh`
+  (`scene_kind=1`/`2` templates, `script=attached script_ok=1`, 60 script ticks
+  moving the Player to `1.97`, a typed compile error, Remove Script, and a
+  save/reopen with the block intact). Installed as Studio 0.14.0.
+
+## ENG-05 — 2D vertical slice
+
+- **ENG-05.002 — Tilemap scene and 2D collision.** DONE.
+  `libraries/nova-engine/src/collide.nova` is a Q16.16 swept AABB: axis entry
+  and exit, earliest contact, snap-to-face resolution and percent restitution,
+  with no metre/millipixel conversion. `libraries/nova-engine/src/tilemap.nova`
+  parses and writes `nova-tiles 1` (`tile`, `size`, rows of `.`, `#`, `o`) and
+  builds a World with one static collider per `#` and a dynamic spawn per `o`,
+  centred on the origin; parse is strict and all-or-nothing. `World` gained
+  `coll` (0 none, 1 dynamic, 2 static) and `coll_bounce` columns plus
+  `world_coll_kind`, `world_coll_bounce`, `world_set_collider`,
+  `world_clear_collider` and `world_collider_count`. The fixed tick leaves
+  static tiles untouched, sweeps dynamic colliders against every static tile
+  and reflects by restitution; scenes with no colliders tick exactly as before.
+  Studio 0.11.0 adds Assets > Create Tilemap Scene (built-in 10×7 arena or
+  `NOVA_TILEMAP`), gives the 2D scene paddle/brick static colliders and a
+  dynamic ball, draws 2D entities as unlit XY plates instead of lit cubes, and
+  reports `colliders=` and the ball position in the trace. Acceptance:
+  `engine_test.nova::collision_2d_sweeps_and_bounces` (3 m step over a 1 m gap
+  contacts at 21845/65536, reflection and a dead bounce),
+  `::dynamic_body_rests_on_static_tile` (gravity, 300 steps, rest at -0.55,
+  static tile unmoved), `::tilemap_builds_real_tiles` (strict rejects, 38 solid
+  tiles + 1 spawn, 39 colliders, 240 steps bouncing on both axes inside the
+  border) and the collider round trip in `::scene_file_roundtrip`; `shell.sh`
+  builds the scene through the Assets menu, requires 39 entities/39 colliders,
+  and requires 120 Play ticks to move the ball from `-0.38,-1.50` to
+  `-0.22,-1.35` with a changed viewport crop. Installed as 0.11.0.
+- **ENG-05.003 — Sprite sheet import and atlas cells.** DONE.
+  `libraries/nova-engine/src/sprite.nova` parses and writes `nova-atlas 1`
+  (`image`, `size`, `cell`, then named `name col row` entries), rejects a bad
+  grid, a bad entry or a duplicate name whole, and returns Q16.16 UV rects for
+  a row-major cell index. `World` gained a `spr` column (0 none, N selects cell
+  N-1) with `world_sprite`, `world_set_sprite`, `world_clear_sprite` and
+  `world_sprite_count`; spawn resets it, and `nova-scene 3` writes it as the
+  20th entity column while version 1 and 2 files still load. `runtime/metal.m`
+  gained a cached scene texture, a synthesized four-cell sheet, per-draw UV
+  rects applied by the vertex shader and a slot clear; the ABI is still Int
+  handles, Ints and strings. Studio 0.12.0 loads `assets/sprites.nova` and its
+  PNG (`NOVA_SPRITES` overrides, `builtin` forces the host sheet), maps the
+  crate/brick/paddle/ball tags to cells in the 2D and tilemap scenes, and draws
+  one atlas cell per plate. Open switches to the 2D workspace when a loaded
+  scene carries 2D colliders. Acceptance:
+  `engine_test.nova::atlas_parses_and_maps_cells` (cell names, the 32768..49152
+  UV quarter, strict rejects), `::sprite_component_lifecycle` (set, clear,
+  count, tick persistence, despawn) and the sprite column in
+  `::scene_file_roundtrip` plus version 2 compatibility; `shell.sh` requires
+  `sprites=39 atlas=sprites.png`, a built-in run whose crop differs, a
+  `nova-scene 3` file with 20 fields, and a reopened tilemap scene with 39
+  entities, 39 colliders, 39 sprites and a byte-identical viewport crop.
+  Installed as 0.12.0.
+- **ENG-05.001 — Studio 2D workspace.** DONE. File > New 2D Scene builds a real
+  eight-entity World — paddle, ball and six bricks as flat plates — and switches
+  the centre view to an orthographic XY camera built from `mat4_ortho` over a
+  look-at from `(0,0,10)`. `2` and the toolbar `2D` chip toggle the workspace
+  over any existing World, so the 3D demo can be inspected in 2D without
+  rebuilding it. Move drags X/Y with screen-down as -Y, the gizmo shows X/Y
+  only, right-drag pans in the plane and scroll converts to ortho half-height.
+  Game renders the same orthographic view with its overlays hidden. Acceptance:
+  `sh examples/scene-gui/tests/shell.sh` creates the 2D scene through the File
+  menu (`entities=8`, `selected=0:1`, `dim=2d`), free-drags the paddle to
+  `3.00, -1.00, 0.00` with `history=1/1`, drags its Y handle to
+  `0.00, 0.80, 0.00`, and requires the 2D viewport crop to differ from both the
+  3D base and the dragged crop. Installed as Studio 0.8.0.
 
 ## ENG-11 — 3D vertical slice
 
@@ -201,7 +390,8 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
 
 ## Next action
 
-Add gizmo handles, local/world space and multi-select/grouped undo on top of
-the working drag tools. Then add focus-selected, camera presets and keyboard fly
-to the Scene camera. Scene save/load and free panel docking remain later editor
-work.
+Give the Script view a caret, selection and scrolling, then grow NovaScript
+with functions, arrays, strings, `break`/`continue` and trig, followed by
+signal-style hooks beyond the tick. Prefabs, prefab references, tile painting
+and dynamic-vs-dynamic 2D collision remain the next content slices. Free panel
+docking and draggable/reorderable scene tabs remain later editor work.

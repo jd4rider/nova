@@ -15,6 +15,8 @@
 
 import "core.nova"
 import "math.nova"
+import "collide.nova"
+import "identity.nova"
 
 struct World {
     pool: EntityPool,
@@ -37,6 +39,23 @@ struct World {
     vz: List<Int>,
     // Gameplay tag; the scene layer and editor map this to names/colours.
     tags: List<Int>,
+    // Camera component: 1 when the entity carries a camera, plus its vertical
+    // field of view in Q16.16 radians. The camera is data in the World, not a
+    // tag convention, and slot order picks the active one.
+    cams: List<Int>,
+    cam_fov: List<Int>,
+    // 2D collider: 0 none, 1 dynamic, 2 static solid. Half extents come from
+    // the scale, and `coll_bounce` is the restitution in percent. A scene with
+    // no colliders ticks exactly as before.
+    coll: List<Int>,
+    coll_bounce: List<Int>,
+    // Sprite component: 0 for none, otherwise the atlas cell index + 1. The
+    // atlas itself is an asset the host loads; the World only stores identity.
+    spr: List<Int>,
+    // Stable entity identity: canonical UUID text, written with the scene and
+    // reloaded verbatim. It is generated at spawn from the slot, generation
+    // and `uid_seed`, so a reused slot never inherits a dead identity.
+    uid: List<String>,
     // Snapshot at the start of the last step, for render interpolation.
     prev_x: List<Int>,
     prev_y: List<Int>,
@@ -46,6 +65,9 @@ struct World {
     pending_destroy: List<Int>,
     gravity: Int,
     step: Int,
+    // Mixed into generated entity ids. The host sets it from the scene id so
+    // two documents spawn disjoint streams; it is not authored data.
+    uid_seed: Int,
 }
 
 struct WorldSpawned {
@@ -73,6 +95,12 @@ fn world_carry(
     vy: List<Int>,
     vz: List<Int>,
     tags: List<Int>,
+    cams: List<Int>,
+    cam_fov: List<Int>,
+    coll: List<Int>,
+    coll_bounce: List<Int>,
+    spr: List<Int>,
+    uid: List<String>,
     prev_x: List<Int>,
     prev_y: List<Int>,
     prev_z: List<Int>,
@@ -93,6 +121,12 @@ fn world_carry(
         vy: vy,
         vz: vz,
         tags: tags,
+        cams: cams,
+        cam_fov: cam_fov,
+        coll: coll,
+        coll_bounce: coll_bounce,
+        spr: spr,
+        uid: uid,
         prev_x: prev_x,
         prev_y: prev_y,
         prev_z: prev_z,
@@ -100,12 +134,14 @@ fn world_carry(
         pending_destroy: world.pending_destroy,
         gravity: world.gravity,
         step: world.step,
+        uid_seed: world.uid_seed,
     }
 }
 
 fn world_new(gravity: Int) -> World {
     var empty_i: List<Int> = []
     var empty_b: List<Int> = []
+    var empty_s: List<String> = []
     return World {
         pool: pool_new(),
         px: empty_i,
@@ -122,6 +158,12 @@ fn world_new(gravity: Int) -> World {
         vy: empty_i,
         vz: empty_i,
         tags: empty_b,
+        cams: empty_i,
+        cam_fov: empty_i,
+        coll: empty_i,
+        coll_bounce: empty_i,
+        spr: empty_i,
+        uid: empty_s,
         prev_x: empty_i,
         prev_y: empty_i,
         prev_z: empty_i,
@@ -129,6 +171,7 @@ fn world_new(gravity: Int) -> World {
         pending_destroy: empty_b,
         gravity: gravity,
         step: 0,
+        uid_seed: 0,
     }
 }
 
@@ -166,6 +209,12 @@ fn world_grow(world: World) -> World {
     var vy = world.vy
     var vz = world.vz
     var tags = world.tags
+    var cams = world.cams
+    var cam_fov = world.cam_fov
+    var coll = world.coll
+    var coll_bounce = world.coll_bounce
+    var spr = world.spr
+    var uid = world.uid
     var prev_x = world.prev_x
     var prev_y = world.prev_y
     var prev_z = world.prev_z
@@ -184,11 +233,17 @@ fn world_grow(world: World) -> World {
         vy.push(0)
         vz.push(0)
         tags.push(0)
+        cams.push(0)
+        cam_fov.push(0)
+        coll.push(0)
+        coll_bounce.push(0)
+        spr.push(0)
+        uid.push("")
         prev_x.push(0)
         prev_y.push(0)
         prev_z.push(0)
     }
-    return world_carry(world, world.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, prev_x, prev_y, prev_z)
+    return world_carry(world, world.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, cams, cam_fov, coll, coll_bounce, spr, uid, prev_x, prev_y, prev_z)
 }
 
 fn world_spawn(world: World, tag: Int) -> WorldSpawned {
@@ -210,6 +265,12 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
         world.vy,
         world.vz,
         world.tags,
+        world.cams,
+        world.cam_fov,
+        world.coll,
+        world.coll_bounce,
+        world.spr,
+        world.uid,
         world.prev_x,
         world.prev_y,
         world.prev_z,
@@ -230,6 +291,12 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
     var vy = work.vy
     var vz = work.vz
     var tags = work.tags
+    var cams = work.cams
+    var cam_fov = work.cam_fov
+    var coll = work.coll
+    var coll_bounce = work.coll_bounce
+    var spr = work.spr
+    var uid = work.uid
     var prev_x = work.prev_x
     var prev_y = work.prev_y
     var prev_z = work.prev_z
@@ -247,11 +314,17 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
     vy[index] = 0
     vz[index] = 0
     tags[index] = tag
+    cams[index] = 0
+    cam_fov[index] = 0
+    coll[index] = 0
+    coll_bounce[index] = 0
+    spr[index] = 0
+    uid[index] = uuid_new(work.uid_seed, index * 1000000 + spawned.id.generation)
     prev_x[index] = 0
     prev_y[index] = 0
     prev_z[index] = 0
     return WorldSpawned {
-        world: world_carry(work, work.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, prev_x, prev_y, prev_z),
+        world: world_carry(work, work.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, cams, cam_fov, coll, coll_bounce, spr, uid, prev_x, prev_y, prev_z),
         id: spawned.id,
     }
 }
@@ -281,6 +354,12 @@ fn world_despawn(world: World, id: EntityId) -> World {
         world.vy,
         world.vz,
         world.tags,
+        world.cams,
+        world.cam_fov,
+        world.coll,
+        world.coll_bounce,
+        world.spr,
+        world.uid,
         world.prev_x,
         world.prev_y,
         world.prev_z,
@@ -342,7 +421,7 @@ fn world_set_position(world: World, id: EntityId, position: Vec3) -> World {
     px[index] = position.x
     py[index] = position.y
     pz[index] = position.z
-    return world_carry(world, world.pool, px, py, pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.prev_x, world.prev_y, world.prev_z)
+    return world_carry(world, world.pool, px, py, pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, world.coll, world.coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
 }
 
 fn world_set_velocity(world: World, id: EntityId, velocity: Vec3) -> World {
@@ -356,7 +435,7 @@ fn world_set_velocity(world: World, id: EntityId, velocity: Vec3) -> World {
     vx[index] = velocity.x
     vy[index] = velocity.y
     vz[index] = velocity.z
-    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, vx, vy, vz, world.tags, world.prev_x, world.prev_y, world.prev_z)
+    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, vx, vy, vz, world.tags, world.cams, world.cam_fov, world.coll, world.coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
 }
 
 fn world_set_rotation(world: World, id: EntityId, rotation: Quat) -> World {
@@ -372,7 +451,7 @@ fn world_set_rotation(world: World, id: EntityId, rotation: Quat) -> World {
     qy[index] = rotation.y
     qz[index] = rotation.z
     qw[index] = rotation.w
-    return world_carry(world, world.pool, world.px, world.py, world.pz, qx, qy, qz, qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.prev_x, world.prev_y, world.prev_z)
+    return world_carry(world, world.pool, world.px, world.py, world.pz, qx, qy, qz, qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, world.coll, world.coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
 }
 
 fn world_set_scale(world: World, id: EntityId, scale: Vec3) -> World {
@@ -386,11 +465,261 @@ fn world_set_scale(world: World, id: EntityId, scale: Vec3) -> World {
     sx[index] = scale.x
     sy[index] = scale.y
     sz[index] = scale.z
-    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, sx, sy, sz, world.vx, world.vy, world.vz, world.tags, world.prev_x, world.prev_y, world.prev_z)
+    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, sx, sy, sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, world.coll, world.coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
+}
+
+// ---------- camera component ----------
+
+// A camera is a component, not a tag: the column records presence and the
+// vertical field of view, so any entity can drive the Game view. Slot order
+// picks the active camera, matching the order the hierarchy shows.
+fn world_has_camera(world: World, id: EntityId) -> Bool {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return false
+    }
+    return world.cams[index] == 1
+}
+
+fn world_camera_fov(world: World, id: EntityId) -> Int {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return 0
+    }
+    return world.cam_fov[index]
+}
+
+fn world_set_camera(world: World, id: EntityId, fov: Int) -> World {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return world
+    }
+    var cams = world.cams
+    var cam_fov = world.cam_fov
+    cams[index] = 1
+    cam_fov[index] = fov
+    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, cams, cam_fov, world.coll, world.coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
+}
+
+fn world_clear_camera(world: World, id: EntityId) -> World {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return world
+    }
+    var cams = world.cams
+    var cam_fov = world.cam_fov
+    cams[index] = 0
+    cam_fov[index] = 0
+    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, cams, cam_fov, world.coll, world.coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
+}
+
+fn world_first_camera(world: World) -> EntityId {
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] && world.cams[i] == 1 {
+            return EntityId { index: i, generation: world.pool.generations[i] }
+        }
+        i = i + 1
+    }
+    return entity_none()
+}
+
+fn world_camera_count(world: World) -> Int {
+    var count = 0
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] && world.cams[i] == 1 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
 }
 
 fn world_transform(world: World, id: EntityId) -> Transform {
     return transform_new(world_position(world, id), world_rotation(world, id), world_scale(world, id))
+}
+
+// ---------- 2D collider component ----------
+
+// Half extents are the entity's scale, so a tilemap cell is its own collider
+// and an inspector scale edit resizes the collider at the same time.
+fn world_coll_kind(world: World, id: EntityId) -> Int {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return 0
+    }
+    return world.coll[index]
+}
+
+fn world_coll_bounce(world: World, id: EntityId) -> Int {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return 0
+    }
+    return world.coll_bounce[index]
+}
+
+fn world_set_collider(world: World, id: EntityId, kind: Int, bounce: Int) -> World {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return world
+    }
+    var clamped = kind
+    if clamped < 0 {
+        clamped = 0
+    }
+    if clamped > 2 {
+        clamped = 2
+    }
+    var resistance = bounce
+    if resistance < 0 {
+        resistance = 0
+    }
+    if resistance > 100 {
+        resistance = 100
+    }
+    var coll = world.coll
+    var coll_bounce = world.coll_bounce
+    coll[index] = clamped
+    coll_bounce[index] = resistance
+    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, coll, coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
+}
+
+fn world_clear_collider(world: World, id: EntityId) -> World {
+    return world_set_collider(world, id, 0, 0)
+}
+
+fn world_collider_count(world: World) -> Int {
+    var count = 0
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] && world.coll[i] != 0 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
+}
+
+// ---------- sprite component ----------
+
+// 0 means no sprite; a value of N > 0 selects atlas cell N - 1. The atlas is
+// an asset owned by the host, so the World never carries a file path.
+fn world_sprite(world: World, id: EntityId) -> Int {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return 0
+    }
+    return world.spr[index]
+}
+
+fn world_set_sprite(world: World, id: EntityId, cell: Int) -> World {
+    let index = pool_index(world.pool, id)
+    if index < 0 || cell < 0 {
+        return world
+    }
+    var spr = world.spr
+    spr[index] = cell + 1
+    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, world.coll, world.coll_bounce, spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
+}
+
+fn world_clear_sprite(world: World, id: EntityId) -> World {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return world
+    }
+    var spr = world.spr
+    spr[index] = 0
+    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, world.coll, world.coll_bounce, spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
+}
+
+fn world_uid(world: World, id: EntityId) -> String {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return ""
+    }
+    return world.uid[index]
+}
+
+// Used by the scene reader: an authored id replaces the generated one, so a
+// save/load cycle preserves identity exactly.
+fn world_set_uid(world: World, id: EntityId, uid: String) -> World {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return world
+    }
+    var uids = world.uid
+    uids[index] = uid
+    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, world.coll, world.coll_bounce, world.spr, uids, world.prev_x, world.prev_y, world.prev_z)
+}
+
+fn world_uid_seed(world: World) -> Int {
+    return world.uid_seed
+}
+// New ids generated in this world mix this seed. Loading a scene reseeds from
+// the scene id so a fresh spawn cannot repeat an id already in the file.
+fn world_set_uid_seed(world: World, seed: Int) -> World {
+    return World {
+        pool: world.pool,
+        px: world.px,
+        py: world.py,
+        pz: world.pz,
+        qx: world.qx,
+        qy: world.qy,
+        qz: world.qz,
+        qw: world.qw,
+        sx: world.sx,
+        sy: world.sy,
+        sz: world.sz,
+        vx: world.vx,
+        vy: world.vy,
+        vz: world.vz,
+        tags: world.tags,
+        cams: world.cams,
+        cam_fov: world.cam_fov,
+        coll: world.coll,
+        coll_bounce: world.coll_bounce,
+        spr: world.spr,
+        uid: world.uid,
+        prev_x: world.prev_x,
+        prev_y: world.prev_y,
+        prev_z: world.prev_z,
+        pending_tags: world.pending_tags,
+        pending_destroy: world.pending_destroy,
+        gravity: world.gravity,
+        step: world.step,
+        uid_seed: seed,
+    }
+}
+
+// The live entity carrying this authored id, or none. A scene script is keyed
+// by the stable entity id, so a reload cannot attach a script to whatever
+// entity happens to occupy the old slot.
+fn world_find_uid(world: World, uid: String) -> EntityId {
+    if uid.len() == 0 {
+        return entity_none()
+    }
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] && world.uid[i] == uid {
+            return EntityId { index: i, generation: world.pool.generations[i] }
+        }
+        i = i + 1
+    }
+    return entity_none()
+}
+
+fn world_sprite_count(world: World) -> Int {
+    var count = 0
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] && world.spr[i] != 0 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
 }
 
 // ---------- deferred structural changes ----------
@@ -414,6 +743,12 @@ fn world_request_spawn(world: World, tag: Int) -> World {
         vy: world.vy,
         vz: world.vz,
         tags: world.tags,
+        cams: world.cams,
+        cam_fov: world.cam_fov,
+        coll: world.coll,
+        coll_bounce: world.coll_bounce,
+        spr: world.spr,
+        uid: world.uid,
         prev_x: world.prev_x,
         prev_y: world.prev_y,
         prev_z: world.prev_z,
@@ -421,6 +756,7 @@ fn world_request_spawn(world: World, tag: Int) -> World {
         pending_destroy: world.pending_destroy,
         gravity: world.gravity,
         step: world.step,
+        uid_seed: world.uid_seed,
     }
 }
 
@@ -446,6 +782,12 @@ fn world_request_destroy(world: World, id: EntityId) -> World {
         vy: world.vy,
         vz: world.vz,
         tags: world.tags,
+        cams: world.cams,
+        cam_fov: world.cam_fov,
+        coll: world.coll,
+        coll_bounce: world.coll_bounce,
+        spr: world.spr,
+        uid: world.uid,
         prev_x: world.prev_x,
         prev_y: world.prev_y,
         prev_z: world.prev_z,
@@ -453,6 +795,7 @@ fn world_request_destroy(world: World, id: EntityId) -> World {
         pending_destroy: pending,
         gravity: world.gravity,
         step: world.step,
+        uid_seed: world.uid_seed,
     }
 }
 
@@ -492,6 +835,12 @@ fn world_flush(world: World) -> World {
         vy: work.vy,
         vz: work.vz,
         tags: work.tags,
+        cams: work.cams,
+        cam_fov: work.cam_fov,
+        coll: work.coll,
+        coll_bounce: work.coll_bounce,
+        spr: work.spr,
+        uid: work.uid,
         prev_x: work.prev_x,
         prev_y: work.prev_y,
         prev_z: work.prev_z,
@@ -499,6 +848,7 @@ fn world_flush(world: World) -> World {
         pending_destroy: empty_d,
         gravity: work.gravity,
         step: work.step,
+        uid_seed: work.uid_seed,
     }
 }
 
@@ -524,15 +874,85 @@ fn world_tick(world: World, dt: Int) -> World {
             prev_x[i] = px[i]
             prev_y[i] = py[i]
             prev_z[i] = pz[i]
-            vy[i] = vy[i] + fx_mul(world.gravity, dt)
-            px[i] = px[i] + fx_mul(vx[i], dt)
-            py[i] = py[i] + fx_mul(vy[i], dt)
-            pz[i] = pz[i] + fx_mul(vz[i], dt)
+            // Static tiles keep their authored transform; a scene with no
+            // colliders takes the unchanged gravity/integration path.
+            if world.coll[i] != 2 {
+                vy[i] = vy[i] + fx_mul(world.gravity, dt)
+                if world.coll[i] == 1 {
+                    let mover = bbox(px[i], py[i], world.sx[i] / 2, world.sy[i] / 2)
+                    let dx = fx_mul(vx[i], dt)
+                    let dy = fx_mul(vy[i], dt)
+                    var best = bbox_miss()
+                    var hit = 0 - 1
+                    var j = 0
+                    while j < world.pool.alive.len() {
+                        if world.pool.alive[j] && world.coll[j] == 2 {
+                            let wall = bbox(px[j], py[j], world.sx[j] / 2, world.sy[j] / 2)
+                            let when = bbox_sweep(mover, dx, dy, wall)
+                            if when < best {
+                                best = when
+                                hit = j
+                            }
+                        }
+                        j = j + 1
+                    }
+                    if hit >= 0 && best < bbox_miss() {
+                        let wall = bbox(px[hit], py[hit], world.sx[hit] / 2, world.sy[hit] / 2)
+                        let bounced = bbox_resolve(mover, dx, dy, wall, world.coll_bounce[i])
+                        px[i] = bounced.x
+                        py[i] = bounced.y
+                        vx[i] = bounced.vx
+                        vy[i] = bounced.vy
+                    } else {
+                        px[i] = px[i] + dx
+                        py[i] = py[i] + dy
+                    }
+                    pz[i] = pz[i] + fx_mul(vz[i], dt)
+                } else {
+                    px[i] = px[i] + fx_mul(vx[i], dt)
+                    py[i] = py[i] + fx_mul(vy[i], dt)
+                    pz[i] = pz[i] + fx_mul(vz[i], dt)
+                }
+            }
         }
         i = i + 1
     }
 
-    let stepped = world_carry(world, world.pool, px, py, pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, vx, vy, vz, world.tags, prev_x, prev_y, prev_z)
+    // Dynamic bodies also collide with each other. Pairs are resolved once in
+    // slot order, after the static pass has already placed both bodies, so a
+    // scene with a single dynamic body skips the loop and ticks exactly as
+    // before.
+    var a = 0
+    while a < world.pool.alive.len() {
+        if world.pool.alive[a] && world.coll[a] == 1 {
+            var b = a + 1
+            while b < world.pool.alive.len() {
+                if world.pool.alive[b] && world.coll[b] == 1 {
+                    var bounce = world.coll_bounce[a]
+                    if world.coll_bounce[b] < bounce {
+                        bounce = world.coll_bounce[b]
+                    }
+                    let box_a = bbox(px[a], py[a], world.sx[a] / 2, world.sy[a] / 2)
+                    let box_b = bbox(px[b], py[b], world.sx[b] / 2, world.sy[b] / 2)
+                    let pair = bbox_pair(box_a, box_b, vx[a], vy[a], vx[b], vy[b], bounce)
+                    if pair.hit {
+                        px[a] = pair.ax
+                        py[a] = pair.ay
+                        vx[a] = pair.avx
+                        vy[a] = pair.avy
+                        px[b] = pair.bx
+                        py[b] = pair.by
+                        vx[b] = pair.bvx
+                        vy[b] = pair.bvy
+                    }
+                }
+                b = b + 1
+            }
+        }
+        a = a + 1
+    }
+
+    let stepped = world_carry(world, world.pool, px, py, pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, vx, vy, vz, world.tags, world.cams, world.cam_fov, world.coll, world.coll_bounce, world.spr, world.uid, prev_x, prev_y, prev_z)
     let advanced = World {
         pool: stepped.pool,
         px: stepped.px,
@@ -549,6 +969,12 @@ fn world_tick(world: World, dt: Int) -> World {
         vy: stepped.vy,
         vz: stepped.vz,
         tags: stepped.tags,
+        cams: stepped.cams,
+        cam_fov: stepped.cam_fov,
+        coll: stepped.coll,
+        coll_bounce: stepped.coll_bounce,
+        spr: stepped.spr,
+        uid: stepped.uid,
         prev_x: stepped.prev_x,
         prev_y: stepped.prev_y,
         prev_z: stepped.prev_z,
@@ -556,6 +982,7 @@ fn world_tick(world: World, dt: Int) -> World {
         pending_destroy: stepped.pending_destroy,
         gravity: stepped.gravity,
         step: stepped.step + 1,
+        uid_seed: stepped.uid_seed,
     }
     return world_flush(advanced)
 }

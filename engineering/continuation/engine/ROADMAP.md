@@ -12,10 +12,10 @@ never a session.
 | ENG-00 | Audit, architecture, continuation state | partial | inventory + baselines recorded; ADRs for renderer/scripting/assets open |
 | ENG-01 | Runtime core and math | done | math, handles, timestep, storage, tick, interpolation, 1k gate and 10k×10k soak measured |
 | ENG-02 | Native graphics foundation | done | textured quad, PNG load, depth-tested perspective cube, resize, capture, pixel checks and teardown verified |
-| ENG-03 | Scene and asset system | planned | save/reopen, stable UUIDs, incremental import |
-| ENG-04 | Editor shell | partial | Unity-first layout, real hierarchy/selection, editable inspector with undo/redo, persisted panel sizes/visibility, working toolbar/menu/drag tools and Scene camera orbit/pan/zoom verified; free docking, gizmos and multi-select remain |
-| ENG-05 | 2D vertical slice | partial | Breakout exists as a game; no standalone export pipeline yet |
-| ENG-06 | Shared scripting ABI | planned | reflected properties, lifecycle, cross-mode values |
+| ENG-03 | Scene and asset system | partial | deterministic `nova-scene 5` save/reopen with camera, collider, sprite, stable entity ids, scene id, atlas path and NovaScript blocks verified, plus a save prompt before destructive replacement; no prefab references yet |
+| ENG-04 | Editor shell | partial | Unity-first layout with Godot-style scene tabs (one document per tab, per-document World/selection/camera/history/scripts), editable inspector with undo/redo, persisted panel sizes/visibility, working toolbar/menu/drag tools, Scene camera orbit/pan/zoom, gizmo handles, local/world space, grouped undo, Scene save/open and a camera component verified; free docking, tab reordering and Script-view caret remain |
+| ENG-05 | 2D vertical slice | partial | Studio's orthographic 2D workspace, `nova-tiles 1` tilemap scene, static/dynamic 2D collision, XY move plane and `nova-atlas 1` sprite-sheet cell drawing verified; no tile painting or standalone export pipeline yet |
+| ENG-06 | Shared scripting ABI | partial | NovaScript compiler and VM with Godot lifecycle sections, per-entity statics, `self.*` bindings, a Script view and per-scene-kind templates verified; no reflected properties, functions, arrays or signal hooks yet |
 | ENG-07 | Compiled Nova scripting | planned | gameplay component runs in editor and export |
 | ENG-08 | NovaScript core | planned | parser/VM with diagnostics and tests |
 | ENG-09 | Visual scripting core | planned | graph compiles and runs headlessly |
@@ -40,7 +40,7 @@ never a session.
 - `libraries/nova-game/src/physics.nova` — deterministic integer millipixel
   swept AABB.
 - `libraries/nova-game/src/engine.nova` — playable Breakout simulation.
-- `examples/engine-lab` — headless demo and the 27-test acceptance suite.
+- `examples/engine-lab` — headless demo and the 35-test acceptance suite.
 - `examples/engine-soak` — measured 10k entity × 10k step run.
 - `libraries/nova-render` + `runtime/metal.m` — Metal session, textured quad,
   PNG texture load, depth-tested perspective cube, lit textured cube with
@@ -48,13 +48,18 @@ never a session.
   physics-driven cube, resize, offscreen PNG capture, a bounded editor draw
   list and a shared frame for GUI compositing; `examples/metal-lab` is its
   acceptance.
-- `examples/scene-gui` — Nova Engine Studio 0.7.0: Unity-first shell over a real
-  seven-entity `world.nova` world, with hierarchy, persisted resizable/hideable
-  panels, working toolbar and menus, Select/Move/Rotate/Scale drag tools with
-  snap/grid, Add/Dup/Del, Scene camera orbit/pan/zoom, Scene and Game Camera
-  views, editable Position/Rotation/Scale inspector and 16-entry undo/redo,
+- `examples/scene-gui` — Nova Engine Studio 0.12.0: Unity-first shell over a
+  real seven-entity `world.nova` world, with hierarchy, persisted
+  resizable/hideable panels, working toolbar and menus,
+  Select/Move/Rotate/Scale drag tools with axis gizmo handles, local/world
+  space, snap/grid, multi-select and one-batch grouped undo, Add/Dup/Del,
+  Scene camera orbit/pan/zoom plus focus/presets/keys, an orthographic 2D
+  workspace and 2D scene, a `nova-tiles 1` tilemap scene with static/dynamic
+  collision, a `nova-atlas 1` sprite sheet drawing per-entity cells, Scene
+  view and a component-driven Game view, scene save/open,
+  editable Position/Rotation/Scale inspector and 16-entry undo/redo,
   play/pause/step, project/console drawer and an offscreen Metal viewport
-  composited into the same 2880×1800 capture; installs with an icon.
+  composited into the same capture; installs with an icon.
 - `libraries/nova-gui` — native macOS window, events, immediate-mode drawing,
   PNG capture, Metal-frame compositing and accessibility bridge.
 - Nova compiler — self-hosted, LLVM/Clang, macOS ARM64. Float is verified
@@ -74,6 +79,21 @@ visibility; ENG-11.004 renders Game through the tagged Game Camera entity.
 ENG-04.006 makes the toolbar and menus execute real commands, including
 Select/Move/Rotate/Scale drags with snap/grid and Add/Duplicate/Delete.
 ENG-04.005 wires Studio's Scene camera through the GUI event path; orbit, pan
-and zoom change only the editor framing. Next are gizmo handles, local/world
-space and multi-select/grouped undo. Editor panels must be built against real
-runtime APIs; no mock state.
+and zoom change only the editor framing. ENG-04.007 adds axis gizmo handles,
+local/world space and multi-select with one-batch grouped undo, and ENG-05.001
+adds an orthographic 2D workspace over the same World. ENG-04.008 adds
+focus-selected, View camera presets and arrow-key fly/dolly over the same
+editor-only camera. ENG-03.001 adds deterministic scene save/open and
+ENG-03.002 replaces the tag-6 convention with a camera component that the Game
+view reads by slot order. ENG-05.002 adds a deterministic `nova-tiles 1`
+asset, Q16.16 swept 2D collision in the World tick, a Studio tilemap command
+and flat 2D plates. ENG-05.003 adds a `nova-atlas 1` sprite sheet, a World
+sprite column, per-draw Metal UV cell rects, a saved sprite column and a
+built-in sheet fallback. ENG-03.003 adds stable scene and entity ids, a
+scene-owned atlas path, `nova-scene 5` and a save prompt. ENG-04.009 turns
+every scene into a tab with its own World, selection, camera, history and
+scripts, and ENG-06.001 adds the NovaScript compiler, VM, lifecycle sections,
+per-scene-kind templates and the Script view. Next is a real script editor
+(caret, selection, scrolling) and a richer language, then prefabs, tile
+painting and dynamic-vs-dynamic 2D collision. Editor panels must be built
+against real runtime APIs; no mock state.

@@ -76,6 +76,13 @@ static int nova_offscreen = 0;
  * pipeline. Each entry is a row-major MVP already transposed for Metal. */
 static int nova_scene_count = 0;
 static float nova_scene_mvp[NOVA_METAL_SCENE_MAX][16];
+/* Optional sprite-sheet texture for the editor draw list. When nil the list
+ * samples nova_texture, so the lab and the 3D viewport are unchanged. */
+static id<MTLTexture> nova_scene_texture = nil;
+static char nova_scene_texture_key[512];
+/* Per-draw UV rect as (u0, v0, du, dv) in normalized texture space. The
+ * default full rect keeps the previous single-texture behaviour. */
+static float nova_scene_uv[NOVA_METAL_SCENE_MAX][4];
 /* Latest offscreen frame, composited by nova-gui. The readback buffer owns the
  * pixels; Nova only sees the GUI call and still passes Ints and strings. */
 static id<MTLTexture> nova_frame_color = nil;
@@ -141,12 +148,12 @@ static const char *nova_metal_shader =
     "using namespace metal;\n"
     "struct VIn { packed_float3 pos; packed_float2 uv; packed_float4 colour; packed_float3 normal; };\n"
     "struct VOut { float4 position [[position]]; float2 uv; float4 colour; float3 normal; };\n"
-    "vertex VOut nova_vertex(uint vid [[vertex_id]], constant VIn *verts [[buffer(0)]], constant float4x4 &mvp [[buffer(1)]]) {\n"
+    "vertex VOut nova_vertex(uint vid [[vertex_id]], constant VIn *verts [[buffer(0)]], constant float4x4 &mvp [[buffer(1)]], constant float4 &uv_rect [[buffer(2)]]) {\n"
     "    VOut out;\n"
     "    float4 clip = mvp * float4(float3(verts[vid].pos), 1.0);\n"
     "    clip.z = clip.z * 0.5 + clip.w * 0.5;\n"
     "    out.position = clip;\n"
-    "    out.uv = float2(verts[vid].uv);\n"
+    "    out.uv = uv_rect.xy + float2(verts[vid].uv) * uv_rect.zw;\n"
     "    out.colour = float4(verts[vid].colour);\n"
     "    out.normal = float3(verts[vid].normal);\n"
     "    return out;\n"
@@ -229,11 +236,16 @@ static void nova_metal_encode_draws(id<MTLRenderCommandEncoder> encoder) {
     [encoder setFragmentTexture:nova_texture atIndex:0];
     [encoder setFragmentBytes:nova_light length:sizeof(nova_light) atIndex:0];
     if (nova_scene_count > 0) {
+        [encoder setFragmentTexture:(nova_scene_texture ? nova_scene_texture : nova_texture)
+                            atIndex:0];
         int index = 0;
         while (index < nova_scene_count) {
             [encoder setVertexBytes:nova_scene_mvp[index]
                              length:sizeof(nova_scene_mvp[index])
                             atIndex:1];
+            [encoder setVertexBytes:nova_scene_uv[index]
+                             length:sizeof(nova_scene_uv[index])
+                            atIndex:2];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle
                         vertexStart:0
                         vertexCount:nova_metal_vertex_count()];
@@ -242,6 +254,8 @@ static void nova_metal_encode_draws(id<MTLRenderCommandEncoder> encoder) {
         return;
     }
     if (nova_offscreen) return;
+    float full_uv[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    [encoder setVertexBytes:full_uv length:sizeof(full_uv) atIndex:2];
     [encoder setVertexBytes:nova_mvp length:sizeof(nova_mvp) atIndex:1];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle
                 vertexStart:0
@@ -364,7 +378,7 @@ static void nova_metal_render_pass(MTLRenderPassDescriptor *pass, int draw_trian
  * the image's first row at scanline 0, which is Metal's texture row 0, so the
  * upload needs no extra flip: UV (0,0) is the image's top-left. Returns 1 on
  * success. */
-static int nova_metal_load_texture(NSURL *url) {
+static int nova_metal_decode_texture(NSURL *url, id<MTLTexture> *out) {
     CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
     if (!source) {
         nova_metal_fail(@"texture: could not open the PNG path");
@@ -422,7 +436,7 @@ static int nova_metal_load_texture(NSURL *url) {
                  withBytes:pixels
                bytesPerRow:bytes_per_row];
     free(pixels);
-    nova_texture = texture;
+    *out = texture;
     return 1;
 }
 
@@ -442,8 +456,45 @@ int64_t nova_metal_texture(int64_t handle, nova_str path) {
             nova_metal_fail(@"texture path is not valid UTF-8");
             return 0;
         }
-        return nova_metal_load_texture([NSURL fileURLWithPath:file_path]);
+        id<MTLTexture> texture = nil;
+        if (!nova_metal_decode_texture([NSURL fileURLWithPath:file_path], &texture)) return 0;
+        nova_texture = texture;
+        return 1;
     }
+}
+
+/* Loads a PNG sprite sheet for the editor draw list only. The path is cached,
+ * so the editor can bind it every frame without decoding the PNG again. An
+ * empty path clears the slot and falls back to the lab texture. */
+int64_t nova_metal_scene_texture(int64_t handle, nova_str path) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready || !nova_device) return 0;
+    @autoreleasepool {
+        if (!path.ptr || path.len <= 0) {
+            nova_scene_texture = nil;
+            nova_scene_texture_key[0] = '\0';
+            return 1;
+        }
+        if (path.len >= (int64_t)sizeof(nova_scene_texture_key)) {
+            nova_metal_fail(@"scene texture path is too long");
+            return 0;
+        }
+        char key[512];
+        memcpy(key, path.ptr, (size_t)path.len);
+        key[path.len] = '\0';
+        if (nova_scene_texture && strcmp(key, nova_scene_texture_key) == 0) return 1;
+        NSString *file_path = [[NSString alloc] initWithBytes:path.ptr
+                                                       length:(NSUInteger)path.len
+                                                     encoding:NSUTF8StringEncoding];
+        if (!file_path) {
+            nova_metal_fail(@"scene texture path is not valid UTF-8");
+            return 0;
+        }
+        id<MTLTexture> texture = nil;
+        if (!nova_metal_decode_texture([NSURL fileURLWithPath:file_path], &texture)) return 0;
+        nova_scene_texture = texture;
+        memcpy(nova_scene_texture_key, key, (size_t)path.len + 1);
+    }
+    return 1;
 }
 
 /* A four-quadrant checker built into the host, so Studio does not depend on a
@@ -485,6 +536,67 @@ int64_t nova_metal_texture_checker(int64_t handle) {
                      withBytes:pixels
                    bytesPerRow:size * 4];
         nova_texture = texture;
+    }
+    return 1;
+}
+
+/* A four-cell sprite sheet built into the host, so the installed Studio draws
+ * real atlas cells without a bundled PNG. It matches `atlas_builtin_text`:
+ * 128x32 with 32 px cells ordered paddle, brick, ball, crate. Each cell has a
+ * checker, a dark border and a highlight bar so a wrong UV rect is visible. */
+int64_t nova_metal_scene_texture_sprites(int64_t handle) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready || !nova_device) return 0;
+    @autoreleasepool {
+        const NSUInteger width = 128;
+        const NSUInteger height = 32;
+        uint32_t pixels[128 * 32];
+        const int base[4][3] = {
+            {74, 138, 222},   /* paddle */
+            {208, 104, 64},   /* brick */
+            {238, 204, 86},   /* ball */
+            {104, 186, 124},  /* crate */
+        };
+        NSUInteger cell = 0;
+        while (cell < 4) {
+            NSUInteger y = 0;
+            while (y < 32) {
+                NSUInteger x = 0;
+                while (x < 32) {
+                    int shade = ((x / 4 + y / 4) % 2 == 0) ? 100 : 78;
+                    if (x < 2 || y < 2 || x > 29 || y > 29) shade = 55;
+                    if (y >= 5 && y <= 8) shade = 128;
+                    int r = base[cell][0] * shade / 100;
+                    int g = base[cell][1] * shade / 100;
+                    int b = base[cell][2] * shade / 100;
+                    if (r > 255) r = 255;
+                    if (g > 255) g = 255;
+                    if (b > 255) b = 255;
+                    pixels[y * width + cell * 32 + x] =
+                        0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+                    x++;
+                }
+                y++;
+            }
+            cell++;
+        }
+        MTLTextureDescriptor *descriptor =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:width
+                                                              height:height
+                                                           mipmapped:NO];
+        descriptor.usage = MTLTextureUsageShaderRead;
+        descriptor.storageMode = MTLStorageModeShared;
+        id<MTLTexture> texture = [nova_device newTextureWithDescriptor:descriptor];
+        if (!texture) {
+            nova_metal_fail(@"could not create the sprite sheet texture");
+            return 0;
+        }
+        [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
+                   mipmapLevel:0
+                     withBytes:pixels
+                   bytesPerRow:width * 4];
+        nova_scene_texture = texture;
+        snprintf(nova_scene_texture_key, sizeof(nova_scene_texture_key), "<builtin-sprites>");
     }
     return 1;
 }
@@ -565,6 +677,14 @@ void nova_metal_scene_clear(int64_t handle) {
     nova_scene_count = 0;
 }
 
+/* Clears the sprite-sheet slot so the draw list samples the lab texture again;
+ * used when the editor leaves the 2D workspace. */
+void nova_metal_scene_texture_clear(int64_t handle) {
+    if (handle != NOVA_METAL_SESSION) return;
+    nova_scene_texture = nil;
+    nova_scene_texture_key[0] = '\0';
+}
+
 int64_t nova_metal_scene_add(int64_t handle,
                              int64_t m00, int64_t m01, int64_t m02, int64_t m03,
                              int64_t m10, int64_t m11, int64_t m12, int64_t m13,
@@ -582,6 +702,43 @@ int64_t nova_metal_scene_add(int64_t handle,
         m30, m31, m32, m33,
     };
     nova_metal_store_mvp(nova_scene_mvp[nova_scene_count], cells);
+    nova_scene_uv[nova_scene_count][0] = 0.0f;
+    nova_scene_uv[nova_scene_count][1] = 0.0f;
+    nova_scene_uv[nova_scene_count][2] = 1.0f;
+    nova_scene_uv[nova_scene_count][3] = 1.0f;
+    nova_scene_count++;
+    return 1;
+}
+
+/* Adds one draw with a sprite-atlas cell rect. The four UV values are Q16.16
+ * in [0, 65536]; the host converts them to the normalized (u0, v0, du, dv)
+ * the vertex shader applies to the mesh's own UVs. */
+int64_t nova_metal_scene_add_cell(int64_t handle,
+                                  int64_t m00, int64_t m01, int64_t m02, int64_t m03,
+                                  int64_t m10, int64_t m11, int64_t m12, int64_t m13,
+                                  int64_t m20, int64_t m21, int64_t m22, int64_t m23,
+                                  int64_t m30, int64_t m31, int64_t m32, int64_t m33,
+                                  int64_t u0, int64_t v0, int64_t u1, int64_t v1) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    if (nova_scene_count >= NOVA_METAL_SCENE_MAX) {
+        nova_metal_fail(@"scene draw list is full");
+        return 0;
+    }
+    if (u1 <= u0 || v1 <= v0) {
+        nova_metal_fail(@"sprite cell rect is empty");
+        return 0;
+    }
+    int64_t cells[16] = {
+        m00, m01, m02, m03,
+        m10, m11, m12, m13,
+        m20, m21, m22, m23,
+        m30, m31, m32, m33,
+    };
+    nova_metal_store_mvp(nova_scene_mvp[nova_scene_count], cells);
+    nova_scene_uv[nova_scene_count][0] = (float)((double)u0 / 65536.0);
+    nova_scene_uv[nova_scene_count][1] = (float)((double)v0 / 65536.0);
+    nova_scene_uv[nova_scene_count][2] = (float)((double)(u1 - u0) / 65536.0);
+    nova_scene_uv[nova_scene_count][3] = (float)((double)(v1 - v0) / 65536.0);
     nova_scene_count++;
     return 1;
 }
@@ -1149,6 +1306,8 @@ void nova_metal_shutdown(int64_t handle) {
     nova_running = 0;
     nova_ready = 0;
     nova_scene_count = 0;
+    nova_scene_texture = nil;
+    nova_scene_texture_key[0] = '\0';
     nova_frame_pixels = NULL;
     nova_frame_width = 0;
     nova_frame_height = 0;

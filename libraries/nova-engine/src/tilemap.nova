@@ -1,0 +1,302 @@
+// Tilemap assets: a small, deterministic text grid that builds World entities.
+//
+// The format is deliberately plain, so a level is reviewable in a diff:
+//
+//   nova-tiles 1
+//   tile 49152
+//   size 10 7
+//   ##########
+//   #........#
+//   #..##.##.#
+//   #........#
+//   #..##.##.#
+//   #...o....#
+//   ##########
+//
+// `tile` is the cell width in Q16.16 metres. `.` is empty, `#` is a static
+// solid tile and `o` is a dynamic spawn point (the ball). Rows start at the
+// top, and the map is centred on the World origin so the 2D camera's default
+// framing shows the whole level.
+//
+// The module is pure: parsing takes a String and building takes a World. File
+// paths belong to the host, exactly like scene_file.nova.
+//
+// Building is all-or-nothing: a map that fails to parse produces no entities.
+// Solid tiles get the crate tag, a scale equal to the cell and a static
+// collider; spawn points get the sprite tag, a 45% cell scale and a dynamic
+// collider with full restitution.
+
+import "core.nova"
+import "math.nova"
+import "world.nova"
+
+struct TileMap {
+    ok: Bool,
+    width: Int,
+    height: Int,
+    tile: Int,
+    rows: List<String>,
+    error: String,
+}
+
+struct TileMapBuilt {
+    world: World,
+    solids: Int,
+    spawns: List<EntityId>,
+}
+
+fn tilemap_invalid(reason: String) -> TileMap {
+    var rows: List<String> = []
+    return TileMap {
+        ok: false,
+        width: 0,
+        height: 0,
+        tile: 0,
+        rows: rows,
+        error: reason,
+    }
+}
+
+fn tilemap_number(text: String) -> Int {
+    let chars = text.trim().chars()
+    if chars.len() == 0 {
+        return 0
+    }
+    var i = 0
+    var negative = false
+    if chars[0] == "-" {
+        negative = true
+        i = 1
+    }
+    if i >= chars.len() {
+        return 0
+    }
+    var value = 0
+    while i < chars.len() {
+        let code = chars[i].bytes()[0]
+        if code < 48 || code > 57 {
+            return 0
+        }
+        value = value * 10 + (code - 48)
+        i = i + 1
+    }
+    if negative {
+        return 0 - value
+    }
+    return value
+}
+
+fn tilemap_char_ok(ch: String) -> Bool {
+    if ch == "." {
+        return true
+    }
+    if ch == "#" {
+        return true
+    }
+    return ch == "o"
+}
+
+// Strict whole-file parse. Every line after the header must be `tile`, `size`
+// or a full-width row, and a row may only appear after `size`. A single bad
+// character rejects the map instead of producing a level with holes.
+fn tilemap_parse(text: String) -> TileMap {
+    let lines = text.split("\n")
+    var header = false
+    var size_seen = false
+    var tile_seen = false
+    var rows_started = false
+    var width = 0
+    var height = 0
+    var tile = 0
+    var rows: List<String> = []
+    var i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        i = i + 1
+        // A comment is `#` alone or `# ` followed by text. A row starting
+        // with `#` is a solid tile, so the bare hash cannot be a comment.
+        if line.len() == 0 || line == "#" || line.starts_with("# ") {
+            continue
+        }
+        if !header {
+            if line != "nova-tiles 1" {
+                return tilemap_invalid("missing nova-tiles 1 header")
+            }
+            header = true
+            continue
+        }
+        if line.starts_with("tile ") {
+            if tile_seen || rows_started {
+                return tilemap_invalid("unexpected tile field")
+            }
+            let parts = line.split(" ")
+            if parts.len() != 2 {
+                return tilemap_invalid("malformed tile field")
+            }
+            tile = tilemap_number(parts[1])
+            tile_seen = true
+            continue
+        }
+        if line.starts_with("size ") {
+            if size_seen || rows_started {
+                return tilemap_invalid("unexpected size field")
+            }
+            let parts = line.split(" ")
+            if parts.len() != 3 {
+                return tilemap_invalid("malformed size field")
+            }
+            width = tilemap_number(parts[1])
+            height = tilemap_number(parts[2])
+            if width < 1 || height < 1 || width > 64 || height > 64 {
+                return tilemap_invalid("size must be 1..64 by 1..64")
+            }
+            size_seen = true
+            continue
+        }
+        if !size_seen {
+            return tilemap_invalid("row before size field")
+        }
+        rows_started = true
+        let chars = line.chars()
+        if chars.len() != width {
+            return tilemap_invalid("row ${rows.len() + 1} is not ${width} wide")
+        }
+        var k = 0
+        while k < chars.len() {
+            if !tilemap_char_ok(chars[k]) {
+                return tilemap_invalid("unknown tile '${chars[k]}'")
+            }
+            k = k + 1
+        }
+        rows.push(line)
+        if rows.len() > height {
+            return tilemap_invalid("more than ${height} rows")
+        }
+    }
+    if !header {
+        return tilemap_invalid("missing nova-tiles 1 header")
+    }
+    if !size_seen {
+        return tilemap_invalid("missing size field")
+    }
+    if !tile_seen {
+        return tilemap_invalid("missing tile field")
+    }
+    if tile < 1 {
+        return tilemap_invalid("tile size must be positive")
+    }
+    if rows.len() != height {
+        return tilemap_invalid("expected ${height} rows, got ${rows.len()}")
+    }
+    return TileMap {
+        ok: true,
+        width: width,
+        height: height,
+        tile: tile,
+        rows: rows,
+        error: "",
+    }
+}
+
+fn tilemap_write(map: TileMap) -> String {
+    var text = "nova-tiles 1\n"
+    text = text + "tile ${map.tile}\n"
+    text = text + "size ${map.width} ${map.height}\n"
+    var i = 0
+    while i < map.rows.len() {
+        text = text + map.rows[i] + "\n"
+        i = i + 1
+    }
+    return text
+}
+
+fn tilemap_tile(map: TileMap, col: Int, row: Int) -> String {
+    if col < 0 || row < 0 || row >= map.rows.len() {
+        return "."
+    }
+    let chars = map.rows[row].chars()
+    if col >= chars.len() {
+        return "."
+    }
+    return chars[col]
+}
+
+fn tilemap_count(map: TileMap, ch: String) -> Int {
+    var count = 0
+    var row = 0
+    while row < map.rows.len() {
+        let chars = map.rows[row].chars()
+        var col = 0
+        while col < chars.len() {
+            if chars[col] == ch {
+                count = count + 1
+            }
+            col = col + 1
+        }
+        row = row + 1
+    }
+    return count
+}
+
+// Cell centre in World metres, with row 0 at the top and the map centred.
+fn tilemap_cell_x(map: TileMap, col: Int) -> Int {
+    let half = fx_mul(map.width * 32768, map.tile)
+    return fx_mul(col * 65536 + 32768, map.tile) - half
+}
+
+fn tilemap_cell_y(map: TileMap, row: Int) -> Int {
+    let half = fx_mul(map.height * 32768, map.tile)
+    return fx_mul((map.height - row) * 65536 - 32768, map.tile) - half
+}
+
+// The built-in arena used when the editor has no map asset: a solid border,
+// two brick bands and a ball spawn near the bottom. 39 entities, which keeps
+// the Metal draw list inside its 64-entry bound.
+fn tilemap_arena_text() -> String {
+    return "nova-tiles 1\ntile 49152\nsize 10 7\n##########\n#........#\n#..##.##.#\n#........#\n#..##.##.#\n#...o....#\n##########\n"
+}
+
+fn tilemap_arena() -> TileMap {
+    return tilemap_parse(tilemap_arena_text())
+}
+
+// Spawns one entity per tile. Solid tiles are static colliders; `o` marks a
+// dynamic spawn, returned so the caller can set its velocity or select it.
+fn tilemap_build(map: TileMap, world: World) -> TileMapBuilt {
+    var next = world
+    var spawns: List<EntityId> = []
+    var solids = 0
+    if !map.ok {
+        return TileMapBuilt { world: next, solids: 0, spawns: spawns }
+    }
+    let depth = fx_ratio(12, 100)
+    var row = 0
+    while row < map.height {
+        var col = 0
+        while col < map.width {
+            let ch = tilemap_tile(map, col, row)
+            if ch == "#" || ch == "o" {
+                var tag = 2
+                if ch == "o" {
+                    tag = 7
+                }
+                let spawned = world_spawn(next, tag)
+                next = spawned.world
+                next = world_set_position(next, spawned.id, vec3(tilemap_cell_x(map, col), tilemap_cell_y(map, row), 0))
+                if ch == "o" {
+                    let size = fx_mul(map.tile, fx_ratio(45, 100))
+                    next = world_set_scale(next, spawned.id, vec3(size, size, depth))
+                    next = world_set_collider(next, spawned.id, 1, 100)
+                    spawns.push(spawned.id)
+                } else {
+                    next = world_set_scale(next, spawned.id, vec3(map.tile, map.tile, depth))
+                    next = world_set_collider(next, spawned.id, 2, 0)
+                    solids = solids + 1
+                }
+            }
+            col = col + 1
+        }
+        row = row + 1
+    }
+    return TileMapBuilt { world: next, solids: solids, spawns: spawns }
+}
