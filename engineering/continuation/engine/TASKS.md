@@ -315,6 +315,39 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   `# 3 component script:`, and replaces the template with a 77-line buffer to
   require `script_line=76` with a non-zero scroll; ⌘A returns `scroll=0`, and
   the wheel at `-120` gives `scroll=6`. Installed as Studio 0.16.0.
+- **ENG-06.003 — Syntax highlighting, completion, script undo and Vim mode.**
+  DONE. The Script view draws each line as coloured runs: keywords (`on`, `if`,
+  `else`, `end`, `set`, `let`, `while`, `print`) purple, lifecycle names
+  (`_ready`, `_process`, `_physics_process`, `start`, `tick`) yellow, engine
+  bindings (`self.*`, `time`, `step`, `dt`, `delta`, `gravity`) aqua, numbers
+  orange, comments green and punctuation muted; the compiler's `on line N` tint
+  marks the failing row red. A completion list follows the word before the
+  caret (`on …`, `set `, `let `, `if `, `self.x` …), draws up to six rows plus
+  an inline ghost, and Tab accepts the first match or inserts two spaces.
+  `ScriptSlot` now carries its own undo stack (⌘Z / ⇧⌘Z, capped at 100
+  snapshots) and a Vim mode (⌘E, or `NOVA_SCENE_VIM`): NORMAL maps
+  h/j/k/l, w/b, 0/$, gg/G, i/a/I/A, o/O, x, dd and u, INSERT is the ordinary
+  editor, Esc returns to NORMAL and a block caret marks NORMAL. Acceptance:
+  `sh examples/scene-gui/tests/shell.sh` requires coloured and plain crops to
+  differ, `se` → `script_suggest=se` → Tab → `set speed = 1` compiling at
+  `16:13`, `g,g` at `0:0`, `x` making `script_ok=0` with `undo=1/1`, `u`
+  restoring `script_ok=1` with `undo=0/1`, `dd` leaving 16 lines and `i Z Esc`
+  returning to NORMAL. Installed as Studio 0.17.0.
+- **ENG-04.011 — Scenes of anything: open, save and instance any entity.**
+  DONE. Every hierarchy row is a scene document: double-clicking it, or
+  right-click > Open Scene, opens a tab containing that entity with every
+  component column copied (camera, collider, sprite, velocity, transform) and
+  its NovaScript component, at `scenes/<name>.nova`. Save Branch as Scene writes
+  that branch through the existing `nova-scene 5` writer, so no new format is
+  needed. Instance Scene imports a saved scene back into the current World with
+  fresh entity ids, copies its script components and lands the selection on the
+  first imported entity. The context menu is a real menu (`menu == 7`) anchored
+  at the click and hit-tested through `menu_item_at`. Acceptance:
+  `sh examples/scene-gui/tests/shell.sh` double-clicks `Player` and requires
+  `docs=2 active=1 scene=Player entities=1`, right-clicks `Crate 1` and requires
+  `scene=Crate 1`, checks `scenes/Player.nova` starts with `nova-scene 5` and
+  has an `entity` line, and requires Instance Scene to reach `entities=8` from
+  both the env hook and the context-menu click.
 - **ENG-04.010 — Viewport navigation with the real buttons.** DONE. Two
   defects were behind "right-drag does nothing": `gui.m` puts the button number
   in the event's `delta` slot (the `code` slot is the click count) and the

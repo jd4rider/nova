@@ -88,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.15.0"
+echo "$OUT" | grep -q "version=0.17.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -754,6 +754,74 @@ crop_view target/script-wheel.png target/script-wheel-crop
 if cmp -s target/script-top-crop.bmp target/script-wheel-crop.bmp; then echo "shell: the wheel did not scroll the Script view" >&2; exit 1; fi
 echo "shell: Script view caret, selection and scrolling behaved"
 
+# Syntax highlighting, completion and Vim mode (ENG-06.003). The same source is
+# captured with colouring off and on, `se` shows a completion list that Tab
+# completes into a compiling statement, and Vim NORMAL drives gg/x/dd/u.
+SYNTAX_PLAIN=target/script-syntax-off.png
+SYNTAX_COLOUR=target/script-syntax-on.png
+NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SYNTAX=0 NOVA_SCENE_SHOT="$SYNTAX_PLAIN" ./target/nova/scene-gui >/dev/null
+NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SHOT="$SYNTAX_COLOUR" ./target/nova/scene-gui >/dev/null
+crop_view "$SYNTAX_PLAIN" target/script-syntax-off
+crop_view "$SYNTAX_COLOUR" target/script-syntax-on
+if cmp -s target/script-syntax-off.bmp target/script-syntax-on.bmp; then echo "shell: syntax highlighting drew the same pixels as plain text" >&2; exit 1; fi
+SUGGEST_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT="se" NOVA_SCENE_SHOT=target/script-suggest.png ./target/nova/scene-gui)
+echo "$SUGGEST_OUT"
+echo "$SUGGEST_OUT" | grep -q "script_ok=0"
+echo "$SUGGEST_OUT" | grep -q "script_suggest=se"
+SUGGEST_ACCEPT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_SCRIPT="se" NOVA_SCENE_VIM_KEYS="tab" NOVA_SCENE_SCRIPT_TYPE="speed = 1" NOVA_SCENE_SHOT=target/script-accept.png ./target/nova/scene-gui)
+echo "$SUGGEST_ACCEPT"
+echo "$SUGGEST_ACCEPT" | grep -q "script_ok=1"
+echo "$SUGGEST_ACCEPT" | grep -q "script_line=16 script_col=13"
+VIM_GG=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_VIM=1 NOVA_SCENE_VIM_KEYS="g,g" NOVA_SCENE_SHOT=target/script-vim.png ./target/nova/scene-gui)
+echo "$VIM_GG"
+echo "$VIM_GG" | grep -q "script_vim=normal"
+echo "$VIM_GG" | grep -q "script_line=0 script_col=0"
+VIM_X=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_VIM=1 NOVA_SCENE_VIM_KEYS="g,g,x" NOVA_SCENE_SHOT=target/script-vim-x.png ./target/nova/scene-gui)
+echo "$VIM_X"
+echo "$VIM_X" | grep -q "script_ok=0"
+echo "$VIM_X" | grep -q "script_undo=1/1"
+VIM_U=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_VIM=1 NOVA_SCENE_VIM_KEYS="g,g,x,u" NOVA_SCENE_SHOT=target/script-vim-u.png ./target/nova/scene-gui)
+echo "$VIM_U"
+echo "$VIM_U" | grep -q "script_ok=1"
+echo "$VIM_U" | grep -q "script_undo=0/1"
+VIM_DD=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_VIM=1 NOVA_SCENE_VIM_KEYS="g,g,d,d" NOVA_SCENE_SHOT=target/script-vim-dd.png ./target/nova/scene-gui)
+echo "$VIM_DD"
+echo "$VIM_DD" | grep -q "script_lines=16"
+VIM_INSERT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2" NOVA_SCENE_VIM=1 NOVA_SCENE_VIM_KEYS="g,g,i,#Z,esc" NOVA_SCENE_SHOT=target/script-vim-insert.png ./target/nova/scene-gui)
+echo "$VIM_INSERT"
+echo "$VIM_INSERT" | grep -q "script_vim=normal"
+echo "$VIM_INSERT" | grep -q "script_ok=0"
+echo "shell: syntax highlighting, completion and Vim mode behaved"
+
+# Scenes are everything (ENG-04.011). Double-click (or right-click > Open
+# Scene) opens any hierarchy row as its own scene tab with its components,
+# Save Branch as Scene writes it through the same nova-scene format, and
+# Instance Scene imports that file back into the current scene.
+rm -rf scenes
+OPEN_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_DOUBLE=Player NOVA_SCENE_SHOT=target/scene-open-player.png ./target/nova/scene-gui)
+echo "$OPEN_OUT"
+echo "$OPEN_OUT" | grep -q "docs=2 active=1"
+echo "$OPEN_OUT" | grep -q "scene=Player"
+echo "$OPEN_OUT" | grep -q "scene_path=scenes/Player.nova"
+echo "$OPEN_OUT" | grep -q "entities=1"
+CTX_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_CTX="Crate 1,0" NOVA_SCENE_SHOT=target/scene-ctx-open.png ./target/nova/scene-gui)
+echo "$CTX_OUT"
+echo "$CTX_OUT" | grep -q "docs=2 active=1"
+echo "$CTX_OUT" | grep -q "scene=Crate 1"
+BRANCH_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_BRANCH=Player NOVA_SCENE_SHOT=target/scene-branch.png ./target/nova/scene-gui)
+echo "$BRANCH_OUT"
+[ -f scenes/Player.nova ] || { echo "shell: Save Branch as Scene wrote no file" >&2; exit 1; }
+grep -q "^nova-scene 5$" scenes/Player.nova || { echo "shell: branch scene is not a nova-scene 5 file" >&2; exit 1; }
+grep -q "^entity " scenes/Player.nova || { echo "shell: branch scene has no entity line" >&2; exit 1; }
+INSTANCE_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_INSTANCE=scenes/Player.nova NOVA_SCENE_SHOT=target/scene-instance.png ./target/nova/scene-gui)
+echo "$INSTANCE_OUT"
+echo "$INSTANCE_OUT" | grep -q "entities=8"
+CTX_INSTANCE=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_CTX="Player,2" NOVA_SCENE_SHOT=target/scene-ctx-instance.png ./target/nova/scene-gui)
+echo "$CTX_INSTANCE"
+echo "$CTX_INSTANCE" | grep -q "entities=8"
+echo "shell: open/save/instance scene from any entity behaved"
+rm -rf scenes
+
 # The script component is scene data: Save writes a version 5 script block and
 # Open rebuilds an attached, compiled component on the same entity.
 SCRIPT_SCENE=target/script-scene.nova
@@ -777,4 +845,4 @@ LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript and script-editor checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim and scene-of-anything checks passed"

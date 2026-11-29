@@ -1216,3 +1216,38 @@ only supply the spec (`NOVA_SCENE_SCRIPT_KEYS`, `..._SCRIPT_CLICK`,
 | then wheel `-120` | `script_scroll=6`, crop differs |
 
 Studio 0.16.0 installed; `codesign --verify --strict` clean.
+
+## ENG-06.003 / ENG-04.011 — Highlighting, completion, Vim and scenes of anything
+
+```
+$ sh tests/shell.sh
+...
+shell: syntax highlighting, completion and Vim mode behaved
+shell: open/save/instance scene from any entity behaved
+shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo,
+group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene
+save/open, camera component, scene tabs, NovaScript, script-editor,
+syntax/completion/Vim and scene-of-anything checks passed
+$ echo $?
+0
+```
+
+| Case | Required |
+|---|---|
+| same source, `NOVA_SCENE_SYNTAX=0` vs default | viewport crops differ |
+| type `se` at end of the 3D template | `script_ok=0 script_suggest=se` |
+| Tab then `speed = 1` | `script_ok=1 script_line=16 script_col=13` |
+| Vim `g,g` | `script_vim=normal`, `0:0` |
+| `g,g,x` | `script_ok=0`, `script_undo=1/1` |
+| `g,g,x,u` | `script_ok=1`, `script_undo=0/1` |
+| `g,g,d,d` | `script_lines=16` |
+| `g,g,i,#Z,esc` | `script_vim=normal`, NORMAL caret |
+| double-click `Player` | `docs=2 active=1 scene=Player`, `scene_path=scenes/Player.nova`, `entities=1` |
+| right-click `Crate 1` > Open Scene | `docs=2 active=1`, `scene=Crate 1` |
+| right-click `Player` > Save Branch | `scenes/Player.nova` starts `nova-scene 5`, has `entity` |
+| right-click `Player` > Instance Scene | `entities=8` |
+| `NOVA_SCENE_INSTANCE=scenes/Player.nova` | `entities=8` |
+
+Studio 0.17.0 installed; `codesign --verify --strict` clean. The new groups run
+through `handle_key`/`handle_text`/`handle_mouse_down_button` and the real
+context-menu hit test; the env hooks only supply the specs.
