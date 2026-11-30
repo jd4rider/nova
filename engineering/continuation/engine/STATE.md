@@ -1,6 +1,6 @@
 # Nova Engine checkpoint
 
-Updated: 2026-11-30 (contact enter/exit edges)
+Updated: 2026-11-30 (trigger areas)
 Branch: `main`
 Master directive: owner-supplied 2026-11-26; tracked by `ROADMAP.md`.
 Working tree: uncommitted. Unrelated browser/GUI changes were present before
@@ -62,7 +62,10 @@ its body; arbitrary-polygon colliders are still missing); **ENG-11.006 DONE**
 **ENG-06.006 DONE** (`on contact` measures the same scaled, fitted and offset
 boxes as the sweep, with an end-to-end acceptance); **ENG-06.007 DONE**
 (`on contact begin`/`end` fire on the edge of a pair, `on contact` keeps its
-per-tick meaning). Studio 0.22.0.
+per-tick meaning); **ENG-06.008 DONE** (`on area entered`/`on area exited`
+fire from a trigger volume (collider kind 3) that reports overlaps without
+blocking, sweeping or falling, and the volume's own script runs with `other`
+naming the body). Studio 0.23.0.
 
 ## Verified this session
 
@@ -83,6 +86,7 @@ per-tick meaning). Studio 0.22.0.
 | Fitted collider scale | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `68 passed, 0 failed` with `mesh_collider_follows_the_entity_scale`; shell exit 0 with `collider_box=0.40, 0.86 collider_half=0.80, 1.72` after scaling the fitted showcase player to `2, 2, 1`, the authored box unchanged and the scene file still `nova-scene 8` |
 | Contact boxes | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `69 passed, 0 failed` with `contact_pairs_use_the_physics_boxes`; shell exit 0 with `contacts=1` and `position=0.00, 0.86, 9.00` for a static probe and an `on contact` script at the fitted showcase player's bounds centre |
 | Contact edges | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `70 passed, 0 failed` with `contact_edges_fire_once_per_pair`; shell exit 0 with `contacts=0` and `position=30.00, 1.86, 1.00`, where the `on contact begin` counter reached 1, the probe's tick body moved it out and the `on contact end` counter reached 1 |
+| Trigger areas | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `71 passed, 0 failed` with `area_triggers_report_bodies_without_blocking`; shell exit 0 with `areas=0 contacts=0` and `position=20.00, 2.00, 2.00`, where the area's enter counter reached 1, the static runner crossed it, the exit counter reached 1, and the area pair is gone by the capture |
 
 Rows for the Metal lab, soak and codegen are carried from earlier sessions;
 this session did not touch `runtime/metal.m`, `metal.nova` or the physics
@@ -131,7 +135,7 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   rects, bounded editor draw list, offscreen frame and shared BGRA buffer.
 - `examples/metal-lab` — quad, colour cube, lit cube and physics-camera
   acceptances with captures and sampled pixels.
-- `examples/scene-gui` — Studio 0.22.0: Unity-first panels plus a Godot-style
+- `examples/scene-gui` — Studio 0.23.0: Unity-first panels plus a Godot-style
   document strip (scene tabs with dirty dots and close boxes), per-tab World /
   selection / camera / history / scripts, Scene/Game/Script views, a real
   script editor (caret, ⇧ selection, ⌘A, click placement, PageUp/PageDown and
@@ -156,14 +160,13 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   keeps its body fitted to the drawn size. The showcase's player (head, hair, hands,
   backpack, boots), tripod camera and desk lamp are modelled OBJ assets kept as
   text in `src/models.nova` and mirrored in `assets/models/`.
-- `examples/engine-lab` — 70-test engine suite; `examples/engine-soak` — 10k
+- `examples/engine-lab` — 71-test engine suite; `examples/engine-soak` — 10k
   measured run.
 
 ## Exact next action
 
-1. Add the remaining signal-style NovaScript hooks (trigger areas with `on
-   area entered`/`exited`), then prefab references and overrides on top of
-   Instance Scene, and tile painting.
+1. Add prefab references and overrides on top of Instance Scene, then tile
+   painting.
 3. Finish 3D asset import (ENG-07.001): triangle-level colliders. The fitted
    box now offsets to the bounds centre and follows the entity scale.
 4. 2D menu designer (ENG-08.001): panel/label/button component columns, a menu
@@ -240,6 +243,13 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   every tick. The edge is measured against the last tick, so a pair that is
   already overlapping when a scene opens reports no enter, and there is no
   per-pair filtering beyond the two bodies' boxes (no layers or masks).
+- A trigger area is collider kind 3: `world_area_pairs` reports it against any
+  other body, `on area entered`/`on area exited` run on the area's own script
+  with `other` naming the body, and the pair is never a contact. An area does
+  not sweep, resolve, block or fall, so a dynamic body crosses it. There is no
+  Inspector control for kind 3 yet (the surface is the API and the probe),
+  and areas have no layers, masks, stay event or list of bodies currently
+  inside.
 - One directional light and one texture slot; no shadows, multiple lights,
   smooth normals or material system.
 - The Metal host owns exactly one session; no MSAA, GPU timing, mipmaps or

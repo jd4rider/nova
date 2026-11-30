@@ -334,7 +334,7 @@ struct ScriptFn {
 struct ScriptProgram {
     ops: List<ScriptOp>,
     // Start offset per section kind (1 start, 2 tick, 3 timer, 4 contact, 5
-    // contact begin, 6 contact end); -1
+    // contact begin, 6 contact end, 7 area entered, 8 area exited); -1
     // means the script has no such section. A section runs until the next
     // section's start or `code_end`, so sections never fall into each other.
     starts: List<Int>,
@@ -350,7 +350,7 @@ struct ScriptProgram {
 }
 
 fn script_no_starts() -> List<Int> {
-    return [0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1]
+    return [0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1]
 }
 
 fn script_program_invalid(reason: String) -> ScriptProgram {
@@ -894,6 +894,23 @@ fn script_contact_level(words: List<String>) -> Int {
     return 0 - 1
 }
 
+// 7 is `on area entered` and 8 is `on area exited`: the edge of a body inside a
+// trigger area (collider kind 3). The edge word is required, so `on area` alone
+// is a bad header rather than a handler that fires every tick.
+fn script_area_level(words: List<String>) -> Int {
+    if words.len() < 3 {
+        return 0 - 1
+    }
+    let edge = script_contact_edge(words[2])
+    if edge == 1 {
+        return 7
+    }
+    if edge == 2 {
+        return 8
+    }
+    return 0 - 1
+}
+
 fn script_header_level(line: String) -> Int {
     // Brackets and a return annotation become spaces, so `_process(delta)` and
     // `_process(delta) -> void` both read as `_process delta`.
@@ -924,6 +941,15 @@ fn script_header_level(line: String) -> Int {
     }
     if words[1] == "contact" || words[1] == "_contact" || words[1] == "collision" {
         return script_contact_level(words)
+    }
+    if words[1] == "area" {
+        return script_area_level(words)
+    }
+    if words[1] == "area_entered" || words[1] == "area_enter" {
+        return 7
+    }
+    if words[1] == "area_exited" || words[1] == "area_exit" || words[1] == "area_left" {
+        return 8
     }
     var name = words[1]
     if words.len() > 2 {
@@ -1073,9 +1099,9 @@ fn script_compile_body(lines: List<String>, from: Int, to: Int, seed: ScriptComp
             let raw = script_strip_comment(lines[i]).trim()
             let level = script_header_level(raw)
             if level == 0 - 1 && !in_fn {
-                state = script_compile_fail(state, "unknown section on line ${i + 1} · use on start, on tick, on timer(0.5), on contact or on contact begin/end")
+                state = script_compile_fail(state, "unknown section on line ${i + 1} · use on start, on tick, on timer(0.5), on contact, on contact begin/end or on area entered/exited")
                 i = to
-            } else if level >= 1 && level <= 6 {
+            } else if level >= 1 && level <= 8 {
                 if in_fn || kinds.len() > 0 {
                     state = script_compile_fail(state, if in_fn { "on section inside fn on line ${i + 1}" } else { "unclosed block before line ${i + 1}" })
                     i = to
@@ -1718,7 +1744,8 @@ fn script_push_value(values: List<Int>, kinds: List<Int>, value: Int, kind: Int)
 }
 
 // Runs one section: 1 `on start`, 2 `on tick`, 3 `on timer`, 4 `on contact`,
-// 5 `on contact begin` and 6 `on contact end`.
+// 5 `on contact begin`, 6 `on contact end`, 7 `on area entered` and 8 `on area
+// exited`.
 // A section stops at the next section's start or at `code_end`, so a function
 // body is only entered through a call.
 fn script_run(program: ScriptProgram, state: ScriptState, world: World, id: EntityId, section: Int) -> ScriptRun {

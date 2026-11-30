@@ -1415,6 +1415,80 @@ fn contact_edges_fire_once_per_pair() {
 }
 
 @test
+fn area_triggers_report_bodies_without_blocking() {
+    // `on area entered` and `on area exited` are the edges of a trigger volume
+    // (collider kind 3). An area reads overlaps without being a body: a body
+    // walks through it, the pair is never a contact, and gravity never moves
+    // the authored volume.
+    same(script_header_level("on area entered"), 7)
+    same(script_header_level("on area exited"), 8)
+    same(script_header_level("on area_entered"), 7)
+    same(script_header_level("on area enter"), 7)
+    same(script_header_level("on area left"), 8)
+    same(script_header_level("on area"), 0 - 1)
+    assert(!script_compile("on area being\n  print 1\nend").ok)
+
+    let program = script_compile("on area entered\n  set self.z = self.z + 10\nend\non area exited\n  set self.z = self.z + 100\nend")
+    if !program.ok {
+        panic("area compile: ${program.error}")
+    }
+    assert(script_has_section(program, 7))
+    assert(script_has_section(program, 8))
+
+    var world = world_new(0)
+    let zone = world_spawn(world, 9)
+    world = zone.world
+    world = world_set_scale(world, zone.id, vec3(fx(4), fx(4), fx(1)))
+    world = world_set_collider(world, zone.id, 3, 0)
+    same(world_coll_kind(world, zone.id), 3)
+    let body = world_spawn(world, 2)
+    world = body.world
+    world = world_set_collider(world, body.id, 2, 0)
+
+    // Each section runs its own body, so a wrong start offset would show up as
+    // the other section's amount.
+    let entered = script_run(program, script_state_new(program), world, zone.id, 7)
+    same(world_position(entered.world, zone.id).z, fx(10))
+    let exited = script_run(program, script_state_new(program), world, zone.id, 8)
+    same(world_position(exited.world, zone.id).z, fx(100))
+
+    // A body inside is one area pair and not a contact pair at all.
+    let inside = world_area_pairs(world)
+    same(inside.len(), 4)
+    same(inside[0], zone.id.index)
+    same(inside[2], body.id.index)
+    same(world_contact_pairs(world).len(), 0)
+    same(world_area_begun([], inside).len(), 4)
+    same(world_area_ended(inside, inside).len(), 0)
+
+    world = world_set_position(world, body.id, vec3(fx(5), 0, 0))
+    let outside = world_area_pairs(world)
+    same(outside.len(), 0)
+    same(world_area_ended(inside, outside).len(), 4)
+    same(world_area_begun(inside, outside).len(), 0)
+
+    // An area is authored data: gravity leaves it where it was placed and a
+    // dynamic body crosses it instead of bouncing off it.
+    var falling = world_new(fx(0 - 10))
+    let placed = world_spawn(falling, 9)
+    falling = placed.world
+    falling = world_set_scale(falling, placed.id, vec3(fx(4), fx(4), fx(1)))
+    falling = world_set_collider(falling, placed.id, 3, 0)
+    let mover = world_spawn(falling, 2)
+    falling = mover.world
+    falling = world_set_position(falling, mover.id, vec3(fx(0 - 1), 0, 0))
+    falling = world_set_collider(falling, mover.id, 1, 0)
+    falling = world_set_velocity(falling, mover.id, vec3(fx(0 - 4), 0, 0))
+    var step = 0
+    while step < 60 {
+        falling = world_tick(falling, fx_ratio(1, 60))
+        step = step + 1
+    }
+    same(world_position(falling, placed.id).y, 0)
+    assert(world_position(falling, mover.id).x < fx(0 - 2))
+}
+
+@test
 fn dynamic_pair_separates_and_exchanges() {
     // Two 1 m boxes overlapping by 0.5 m on X. Equal mass at 100% restitution
     // swaps the normal velocities, and the pair ends exactly touching.

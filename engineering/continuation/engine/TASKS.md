@@ -407,6 +407,25 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   with `position=30.00, 1.86, 1.00` after eight ticks: the probe's enter
   counter reached `1`, its tick body moved it out, and its exit counter reached
   `1`. Studio 0.22.0.
+- **ENG-06.008 — Trigger areas with `on area entered`/`on area exited`.**
+  DONE. The collider column gained kind 3, an authored trigger volume: it
+  reports overlaps through `world_area_pairs` (area against any other body)
+  but is never swept, resolved or integrated, so gravity leaves it where it
+  was placed and a dynamic body crosses it instead of bouncing off it. A pair
+  with an area is not a contact, so `on contact`/`begin`/`end` cannot fire for
+  a zone the author walks through. Two more section slots (7 enter, 8 exit)
+  read `on area entered`/`exited` plus the `enter`/`began` and
+  `exit`/`left` spellings and `on area_entered`/`on area_exited`; the edge word
+  is required, so `on area` alone is a bad header. `world_area_begun` and
+  `world_area_ended` diff the pair list against the document's last tick, and
+  the Studio runs the sections only on the area entity's own script, seeding
+  `other` with the body's name. Acceptance: engine suite `71 passed, 0 failed`,
+  including `::area_triggers_report_bodies_without_blocking` (headers 7/8 plus
+  aliases and a typo rejected, each section writing only its own amount, one
+  area pair and no contact pair, moving out giving one exit, and an area under
+  gravity staying put while a dynamic body crosses it), and `sh tests/shell.sh`
+  requires `areas=0 contacts=0 position=20.00, 2.00, 2.00` after 100 ticks as a
+  static runner crosses the zone once. Studio 0.23.0.
 - **ENG-04.012 — The Script view belongs to the open scene.** DONE. The editor
   tracks a per-document `script_at` instead of the hierarchy selection: header
   pills list every script in the scene (red dot on a compile error), a pill or

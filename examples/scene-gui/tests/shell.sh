@@ -88,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.22.0"
+echo "$OUT" | grep -q "version=0.23.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -1073,6 +1073,17 @@ echo "$CONTACT_EDGE_OUT" | grep -q "contacts=0"
 echo "$CONTACT_EDGE_OUT" | grep -q "position=30.00, 1.86, 1.00"
 echo "shell: on contact begin/end fired once each and the pair ended"
 
+# An area is a trigger volume, not a body: the runner crosses it with no sweep
+# response, `on area entered` fires once (z 1 -> 2) and `on area exited` once
+# (y 1 -> 2), and the pair is gone by the capture. `contacts=0` proves the same
+# overlap never reached a solid-contact handler.
+AREA_OUT=$(NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_AREA=1 NOVA_SCENE_TICKS=100 NOVA_SCENE_SHOT=target/area.png ./target/nova/scene-gui)
+echo "$AREA_OUT"
+echo "$AREA_OUT" | grep -q "areas=0"
+echo "$AREA_OUT" | grep -q "contacts=0"
+echo "$AREA_OUT" | grep -q "position=20.00, 2.00, 2.00"
+echo "shell: on area entered/exited fired once each and the area never blocked"
+
 # The showcase's builtin models travel in the binary, so they also survive a
 # save/open cycle without the asset directory.
 SHOWCASE_SCENE=target/showcase-scene.nova
@@ -1090,4 +1101,4 @@ LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders, contact edges and scene-of-anything checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders, contact edges, trigger areas and scene-of-anything checks passed"

@@ -31,7 +31,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.22.0"
+    return "0.23.0"
 }
 
 fn menu_h() -> Int {
@@ -529,6 +529,9 @@ struct SceneState {
     // Collider pairs the last tick reported, so `on contact begin` and `on
     // contact end` can fire on the edge of a pair instead of every tick.
     contacts: List<Int>,
+    // Trigger-area pairs the last tick reported, so `on area entered` and `on
+    // area exited` fire on the edge too.
+    areas: List<Int>,
     // Authored scene kind: 0 is 3D, 1 is the 2D plate workspace and 2 is a
     // tilemap. It selects the Attach Script template; it is not inferred from
     // the live entity count, because a 2D Breakout scene also has colliders.
@@ -957,6 +960,7 @@ fn blank_doc(app: App) -> SceneDoc {
             script_at: 0,
             script_log: "",
             contacts: [],
+            areas: [],
             kind: app_workspace_kind(app),
         },
         tool: tool,
@@ -2393,6 +2397,9 @@ fn app_tick(app: App) -> App {
     let contacts = world_contact_pairs(world)
     let begun = world_contact_begun(app.scene.contacts, contacts)
     let ended = world_contact_ended(app.scene.contacts, contacts)
+    let areas = world_area_pairs(world)
+    let area_begun = world_area_begun(app.scene.areas, areas)
+    let area_ended = world_area_ended(app.scene.areas, areas)
     var slots = app.scene.scripts
     var log = app.scene.script_log
     var i = 0
@@ -2471,6 +2478,27 @@ fn app_tick(app: App) -> App {
                         log = left.log
                     }
                 }
+                // Only the trigger volume owns area signals: a body walking
+                // through a zone reports it to the zone's script, not to its
+                // own, so a crate needs no area code to be detected.
+                if world_coll_kind(world, id) == 3 {
+                    if script_has_section(slot.program, 7) {
+                        let arrived = contact_run_pairs(world, slot, id, area_begun, 7)
+                        world = arrived.world
+                        slot = arrived.slot
+                        if arrived.log.len() > 0 {
+                            log = arrived.log
+                        }
+                    }
+                    if script_has_section(slot.program, 8) {
+                        let departed = contact_run_pairs(world, slot, id, area_ended, 8)
+                        world = departed.world
+                        slot = departed.slot
+                        if departed.log.len() > 0 {
+                            log = departed.log
+                        }
+                    }
+                }
             }
         } else {
             slot.note = slot.program.error
@@ -2485,6 +2513,7 @@ fn app_tick(app: App) -> App {
     // Saved after the scripts ran, but measured before they moved anything: the
     // edge next tick is against the pairs this tick's sweep found.
     scene.contacts = contacts
+    scene.areas = areas
     let next = app_set_scene(app, scene)
     return app_set_world(next, world)
 }
@@ -3973,6 +4002,7 @@ fn open_scene_in(app: App, previous_uid: String) -> App {
     // A freshly opened document has no pair history, so the first tick reports
     // enters for the bodies it finds rather than exits for the ones it left.
     scene.contacts = []
+    scene.areas = []
     var sheet = "builtin"
     if atlas_path.len() > 0 {
         sheet = atlas_path
@@ -4273,6 +4303,7 @@ fn entity_branch(app: App, id: EntityId) -> SceneDoc {
             script_at: 0,
             script_log: "",
             contacts: [],
+            areas: [],
             kind: app.scene.kind,
         },
         tool: tool,
@@ -4840,6 +4871,7 @@ fn default_scene_state() -> SceneState {
         script_at: 0,
         script_log: "",
         contacts: [],
+        areas: [],
         kind: 0,
     }
 }
@@ -5768,6 +5800,36 @@ fn contact_probe(app: App, mode: Int) -> App {
     scene.script_at = 0
     scene.script_log = ""
     scene.contacts = []
+    scene.areas = []
+    return app_set_scene(next, scene)
+}
+
+// Area acceptance: a trigger volume (collider kind 3) and a static body the
+// probe slides through it. An area is a sensor, so the body crosses it with no
+// sweep response; `on area entered` fires once (z 1 -> 2) and `on area exited`
+// once (y 1 -> 2), and the pair is gone by the capture.
+fn area_probe(app: App) -> App {
+    var world = app.world
+    let zone = world_spawn(world, 9)
+    world = zone.world
+    world = world_set_position(world, zone.id, vec3(fx(20), fx(1), fx(1)))
+    world = world_set_scale(world, zone.id, vec3(fx(4), fx(4), fx(1)))
+    world = world_set_collider(world, zone.id, 3, 0)
+    let runner = world_spawn(world, 2)
+    world = runner.world
+    world = world_set_position(world, runner.id, vec3(fx(15), fx(1), fx(1)))
+    world = world_set_scale(world, runner.id, vec3(fx(1), fx(1), fx(1)))
+    world = world_set_collider(world, runner.id, 2, 0)
+    var next = app_set_selected(app_set_world(app, world), zone.id)
+    var loaded: List<SceneScript> = []
+    loaded.push(SceneScript { uid: world_uid(world, zone.id), source: "on area entered\n  set self.z = self.z + 1\nend\non area exited\n  set self.y = self.y + 1\nend" })
+    loaded.push(SceneScript { uid: world_uid(world, runner.id), source: "on tick\n  set self.x = self.x + 0.1\nend" })
+    var scene = next.scene
+    scene.scripts = app_load_scripts(next, loaded)
+    scene.script_at = 0
+    scene.script_log = ""
+    scene.contacts = []
+    scene.areas = []
     return app_set_scene(next, scene)
 }
 
@@ -9019,6 +9081,10 @@ fn main() {
         if contact_mode > 0 {
             app = contact_probe(app, contact_mode)
         }
+        let area_mode = parse_int(gui.env("NOVA_SCENE_AREA"))
+        if area_mode > 0 {
+            app = area_probe(app)
+        }
         let prefab_edit = gui.env("NOVA_SCENE_PREFAB_EDIT")
         if prefab_edit.len() > 0 && app.scene.prefabs.len() > 0 {
             let last = app.scene.prefabs[app.scene.prefabs.len() - 1]
@@ -9192,7 +9258,7 @@ fn main() {
                 let ball_at = world_position(app.world, ball_entity)
                 ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
             }
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_half=${collider_half_text(app)} collider_offset=${collider_offset_text(app)} contacts=${contacts} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_half=${collider_half_text(app)} collider_offset=${collider_offset_text(app)} contacts=${contacts} areas=${world_area_pairs(app.world).len() / 4} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }

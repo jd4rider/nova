@@ -1512,3 +1512,39 @@ contact` is unchanged for scripts that want every step.
 Recorded limit: the edge is between consecutive ticks, so a pair that is
 already overlapping when a scene opens reports no enter; contacts have no layers
 or masks, and triangle-level colliders remain the only recorded ENG-07.001 gap.
+
+## `on area entered` and `on area exited` (2026-11-30)
+
+```
+$ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test
+71 passed, 0 failed
+
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: on area entered/exited fired once each and the area never blocked
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| `on area entered`, `on area exited` | section kinds 7 and 8; `enter`/`began` and `exit`/`left` map to the edges, and `on area_entered`/`on area_exited` are accepted as single words |
+| `on area`, `on area being` | rejected, because the edge word is what gives the section its meaning |
+| each of the two sections | writes only its own amount (10, 100) |
+| a trigger area overlapping a body | one area pair and no contact pair; the same overlap never reaches `on contact` |
+| the body moved out | no enter, one exit, no pair |
+| a trigger area under gravity for 60 ticks | its Y stays at 0, and a dynamic body crosses it (`x < -2` at 4 m/s) instead of stopping at its face |
+| fitted showcase scene plus a 4x4 zone and a static runner | `position=20.00, 2.00, 2.00 areas=0 contacts=0` after 100 ticks: one enter (z 1 -> 2), one exit (y 1 -> 2), the runner through the zone, the pair gone |
+| installed 0.23.0 binary with the same hooks | `version=0.23.0 position=20.00, ... areas=0 contacts=0` |
+
+A trigger volume is collider kind 3. It is not a body: `world_tick` does not
+integrate it, the sweep and the dynamic pair pass never read it, and
+`world_contact_pairs` skips it, so the only signal it produces is the area pair
+`world_area_pairs` reports. `world_area_begun`/`world_area_ended` diff that list
+against the document's last tick, and the Studio runs sections 7 and 8 on the
+area entity's own script, seeding `other` with the body's name; a body walking
+through needs no area code of its own.
+
+Recorded limit: areas have no Inspector control yet (the surface is the World
+API and the `NOVA_SCENE_AREA` probe), no layers, masks, stay event or
+currently-inside list, and they are boxes rather than triangle meshes
+(ENG-07.001).

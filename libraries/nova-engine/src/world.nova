@@ -44,10 +44,11 @@ struct World {
     // tag convention, and slot order picks the active one.
     cams: List<Int>,
     cam_fov: List<Int>,
-    // 2D collider: 0 none, 1 dynamic, 2 static solid. Half extents come from
-    // the scale unless `coll_hw`/`coll_hh` fit a box to an imported model, and
-    // `coll_bounce` is the restitution in percent. A scene with no colliders
-    // ticks exactly as before.
+    // 2D collider: 0 none, 1 dynamic, 2 static solid, 3 trigger area. Half
+    // extents come from the scale unless `coll_hw`/`coll_hh` fit a box to an
+    // imported model, and `coll_bounce` is the restitution in percent. A scene
+    // with no colliders ticks exactly as before. An area is an authored volume:
+    // it reports overlaps as area pairs but never sweeps, resolves or falls.
     coll: List<Int>,
     coll_bounce: List<Int>,
     // Mesh-fitted collider half extents. 0 (the default) means the collider is
@@ -799,8 +800,8 @@ fn world_set_collider_box(
     if clamped < 0 {
         clamped = 0
     }
-    if clamped > 2 {
-        clamped = 2
+    if clamped > 3 {
+        clamped = 3
     }
     var resistance = bounce
     if resistance < 0 {
@@ -924,10 +925,10 @@ fn world_contact_pairs(world: World) -> List<Int> {
     let cap = world_capacity(world)
     var a = 0
     while a < cap {
-        if world.pool.alive[a] && world.coll[a] != 0 {
+        if world.pool.alive[a] && world.coll[a] != 0 && world.coll[a] != 3 {
             var b = a + 1
             while b < cap {
-                if world.pool.alive[b] && world.coll[b] != 0 {
+                if world.pool.alive[b] && world.coll[b] != 0 && world.coll[b] != 3 {
                     let box_a = bbox(world.px[a] + world_offset_x(world, a), world.py[a] + world_offset_y(world, a), world_half_x(world, a), world_half_y(world, a))
                     let box_b = bbox(world.px[b] + world_offset_x(world, b), world.py[b] + world_offset_y(world, b), world_half_x(world, b), world_half_y(world, b))
                     if bbox_overlaps(box_a, box_b) {
@@ -992,6 +993,51 @@ fn world_contact_ended(before: List<Int>, now: List<Int>) -> List<Int> {
         p = p + 4
     }
     return ended
+}
+
+// Overlaps between a trigger area (collider kind 3) and any other body, as the
+// same [index, generation] quadruples as contacts. An area is a sensor, not a
+// collider: it never blocks the sweep and a pair with it is not a contact, so
+// `on contact` cannot fire for a zone the author walks through.
+fn world_area_pairs(world: World) -> List<Int> {
+    var pairs: List<Int> = []
+    let cap = world_capacity(world)
+    var a = 0
+    while a < cap {
+        if world.pool.alive[a] && world.coll[a] != 0 {
+            var b = a + 1
+            while b < cap {
+                if world.pool.alive[b] && world.coll[b] != 0 {
+                    let a_area = world.coll[a] == 3
+                    let b_area = world.coll[b] == 3
+                    if (a_area && !b_area) || (b_area && !a_area) {
+                        let box_a = bbox(world.px[a] + world_offset_x(world, a), world.py[a] + world_offset_y(world, a), world_half_x(world, a), world_half_y(world, a))
+                        let box_b = bbox(world.px[b] + world_offset_x(world, b), world.py[b] + world_offset_y(world, b), world_half_x(world, b), world_half_y(world, b))
+                        if bbox_overlaps(box_a, box_b) {
+                            pairs.push(a)
+                            pairs.push(world.pool.generations[a])
+                            pairs.push(b)
+                            pairs.push(world.pool.generations[b])
+                        }
+                    }
+                }
+                b = b + 1
+            }
+        }
+        a = a + 1
+    }
+    return pairs
+}
+
+// Area pairs that appeared since `before`: `on area entered` runs once when a
+// body arrives, not every tick it stays inside.
+fn world_area_begun(before: List<Int>, now: List<Int>) -> List<Int> {
+    return world_contact_begun(before, now)
+}
+
+// Area pairs that were present in `before` and are gone now: `on area exited`.
+fn world_area_ended(before: List<Int>, now: List<Int>) -> List<Int> {
+    return world_contact_ended(before, now)
 }
 
 fn world_clear_collider(world: World, id: EntityId) -> World {
@@ -1306,9 +1352,9 @@ fn world_tick(world: World, dt: Int) -> World {
             prev_x[i] = px[i]
             prev_y[i] = py[i]
             prev_z[i] = pz[i]
-            // Static tiles keep their authored transform; a scene with no
-            // colliders takes the unchanged gravity/integration path.
-            if world.coll[i] != 2 {
+            // Static tiles and trigger areas keep their authored transform; a
+            // scene with no colliders takes the unchanged gravity path.
+            if world.coll[i] != 2 && world.coll[i] != 3 {
                 vy[i] = vy[i] + fx_mul(world.gravity, dt)
                 if world.coll[i] == 1 {
                     let mover = bbox(px[i] + world_offset_x(world, i), py[i] + world_offset_y(world, i), world_half_x(world, i), world_half_y(world, i))
