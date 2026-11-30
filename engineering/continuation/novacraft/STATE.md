@@ -2,10 +2,12 @@
 
 Updated: 2026-11-30 (per-vertex smooth light and ambient occlusion; mesher 3x faster)
 Branch: `main`
-Working tree: sessions 2–7 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
-`a46cc00`, `f28e67c` and `2209dcb`; nothing NovaCraft is left uncommitted
-(`games/novacraft/dist/` is build output). Unrelated website, browser, engine
-and supabase changes were present before this work and were not touched.
+Working tree: sessions 2–6 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
+`a46cc00` and `f28e67c`; session 7 is committed directly on top of `f28e67c`
+(see `git log -1 -- libraries/nova-voxel/src/mesh.nova`). Nothing NovaCraft is
+left uncommitted (`games/novacraft/dist/` is build output). Unrelated website,
+browser, engine and supabase changes were present before this work and were not
+touched.
 
 Active milestone: **NC-04 streaming** (eviction added) and **NC-08 lighting**
 (sky occlusion, a block-light flood fill, per-vertex interpolation and ambient
