@@ -1548,3 +1548,48 @@ Recorded limit: areas have no Inspector control yet (the surface is the World
 API and the `NOVA_SCENE_AREA` probe), no layers, masks, stay event or
 currently-inside list, and they are boxes rather than triangle meshes
 (ENG-07.001).
+
+## Prefab links saved with the scene (2026-11-30)
+
+ENG-04.014. `scene_file.nova` writes `nova-scene 9`; a document that instances
+saved scenes carries one `prefab <path> <n> <uid px py pz vx vy vz sx sy sz>…`
+line per Instance Scene call. Studio saves the open document's links and
+restores them on Open.
+
+```
+$ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test
+test ...::prefab_links_survive_a_scene_roundtrip ... ok
+72 passed, 0 failed
+
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: a prefab file edit reached its instance
+shell: prefab links and instance overrides survived save and reopen
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| two copies in one link | both entity ids and all three transform groups written and read back exactly |
+| rewrite of the loaded scene | byte-identical to the original file |
+| scene written with `scene_write` | no `prefab` line, still loads, zero links |
+| a `prefab` line in a `nova-scene 8` file | rejected |
+| a link claiming 2 copies with 1 copy's tokens | rejected |
+| a copy with an invalid entity id | rejected |
+| a link with no path (`prefab - 0`) | rejected |
+| save of an instanced player with a 3,3,3 override | `nova-scene 9`, a `prefab scenes/Player.nova 1` line, `instance=2.00, 1.40, 1.00 scale=3.00, 3.00, 3.00` |
+| reopen in a fresh process, prefab x moved to 1.00, Update Prefabs | `prefabs=1`, `entities=8`, `instance=1.00, 1.40, 1.00 scale=3.00, 3.00, 3.00` |
+| installed 0.24.0 binary, same hooks | `version=0.24.0`, `prefabs=1`, a `nova-scene 9` file with the link |
+
+The link stores the transform each copy had at import time, not the prefab's
+current numbers, which is what lets a refresh tell an override from an
+untouched group. A group (position, velocity or scale as a whole) that no
+longer matches the snapshot is kept; the rest follow the prefab file, and the
+snapshot moves with it so the next refresh compares against the new baseline.
+A link whose prefab file has gone is counted in the notice and otherwise left
+alone, and copying an entity does not carry a link with it.
+
+Recorded limits: only the three transform groups refresh (not components,
+scripts or the material/model columns), the override unit is a whole group
+rather than one axis, and provenance is per document with no asset panel that
+lists every prefab a project uses (ENG-04.014 leaves those open).

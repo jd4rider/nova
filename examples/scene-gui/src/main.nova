@@ -31,7 +31,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.23.0"
+    return "0.24.0"
 }
 
 fn menu_h() -> Int {
@@ -3909,7 +3909,7 @@ fn save_scene(app: App) -> App {
     }
     ensure_parent_dir(scene.path)
     let scripts = app_save_scripts(app)
-    let text = scene_write(app.world, scene.id, scene.atlas_path, scripts)
+    let text = scene_write_prefabs(app.world, scene.id, scene.atlas_path, scripts, scene_prefab_list(scene.prefabs))
     if !gui.write(scene.path, text) {
         return app_set_notice(app, "Could not write ${scene.path}")
     }
@@ -3998,6 +3998,9 @@ fn open_scene_in(app: App, previous_uid: String) -> App {
     scene.confirm = 0
     scene.dirty = false
     scene.scripts = app_load_scripts(next, loaded.scripts)
+    // Prefab links travel with the document, so Update Prefabs still knows
+    // which saved scenes this document instances after a reopen.
+    scene.prefabs = prefab_ref_list(loaded.prefabs)
     scene.script_log = ""
     // A freshly opened document has no pair history, so the first tick reports
     // enters for the bodies it finds rather than exits for the ones it left.
@@ -4410,9 +4413,9 @@ fn instance_scene_file(app: App, path: String) -> App {
     return app_set_notice(next, "Instanced ${scene_name_from_path(path)} · ${copied_count} entities · scripts ready · Edit > Update Prefabs refreshes them")
 }
 
-// Acceptance helper: rewrites the scale-x column of every entity line in a
-// saved prefab, so a refresh can be checked against a real file edit.
-fn prefab_rewrite_sx(path: String, raw: Int) -> Bool {
+// Acceptance helper: rewrites one column of every entity line in a saved
+// prefab, so a refresh can be checked against a real file edit.
+fn prefab_rewrite_column(path: String, column: Int, raw: Int) -> Bool {
     let text = gui.read(path)
     if text.len() == 0 {
         return false
@@ -4429,7 +4432,7 @@ fn prefab_rewrite_sx(path: String, raw: Int) -> Bool {
                 var p = 0
                 while p < parts.len() {
                     var value = parts[p]
-                    if p == 9 {
+                    if p == column {
                         value = "${raw}"
                     }
                     if p > 0 {
@@ -4453,8 +4456,39 @@ fn prefab_rewrite_sx(path: String, raw: Int) -> Bool {
     return gui.write(path, out)
 }
 
+// Column 9 is scale-x in a `nova-scene 9` entity line.
+fn prefab_rewrite_sx(path: String, raw: Int) -> Bool {
+    return prefab_rewrite_column(path, 9, raw)
+}
+
 fn vec3_same(a: Vec3, b: Vec3) -> Bool {
     return a.x == b.x && a.y == b.y && a.z == b.z
+}
+
+// Prefab links are the document's own data, so they are written into the scene
+// file and read back into the editor's list on Open. The engine struct is the
+// file's shape and `PrefabRef` is the editor's, so these two converters are the
+// only place the two meet.
+fn scene_prefab_list(refs: List<PrefabRef>) -> List<ScenePrefab> {
+    var out: List<ScenePrefab> = []
+    var i = 0
+    while i < refs.len() {
+        let ref = refs[i]
+        out.push(ScenePrefab { path: ref.path, uids: ref.uids, positions: ref.positions, velocities: ref.velocities, scales: ref.scales })
+        i = i + 1
+    }
+    return out
+}
+
+fn prefab_ref_list(items: List<ScenePrefab>) -> List<PrefabRef> {
+    var out: List<PrefabRef> = []
+    var i = 0
+    while i < items.len() {
+        let item = items[i]
+        out.push(PrefabRef { path: item.path, uids: item.uids, positions: item.positions, velocities: item.velocities, scales: item.scales })
+        i = i + 1
+    }
+    return out
 }
 
 // The live side of a prefab: re-reads each recorded scene and refreshes the
@@ -4541,6 +4575,54 @@ fn update_prefab_instances(app: App) -> App {
         notice = notice + " · ${missing} prefab files missing"
     }
     return app_set_notice(next, notice)
+}
+
+// The live scale of the newest instanced copy, for the acceptance trace. An
+// override is only observable next to the prefab's own numbers, and the copy
+// is not necessarily the selected entity after a reopen.
+fn prefab_copy_text(app: App) -> String {
+    if app.scene.prefabs.len() == 0 {
+        return "none"
+    }
+    let last = app.scene.prefabs[app.scene.prefabs.len() - 1]
+    if last.uids.len() == 0 {
+        return "none"
+    }
+    let target = world_find_uid(app.world, last.uids[0])
+    if entity_is_none(target) || !world_has(app.world, target) {
+        return "none"
+    }
+    let at = world_position(app.world, target)
+    let scale = world_scale(app.world, target)
+    return "${fixed2(at.x)}, ${fixed2(at.y)}, ${fixed2(at.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)}"
+}
+
+fn prefab_path_text(app: App) -> String {
+    if app.scene.prefabs.len() == 0 {
+        return "none"
+    }
+    return app.scene.prefabs[app.scene.prefabs.len() - 1].path
+}
+
+// Acceptance helper: makes the newest instanced copy's scale a per-instance
+// edit, the same column group the Inspector's Scale field writes, so a later
+// refresh can prove the override survives a save and reopen.
+fn prefab_override(app: App, raw: Int) -> App {
+    if app.scene.prefabs.len() == 0 {
+        return app
+    }
+    let last = app.scene.prefabs[app.scene.prefabs.len() - 1]
+    if last.uids.len() == 0 {
+        return app
+    }
+    let target = world_find_uid(app.world, last.uids[last.uids.len() - 1])
+    if entity_is_none(target) || !world_has(app.world, target) {
+        return app
+    }
+    let world = world_set_scale(app.world, target, vec3(raw, raw, raw))
+    var scene = app.scene
+    scene.dirty = true
+    return app_set_scene(app_set_world(app, world), scene)
 }
 
 fn find_entity_named(world: World, name: String) -> EntityId {
@@ -9090,6 +9172,15 @@ fn main() {
             let last = app.scene.prefabs[app.scene.prefabs.len() - 1]
             prefab_rewrite_sx(last.path, parse_int(prefab_edit))
         }
+        let prefab_move = gui.env("NOVA_SCENE_PREFAB_MOVE")
+        if prefab_move.len() > 0 && app.scene.prefabs.len() > 0 {
+            let last = app.scene.prefabs[app.scene.prefabs.len() - 1]
+            prefab_rewrite_column(last.path, 2, parse_int(prefab_move))
+        }
+        let prefab_override_spec = gui.env("NOVA_SCENE_PREFAB_OVERRIDE")
+        if prefab_override_spec.len() > 0 {
+            app = prefab_override(app, parse_int(prefab_override_spec))
+        }
         if gui.env("NOVA_SCENE_PREFAB_UPDATE") == "1" {
             app = update_prefab_instances(app)
         }
@@ -9252,13 +9343,15 @@ fn main() {
                 group_text = group_text + "${id.index}:${fixed2(picked_at.x)},${fixed2(picked_at.y)},${fixed2(picked_at.z)}|"
             }
             let contacts = world_contact_pairs(app.world).len() / 4
+            let prefab_copy = prefab_copy_text(app)
+            let prefab_path = prefab_path_text(app)
             let ball_entity = find_tag(app.world, 7)
             var ball_text = "none"
             if !entity_is_none(ball_entity) {
                 let ball_at = world_position(app.world, ball_entity)
                 ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
             }
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_half=${collider_half_text(app)} collider_offset=${collider_offset_text(app)} contacts=${contacts} areas=${world_area_pairs(app.world).len() / 4} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_half=${collider_half_text(app)} collider_offset=${collider_offset_text(app)} contacts=${contacts} areas=${world_area_pairs(app.world).len() / 4} prefab=${prefab_path} instance=${prefab_copy} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} prefabs=${app.scene.prefabs.len()} scene_path=${app.scene.path}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }

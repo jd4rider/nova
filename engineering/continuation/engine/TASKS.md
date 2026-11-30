@@ -460,8 +460,28 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   Acceptance: explorer row 1 selects `1:1`; two painted cells reach
   `entities=10 colliders=10 sprites=10` in the 2D workspace; branch, instance,
   a rewritten scale-x and a refresh give `entities=8` with
-  `scale=2.00, 1.70, 0.80` on the instance. Prefab provenance is per document
-  and not saved, and the override path has no acceptance yet.
+  `scale=2.00, 1.70, 0.80` on the instance. The link itself is saved with the
+  document by ENG-04.014.
+- **ENG-04.014 — Prefab links saved with the scene.** DONE. `scene_file.nova`
+  is `nova-scene 9`: after the script blocks it writes one `prefab` line per
+  Instance Scene call (the saved scene's path and ten tokens per copy: the
+  stable entity id plus the snapshot position, velocity and scale), and
+  `scene_read` returns them as `ScenePrefab`. `scene_write_prefabs` appends the
+  links and `scene_write` still writes a link-free document, so an older scene
+  is unchanged. Studio saves the open document's links and restores them on
+  Open, so Update Prefabs still knows the prefab after a reopen: a transform
+  group the copy has edited is the override and stays, while a group that still
+  matches the snapshot follows the prefab file. The trace reports `prefabs=`,
+  `prefab=` and `instance=` (the newest copy's live position and scale).
+  Acceptance: `engine_test.nova::prefab_links_survive_a_scene_roundtrip` (both
+  copies' ids and transforms written and read, byte-identical rewrite, and a
+  link rejected in a version 8 file, on a token count that disagrees with the
+  copy count, on an invalid copy id and on a missing path) and `shell.sh`, which
+  instances the player with a 3,3,3 override, saves `nova-scene 9` with a
+  `prefab scenes/Player.nova 1` line and `instance=2.00, 1.40, 1.00 scale=3.00,
+  3.00, 3.00`, then reopens it in a second process with the prefab's x moved to
+  1.00: `prefabs=1` and `instance=1.00, 1.40, 1.00 scale=3.00, 3.00, 3.00`
+  means the position followed the prefab and the scale override stayed.
 - **ENG-04.011 — Scenes of anything: open, save and instance any entity.**
   DONE. Every hierarchy row is a scene document: double-clicking it, or
   right-click > Open Scene, opens a tab containing that entity with every

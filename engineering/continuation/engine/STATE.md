@@ -1,6 +1,6 @@
 # Nova Engine checkpoint
 
-Updated: 2026-11-30 (trigger areas)
+Updated: 2026-11-30 (prefab links)
 Branch: `main`
 Master directive: owner-supplied 2026-11-26; tracked by `ROADMAP.md`.
 Working tree: uncommitted. Unrelated browser/GUI changes were present before
@@ -65,7 +65,9 @@ boxes as the sweep, with an end-to-end acceptance); **ENG-06.007 DONE**
 per-tick meaning); **ENG-06.008 DONE** (`on area entered`/`on area exited`
 fire from a trigger volume (collider kind 3) that reports overlaps without
 blocking, sweeping or falling, and the volume's own script runs with `other`
-naming the body). Studio 0.23.0.
+naming the body); **ENG-04.014 DONE** (a document's Instance Scene links are
+saved as `prefab` lines in `nova-scene 9`, so Update Prefabs works after a
+reopen and an edited transform group stays an override). Studio 0.24.0.
 
 ## Verified this session
 
@@ -87,6 +89,7 @@ naming the body). Studio 0.23.0.
 | Contact boxes | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `69 passed, 0 failed` with `contact_pairs_use_the_physics_boxes`; shell exit 0 with `contacts=1` and `position=0.00, 0.86, 9.00` for a static probe and an `on contact` script at the fitted showcase player's bounds centre |
 | Contact edges | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `70 passed, 0 failed` with `contact_edges_fire_once_per_pair`; shell exit 0 with `contacts=0` and `position=30.00, 1.86, 1.00`, where the `on contact begin` counter reached 1, the probe's tick body moved it out and the `on contact end` counter reached 1 |
 | Trigger areas | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `71 passed, 0 failed` with `area_triggers_report_bodies_without_blocking`; shell exit 0 with `areas=0 contacts=0` and `position=20.00, 2.00, 2.00`, where the area's enter counter reached 1, the static runner crossed it, the exit counter reached 1, and the area pair is gone by the capture |
+| Prefab links | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `72 passed, 0 failed` with `prefab_links_survive_a_scene_roundtrip`; shell exit 0 with a save holding `nova-scene 9` and `prefab scenes/Player.nova 1`, `instance=2.00, 1.40, 1.00 scale=3.00, 3.00, 3.00`, then a fresh process reopening it (`prefabs=1`) with the prefab's x moved to 1.00 and reaching `instance=1.00, 1.40, 1.00 scale=3.00, 3.00, 3.00` |
 
 Rows for the Metal lab, soak and codegen are carried from earlier sessions;
 this session did not touch `runtime/metal.m`, `metal.nova` or the physics
@@ -121,12 +124,13 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   expression compiler, block compiler, 20,000-instruction VM with tagged
   number/string/array values, `fn` bodies on 32-deep call frames, `self.*`
   bindings and four templates. Pure: no I/O, no globals.
-- `libraries/nova-engine/src/scene_file.nova` — deterministic `nova-scene 8`
+- `libraries/nova-engine/src/scene_file.nova` — deterministic `nova-scene 9`
   text format: Q16.16 entity columns with stable ids, authored material and
   imported-model path, mesh-collider half extents and bounds-centre offset,
-  the atlas path, the scene id
-  and `script <uid> begin … script end` blocks. Versions 1-6 still load; parsing
-  is strict and all-or-nothing, and the module does no I/O.
+  the atlas path, the scene id,
+  `script <uid> begin … script end` blocks and one `prefab` line per Instance
+  Scene link. Versions 1-8 still load; parsing is strict and all-or-nothing,
+  and the module does no I/O.
 - `libraries/nova-engine/src/{scene,render}.nova` — Phase 0 2D scene and Nova
   GUI drawing.
 - `libraries/nova-game/src/physics.nova` — integer swept-AABB substrate.
@@ -135,7 +139,7 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   rects, bounded editor draw list, offscreen frame and shared BGRA buffer.
 - `examples/metal-lab` — quad, colour cube, lit cube and physics-camera
   acceptances with captures and sampled pixels.
-- `examples/scene-gui` — Studio 0.23.0: Unity-first panels plus a Godot-style
+- `examples/scene-gui` — Studio 0.24.0: Unity-first panels plus a Godot-style
   document strip (scene tabs with dirty dots and close boxes), per-tab World /
   selection / camera / history / scripts, Scene/Game/Script views, a real
   script editor (caret, ⇧ selection, ⌘A, click placement, PageUp/PageDown and
@@ -160,13 +164,13 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   keeps its body fitted to the drawn size. The showcase's player (head, hair, hands,
   backpack, boots), tripod camera and desk lamp are modelled OBJ assets kept as
   text in `src/models.nova` and mirrored in `assets/models/`.
-- `examples/engine-lab` — 71-test engine suite; `examples/engine-soak` — 10k
+- `examples/engine-lab` — 72-test engine suite; `examples/engine-soak` — 10k
   measured run.
 
 ## Exact next action
 
-1. Add prefab references and overrides on top of Instance Scene, then tile
-   painting.
+1. Give trigger areas an Inspector control (a "make trigger area" collider row)
+   and add tile painting erase/palette, then a 2D menu designer.
 3. Finish 3D asset import (ENG-07.001): triangle-level colliders. The fitted
    box now offsets to the bounds centre and follows the entity scale.
 4. 2D menu designer (ENG-08.001): panel/label/button component columns, a menu
@@ -191,11 +195,14 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   The editor has syntax colouring, completion, Vim mode and drag selection,
   but no multi-caret or horizontal scrolling for very long lines.
 - Scene-of-anything opens one entity per tab. There is no parent/child
-  hierarchy, and Instance Scene's link back to the source scene lives only in
-  the open document: Update Prefabs refreshes the transform columns that still
-  match the import snapshot, but the provenance is not saved with the scene,
-  only transforms refresh (not components or scripts), and the override path
-  has no acceptance test yet. A 2D menu designer is not implemented. Bindings are
+  hierarchy. Instance Scene's link back to the source scene is saved with the
+  document (the `prefab` lines of `nova-scene 9`), so Update Prefabs still
+  works after a reopen; it refreshes the position, velocity and scale groups
+  that still match the import snapshot, so a group the user edited is the
+  override and survives save and reopen. Only those three groups refresh (not
+  components or scripts), the override unit is a whole group rather than one
+  axis, and a copy whose prefab file has gone is reported but not dropped. A
+  2D menu designer is not implemented. Bindings are
   position/velocity/scale plus read-only `time`, `step`, `dt`/`delta` and
   `gravity`; there is no rotation, tag or component write.
 - Tile painting places one 1 m collider tile per click on the 2D grid as an

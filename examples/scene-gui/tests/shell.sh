@@ -88,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.23.0"
+echo "$OUT" | grep -q "version=0.24.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -547,7 +547,7 @@ rm -f "$TILEMAP_SCENE"
 TILEMAP_SAVE_OUT=$(NOVA_SCENE_FILE="$TILEMAP_SCENE" NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0,0:3" NOVA_SCENE_SHOT="$TILEMAP_SAVE" ./target/nova/scene-gui)
 echo "$TILEMAP_SAVE_OUT"
 echo "$TILEMAP_SAVE_OUT" | grep -q "sprites=39"
-grep -q "^nova-scene 8$" "$TILEMAP_SCENE" || { echo "shell: sprite scene file has no version 8 header" >&2; exit 1; }
+grep -q "^nova-scene 9$" "$TILEMAP_SCENE" || { echo "shell: sprite scene file has no version 9 header" >&2; exit 1; }
 TILEMAP_COLUMNS=$(grep "^entity " "$TILEMAP_SCENE" | head -1 | awk '{print NF}')
 [ "$TILEMAP_COLUMNS" = "27" ] || { echo "shell: sprite scene entity has $TILEMAP_COLUMNS fields, expected 27" >&2; exit 1; }
 # Open in the same session as the build so the selection is the same ball;
@@ -597,7 +597,7 @@ echo "$SAVE_OUT" | grep -q "cameras=1 colliders=0"
 echo "$SAVE_OUT" | grep -q "scene=scene-file.nova scene_id="
 echo "$SAVE_OUT" | grep -q "dirty=0"
 [ -f "$SCENE" ] || { echo "shell: Save Scene did not write $SCENE" >&2; exit 1; }
-grep -q "^nova-scene 8$" "$SCENE" || { echo "shell: scene file has no header" >&2; exit 1; }
+grep -q "^nova-scene 9$" "$SCENE" || { echo "shell: scene file has no header" >&2; exit 1; }
 # Version 5 writes tag + 15 transforms + camera + fov + collider + bounce +
 # sprite + stable entity id, and script blocks after the entities.
 SCENE_COLUMNS=$(grep "^entity " "$SCENE" | head -1 | awk '{print NF}')
@@ -889,7 +889,7 @@ echo "$CTX_OUT" | grep -q "scene=Crate 1"
 BRANCH_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_BRANCH=Player NOVA_SCENE_SHOT=target/scene-branch.png ./target/nova/scene-gui)
 echo "$BRANCH_OUT"
 [ -f scenes/Player.nova ] || { echo "shell: Save Branch as Scene wrote no file" >&2; exit 1; }
-grep -q "^nova-scene 8$" scenes/Player.nova || { echo "shell: branch scene is not a nova-scene 8 file" >&2; exit 1; }
+grep -q "^nova-scene 9$" scenes/Player.nova || { echo "shell: branch scene is not a nova-scene 9 file" >&2; exit 1; }
 grep -q "^entity " scenes/Player.nova || { echo "shell: branch scene has no entity line" >&2; exit 1; }
 INSTANCE_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_INSTANCE=scenes/Player.nova NOVA_SCENE_SHOT=target/scene-instance.png ./target/nova/scene-gui)
 echo "$INSTANCE_OUT"
@@ -909,6 +909,25 @@ echo "$PREFAB_OUT" | grep -q "entities=8"
 echo "$PREFAB_OUT" | grep -q "scale=2.00, 1.70, 0.80"
 rm -rf scenes
 echo "shell: a prefab file edit reached its instance"
+
+# The link belongs to the document (ENG-04.014): reopen it in a fresh process
+# and Update Prefabs still knows the prefab. The y edit on the copy is the
+# override and must stay, while the untouched x follows the prefab file.
+rm -rf scenes
+PREFAB_SAVE=$(NOVA_SCENE_FILE=scenes/prefab.nova NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_BRANCH=Player NOVA_SCENE_INSTANCE=scenes/Player.nova NOVA_SCENE_PREFAB_OVERRIDE=196608 NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/prefab-save.png ./target/nova/scene-gui)
+echo "$PREFAB_SAVE"
+echo "$PREFAB_SAVE" | grep -q "entities=8"
+echo "$PREFAB_SAVE" | grep -q "prefab=scenes/Player.nova"
+echo "$PREFAB_SAVE" | grep -q "instance=2.00, 1.40, 1.00 scale=3.00, 3.00, 3.00"
+grep -q "^nova-scene 9$" scenes/prefab.nova || { echo "shell: prefab scene file has no version 9 header" >&2; exit 1; }
+grep -q "^prefab scenes/Player.nova 1 " scenes/prefab.nova || { echo "shell: saved scene kept no prefab link" >&2; exit 1; }
+PREFAB_OPEN=$(NOVA_SCENE_FILE=scenes/prefab.nova NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_PREFAB_MOVE=65536 NOVA_SCENE_PREFAB_UPDATE=1 NOVA_SCENE_SHOT=target/prefab-open.png ./target/nova/scene-gui)
+echo "$PREFAB_OPEN"
+echo "$PREFAB_OPEN" | grep -q "prefabs=1"
+echo "$PREFAB_OPEN" | grep -q "entities=8"
+echo "$PREFAB_OPEN" | grep -q "instance=1.00, 1.40, 1.00 scale=3.00, 3.00, 3.00"
+rm -rf scenes
+echo "shell: prefab links and instance overrides survived save and reopen"
 
 # The object explorer over the viewport lists the scene's objects, and a click
 # selects that row independently of the hierarchy.
@@ -935,7 +954,7 @@ rm -f "$SCRIPT_SCENE"
 SCRIPT_SAVE=$(NOVA_SCENE_FILE="$SCRIPT_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2,0:3" NOVA_SCENE_SHOT=target/script-save.png ./target/nova/scene-gui)
 echo "$SCRIPT_SAVE"
 [ -f "$SCRIPT_SCENE" ] || { echo "shell: Save did not write $SCRIPT_SCENE" >&2; exit 1; }
-grep -q "^nova-scene 8$" "$SCRIPT_SCENE" || { echo "shell: script scene has no version 8 header" >&2; exit 1; }
+grep -q "^nova-scene 9$" "$SCRIPT_SCENE" || { echo "shell: script scene has no version 9 header" >&2; exit 1; }
 grep -q "^script .* begin$" "$SCRIPT_SCENE" || { echo "shell: script scene has no script block" >&2; exit 1; }
 grep -q "on _physics_process(delta)" "$SCRIPT_SCENE" || { echo "shell: script block lost its lifecycle header" >&2; exit 1; }
 grep -q "^script end$" "$SCRIPT_SCENE" || { echo "shell: script block is not terminated" >&2; exit 1; }
@@ -982,7 +1001,7 @@ MODEL_OUT=$(NOVA_SCENE_FILE="$MODEL_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" 
 echo "$MODEL_OUT"
 echo "$MODEL_OUT" | grep -q "mesh_assets=1 model=assets/models/camera.obj"
 echo "$MODEL_OUT" | grep -q "material=4"
-grep -q "^nova-scene 8$" "$MODEL_SCENE"
+grep -q "^nova-scene 9$" "$MODEL_SCENE"
 awk '$1 == "entity" { print $21, $22 }' "$MODEL_SCENE" | grep -q "4 assets/models/camera.obj"
 # The first parse wrote a `nova-mesh 1` cache beside the OBJ, with the bounds
 # and per-corner normals the renderer uses.
@@ -1035,7 +1054,7 @@ echo "$COLLIDER_OUT" | grep -q "collider_box=0.40, 0.86"
 # The player is modelled standing on Y 0, so its box centre is 0.86 above the
 # entity origin: the body follows the geometry instead of the origin.
 echo "$COLLIDER_OUT" | grep -q "collider_offset=0.00, 0.86"
-grep -q "^nova-scene 8$" "$COLLIDER_SCENE"
+grep -q "^nova-scene 9$" "$COLLIDER_SCENE"
 awk '$1 == "entity" && NF == 27 && $24 > 0 && $25 > 0 && $27 > 0 { found = 1 } END { exit found ? 0 : 1 }' "$COLLIDER_SCENE"
 COLLIDER_OPEN=$(NOVA_SCENE_FILE="$COLLIDER_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_ENTITY=Player NOVA_SCENE_SHOT=target/mesh-collider-open.png ./target/nova/scene-gui)
 echo "$COLLIDER_OPEN"
@@ -1101,4 +1120,4 @@ LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders, contact edges, trigger areas and scene-of-anything checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders, contact edges, trigger areas, prefab links and scene-of-anything checks passed"
