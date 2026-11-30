@@ -9,7 +9,9 @@ import "../../../libraries/nova-engine/src/sprite.nova"
 import "../../../libraries/nova-engine/src/identity.nova"
 import "../../../libraries/nova-engine/src/script.nova"
 import "../../../libraries/nova-engine/src/collide.nova"
+import "../../../libraries/nova-engine/src/mesh.nova"
 import "../../../libraries/nova-render/src/metal.nova"
+import "models.nova"
 
 // Nova Engine Studio, ENG-04.002 + ENG-04.003 + ENG-11.003.
 //
@@ -233,6 +235,24 @@ fn inspector_field_y(field: Int) -> Int {
     return inspector_transform_y() + 30 + field * 24
 }
 
+// Card origins, shared by drawing and hit testing so a click always lands on
+// the row that was painted.
+fn inspector_velocity_y() -> Int {
+    return inspector_transform_y() + 136
+}
+
+fn inspector_identity_y() -> Int {
+    return inspector_velocity_y() + 112
+}
+
+fn inspector_world_y() -> Int {
+    return inspector_identity_y() + 112
+}
+
+fn material_swatch_x(x: Int, index: Int) -> Int {
+    return x + 92 + index * 24
+}
+
 fn history_button_y() -> Int {
     return body_y() + 6
 }
@@ -433,6 +453,14 @@ struct App {
     active: Int,
 }
 
+// A parsed imported model. `path` is the authored path (or a `builtin:` name)
+// and `mesh` is the geometry the renderer emits. Parsing happens when a model
+// is attached or a scene is opened, never during a frame.
+struct MeshAsset {
+    path: String,
+    mesh: Mesh,
+}
+
 // One entity's NovaScript component. `source` is the authored text, `program`
 // its compiled form, `state` the persistent variables and `note` the last
 // runtime message. `caret` and `anchor` are character offsets into `source`
@@ -490,6 +518,9 @@ struct SceneState {
     scripts: List<ScriptSlot>,
     // Live links back to saved scenes, in Instance Scene order.
     prefabs: List<PrefabRef>,
+    // Parsed imported models this scene draws. The World stores each entity's
+    // path; this cache is what the viewport emits, so the file is read once.
+    meshes: List<MeshAsset>,
     // The script the Script view is editing. It belongs to the document, like
     // Godot's script editor: changing the hierarchy selection does not change
     // which file is open.
@@ -919,6 +950,7 @@ fn blank_doc(app: App) -> SceneDoc {
             confirm: 0,
             scripts: [],
             prefabs: [],
+            meshes: [],
             script_at: 0,
             script_log: "",
             kind: app_workspace_kind(app),
@@ -3896,6 +3928,12 @@ fn open_scene_in(app: App, previous_uid: String) -> App {
         next = app_scene_kind(next, 1)
     }
     next = app_clear_history(next)
+    // The model cache belongs to the document being opened, not the previous
+    // tab; each path is parsed once here and drawn from memory afterwards.
+    var fresh = next.scene
+    fresh.meshes = []
+    next = app_set_scene(next, fresh)
+    next = app_load_scene_models(next)
     var scene = next.scene
     scene.name = scene_name_from_path(scene.path)
     scene.id = scene_id
@@ -3945,6 +3983,76 @@ fn reset_demo_in(app: App) -> App {
     tool.dim = 0
     next = app_set_tool(next, tool)
     return app_scene_named(app_set_notice(next, "Demo Scene reset"), "Demo Scene")
+}
+
+// A starter scene authored the way a Blender pipeline would hand it over: the
+// player, camera and lamp are imported OBJ models in metres with their origin
+// at the feet (or at the body centre for the camera), and the materials are
+// authored per entity. Editing an entity's Model row replaces one of them with
+// any .obj on disk.
+fn showcase_world() -> World {
+    var world = world_new(0)
+
+    let ground = world_spawn(world, 1)
+    world = ground.world
+    world = world_set_position(world, ground.id, vec3(0, fx_ratio(0 - 1, 10), 0))
+    world = world_set_scale(world, ground.id, vec3(fx(9), fx_ratio(2, 10), fx(9)))
+    world = world_set_material(world, ground.id, 3)
+
+    let player = world_spawn(world, 3)
+    world = player.world
+    world = world_set_position(world, player.id, vec3(0, 0, 0))
+    world = world_set_scale(world, player.id, vec3(fx(1), fx(1), fx(1)))
+    world = world_set_mesh(world, player.id, "builtin:player.obj")
+    world = world_set_material(world, player.id, 7)
+
+    let lamp = world_spawn(world, 4)
+    world = lamp.world
+    world = world_set_position(world, lamp.id, vec3(fx_ratio(0 - 24, 10), 0, fx_ratio(0 - 16, 10)))
+    world = world_set_scale(world, lamp.id, vec3(fx(1), fx(1), fx(1)))
+    world = world_set_mesh(world, lamp.id, "builtin:lamp.obj")
+    world = world_set_material(world, lamp.id, 8)
+
+    let crate = world_spawn(world, 2)
+    world = crate.world
+    world = world_set_position(world, crate.id, vec3(fx_ratio(22, 10), fx_ratio(1, 2), fx_ratio(14, 10)))
+    world = world_set_scale(world, crate.id, vec3(fx(1), fx(1), fx(1)))
+    world = world_set_material(world, crate.id, 2)
+
+    let camera = world_spawn(world, 6)
+    world = camera.world
+    world = world_set_position(world, camera.id, vec3(fx_ratio(26, 10), fx_ratio(11, 10), fx_ratio(0 - 26, 10)))
+    world = world_set_rotation(world, camera.id, quat_axis_angle(vec3(fx(1), 0, 0), radians(0 - 12)))
+    world = world_set_scale(world, camera.id, vec3(fx(1), fx(1), fx(1)))
+    world = world_set_mesh(world, camera.id, "builtin:camera.obj")
+    world = world_set_material(world, camera.id, 1)
+    world = world_set_camera(world, camera.id, new_camera_fov())
+
+    return world
+}
+
+fn showcase_in(app: App) -> App {
+    let world = showcase_world()
+    var next = app_set_selected(app_set_world(app, world), find_tag(world, 3))
+    next = app_clear_history(next)
+    next = app_load_scene_models(next)
+    next = tool_set_mode(next, 0)
+    var scene = next.scene
+    scene.name = "Blender Showcase"
+    scene.kind = 0
+    scene.scripts = []
+    scene.prefabs = []
+    scene.script_at = 0
+    scene.script_log = ""
+    next = app_set_scene(next, scene)
+    var tool = next.tool
+    tool.dim = 0
+    next = app_set_tool(next, tool)
+    return app_set_notice(next, "Blender Showcase · player, camera and lamp are imported OBJ models · click Model in the Inspector to load your own")
+}
+
+fn open_showcase(app: App) -> App {
+    return showcase_in(app_open_blank_doc(app))
 }
 
 fn create_cube(app: App) -> App {
@@ -4131,6 +4239,7 @@ fn entity_branch(app: App, id: EntityId) -> SceneDoc {
             confirm: 0,
             scripts: branch_scripts(app, uid),
             prefabs: [],
+            meshes: app.scene.meshes,
             script_at: 0,
             script_log: "",
             kind: app.scene.kind,
@@ -4470,15 +4579,18 @@ fn menu_apply(app: App, menu: Int, item: Int) -> App {
             return new_2d_scene(next)
         }
         if item == 2 {
-            return save_scene(next)
+            return open_showcase(next)
         }
         if item == 3 {
-            return open_scene(next)
+            return save_scene(next)
         }
         if item == 4 {
-            return reset_demo(next)
+            return open_scene(next)
         }
         if item == 5 {
+            return reset_demo(next)
+        }
+        if item == 6 {
             return request_close(next, next.active)
         }
         return app_quit(next)
@@ -4496,7 +4608,19 @@ fn menu_apply(app: App, menu: Int, item: Int) -> App {
         return delete_selected(next)
     }
     if menu == 2 {
-        return new_tilemap_scene(next)
+        if item == 0 {
+            return new_tilemap_scene(next)
+        }
+        if item == 1 {
+            return app_load_model(next, "builtin:player.obj")
+        }
+        if item == 2 {
+            return app_load_model(next, "builtin:camera.obj")
+        }
+        if item == 3 {
+            return app_load_model(next, "builtin:lamp.obj")
+        }
+        return app_load_model(next, "")
     }
     if menu == 3 {
         if item == 0 {
@@ -4675,6 +4799,7 @@ fn default_scene_state() -> SceneState {
         confirm: 0,
         scripts: [],
         prefabs: [],
+        meshes: [],
         script_at: 0,
         script_log: "",
         kind: 0,
@@ -4834,6 +4959,9 @@ fn edit_field_name(field: Int) -> String {
     if field == 2 {
         return "Scale"
     }
+    if field == 3 {
+        return "Model"
+    }
     return "Transform"
 }
 
@@ -4846,6 +4974,9 @@ fn edit_field_from_env(name: String) -> Int {
     }
     if name == "scale" {
         return 2
+    }
+    if name == "model" {
+        return 3
     }
     return 0 - 1
 }
@@ -5023,6 +5154,14 @@ fn edit_begin(app: App, field: Int) -> App {
     if entity_is_none(app.selected) || !world_has(app.world, app.selected) {
         return app
     }
+    // The model row edits a path, not a transform: it starts from the current
+    // path so a typo can be fixed instead of retyped from empty.
+    if field == 3 {
+        // Like a transform row, the first keystroke replaces the value, so a
+        // full path can be typed without clearing the row first.
+        let current = world_mesh(app.world, app.selected)
+        return app_set_edit(app_set_notice(app, "Model path · Enter loads the OBJ · empty clears · Esc cancels"), 3, current, true)
+    }
     let values = edit_values_for(app.world, app.selected, field)
     let notice = "Editing ${edit_field_name(field)} · Enter applies · Esc cancels"
     return app_set_edit(app_set_notice(app, notice), field, edit_values_text(field, values), true)
@@ -5034,6 +5173,11 @@ fn edit_commit(app: App) -> App {
     }
     if entity_is_none(app.selected) || !world_has(app.world, app.selected) {
         return app_set_edit(app, 0 - 1, "", false)
+    }
+    if app.edit_field == 3 {
+        let path = app.edit_text
+        let cleared = app_set_edit(app, 0 - 1, "", false)
+        return app_load_model(cleared, path)
     }
     let parsed = parse_edit_values(app.edit_text, app.edit_field)
     if !parsed.ok {
@@ -5107,11 +5251,22 @@ fn handle_text(app: App, text: String) -> App {
     }
     var next = if app.edit_fresh { "" } else { app.edit_text }
     for ch in text.chars() {
-        if edit_allowed_char(ch) && next.len() < 64 {
+        var allowed = edit_allowed_char(ch)
+        if app.edit_field == 3 {
+            allowed = edit_path_char(ch)
+        }
+        if allowed && next.len() < 64 {
             next = next + ch
         }
     }
     return app_set_edit(app, app.edit_field, next, false)
+}
+
+// Model paths take letters and the separators an OBJ path uses; a space would
+// break the one-token-per-column scene line, so it is rejected here instead of
+// failing the whole scene on the next save.
+fn edit_path_char(ch: String) -> Bool {
+    return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/:~".contains(ch)
 }
 
 fn inspector_field_at(p: Panels, x: Int, y: Int) -> Int {
@@ -5132,6 +5287,9 @@ fn inspector_field_at(p: Panels, x: Int, y: Int) -> Int {
 fn edit_hit(app: App, x: Int, y: Int) -> Bool {
     if app.edit_field < 0 {
         return false
+    }
+    if app.edit_field == 3 {
+        return inspector_model_at(app, x, y)
     }
     let row_y = inspector_field_y(app.edit_field)
     return x >= inspector_inner_x(app.panels) && x < inspector_inner_x(app.panels) + inspector_inner_w(app.panels) && y >= row_y && y < row_y + 24
@@ -5320,6 +5478,196 @@ fn material_cell(index: Int) -> AtlasCell {
     }
 }
 
+fn material_name(index: Int) -> String {
+    if index == 0 {
+        return "Steel"
+    }
+    if index == 1 {
+        return "Wood"
+    }
+    if index == 2 {
+        return "Stone"
+    }
+    if index == 3 {
+        return "Gold"
+    }
+    if index == 4 {
+        return "Red"
+    }
+    if index == 5 {
+        return "Green"
+    }
+    if index == 6 {
+        return "Blue"
+    }
+    return "Pale"
+}
+
+// Swatch colour on the inspector strip. It matches the base colour the host's
+// material sheet paints, so the row reads as the eight materials it picks.
+fn material_preview(index: Int) -> Int {
+    if index == 0 {
+        return 176 * 65536 + 180 * 256 + 184
+    }
+    if index == 1 {
+        return 139 * 65536 + 90 * 256 + 43
+    }
+    if index == 2 {
+        return 122 * 65536 + 122 * 256 + 114
+    }
+    if index == 3 {
+        return 212 * 65536 + 175 * 256 + 55
+    }
+    if index == 4 {
+        return 192 * 65536 + 57 * 256 + 43
+    }
+    if index == 5 {
+        return 39 * 65536 + 174 * 256 + 96
+    }
+    if index == 6 {
+        return 46 * 65536 + 134 * 256 + 222
+    }
+    return 242 * 65536 + 242 * 256 + 242
+}
+
+// ---------- imported models ----------
+
+fn mesh_asset_index(assets: List<MeshAsset>, path: String) -> Int {
+    var i = 0
+    while i < assets.len() {
+        if assets[i].path == path {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn mesh_asset(assets: List<MeshAsset>, path: String) -> Mesh {
+    let at = mesh_asset_index(assets, path)
+    if at < 0 {
+        return mesh_empty()
+    }
+    return assets[at].mesh
+}
+
+fn app_store_mesh(app: App, path: String, mesh: Mesh) -> App {
+    if mesh_asset_index(app.scene.meshes, path) >= 0 {
+        return app
+    }
+    var scene = app.scene
+    var assets = scene.meshes
+    assets.push(MeshAsset { path: path, mesh: mesh })
+    scene.meshes = assets
+    return app_set_scene(app, scene)
+}
+
+// `builtin:` models travel inside the binary, so the installed app draws the
+// showcase without a working directory. Anything else is an OBJ the host reads.
+fn app_read_model(path: String) -> Mesh {
+    if path.starts_with("builtin:") {
+        return mesh_parse_obj(builtin_model(path))
+    }
+    return mesh_parse_obj(gui.read(path))
+}
+
+fn app_set_material_cell(app: App, cell: Int) -> App {
+    // Authored value 1-8 names cell 0-7; 0 would read as "auto".
+    let world = world_set_material(app.world, app.selected, cell + 1)
+    return app_set_notice(app_set_world(app, world), "Material ${material_name(cell)} · saved with the scene")
+}
+
+fn app_load_model(app: App, raw_path: String) -> App {
+    if !has_selection(app) {
+        return app_set_notice(app, "Select an entity to load a model")
+    }
+    let path = raw_path.trim()
+    if path.len() == 0 {
+        let world = world_clear_mesh(app.world, app.selected)
+        return app_set_notice(app_set_world(app, world), "Removed model · drawing the built-in box again")
+    }
+    let mesh = app_read_model(path)
+    if !mesh.ok {
+        var shown = mesh.error
+        if shown.len() == 0 {
+            shown = "could not read ${path}"
+        }
+        return app_set_notice(app, "Model rejected · ${shown}")
+    }
+    let world = world_set_mesh(app.world, app.selected, path)
+    var next = app_store_mesh(app_set_world(app, world), path, mesh)
+    return app_set_notice(next, "Model ${path} · ${mesh_triangles(mesh)} triangles · Scene units are metres")
+}
+
+// A scene stores paths, so opening one rebuilds the cache. A model that no
+// longer parses is skipped and its entity falls back to its box.
+fn app_load_scene_models(app: App) -> App {
+    var next = app
+    var i = 0
+    while i < world_capacity(next.world) {
+        if next.world.pool.alive[i] {
+            let id = EntityId { index: i, generation: next.world.pool.generations[i] }
+            let path = world_mesh(next.world, id)
+            if path.len() > 0 && mesh_asset_index(next.scene.meshes, path) < 0 {
+                let mesh = app_read_model(path)
+                if mesh.ok {
+                    next = app_store_mesh(next, path, mesh)
+                }
+            }
+        }
+        i = i + 1
+    }
+    return next
+}
+
+// Vertices the mesh pass will receive, so its chunk can be sized before the
+// entity loop emits anything.
+fn scene_mesh_vertices(app: App) -> Int {
+    var total = 0
+    var i = 0
+    while i < world_capacity(app.world) {
+        if app.world.pool.alive[i] {
+            let path = app.world.mesh[i]
+            if path.len() > 0 {
+                let mesh = mesh_asset(app.scene.meshes, path)
+                if mesh_ok(mesh) {
+                    total = total + mesh_triangles(mesh) * 3
+                }
+            }
+        }
+        i = i + 1
+    }
+    return total
+}
+
+// Emits one imported model in world space. The mesh pass has a single camera
+// (`view.vp`), so each corner is placed by the entity transform here. Every
+// vertex samples the centre of the entity's material cell and keeps a white
+// vertex colour: the surface is the material, the shading is the shader.
+fn draw_model(app: App, id: EntityId, mesh: Mesh, material: Int) {
+    let position = world_position(app.world, id)
+    let rotation = world_rotation(app.world, id)
+    let scale = world_scale(app.world, id)
+    let model = mat4_mul(mat4_translation(position),
+        mat4_mul(mat4_rotation(rotation), mat4_scaling(scale)))
+    let cell = material_cell(material)
+    let u = (cell.u0 + cell.u1) / 2
+    let v = (cell.v0 + cell.v1) / 2
+    var t = 0
+    while t < mesh_triangles(mesh) {
+        // Model normals are rotated but not inverse-scaled: these objects are
+        // authored at metres and scaled uniformly in practice.
+        let normal = quat_rotate_vec3(rotation, mesh_normal(mesh, t))
+        var corner = 0
+        while corner < 3 {
+            let point = mat4_transform_point(model, mesh_vertex(mesh, t, corner))
+            metal_mesh_vertex(app.metal, point.x, point.y, point.z, u, v, 65536, 65536, 65536, 65536, normal.x, normal.y, normal.z)
+            corner = corner + 1
+        }
+        t = t + 1
+    }
+}
+
 // The 2D workspace draws atlas cells from the scene's sheet; the 3D workspace
 // binds the host's material sheet, so every object has a surface.
 fn bind_scene_atlas(app: App, flat: Bool) -> Bool {
@@ -5468,6 +5816,21 @@ fn draw_metal_scene(app: App, view: View3D, editor: Bool) -> Bool {
         return false
     }
     metal_scene_clear(app.metal)
+    // Imported models live in the host's mesh pass, which has one camera and
+    // its own buffer. It is rebuilt when anything in the scene changes, which
+    // is what makes a model follow its entity through move, rotate and scale.
+    var meshes_open = false
+    if !flat && scene_mesh_vertices(app) > 0 {
+        if mesh_texture_materials(app.metal) != 1 {
+            return false
+        }
+        if mesh_begin(app.metal) != 1 || mesh_camera(app.metal, view.vp) != 1 || mesh_chunk_begin(app.metal, 1, scene_mesh_vertices(app)) != 1 {
+            return false
+        }
+        meshes_open = true
+    } else {
+        mesh_reset(app.metal)
+    }
     var scene_ok = true
     let active_camera = world_first_camera(app.world)
     var i = 0
@@ -5489,25 +5852,44 @@ fn draw_metal_scene(app: App, view: View3D, editor: Bool) -> Bool {
                         scene_ok = false
                     }
                 } else if !flat {
-                    // Editor shapes: a player reads as a person, a camera as a
-                    // camera and a light as a lamp. Everything else keeps its
-                    // single material box.
+                    // An imported model replaces the built-in shape entirely.
+                    // The authored material wins over the old sprite-slot
+                    // convention, which still applies to entities without one.
                     let tag = world_tag(app.world, id)
-                    var shaped = false
-                    if tag == 3 {
-                        shaped = draw_player_shape(app, id, view)
-                    } else if tag == 4 {
-                        shaped = draw_light_shape(app, id, view)
-                    } else if tag == 6 {
-                        shaped = draw_camera_shape(app, id, view)
-                    }
-                    if !shaped {
-                        // A 3D entity's sprite slot is its material: 0 means
-                        // "pick one from the tag", 1-8 names a material cell.
-                        var material = world_sprite(app.world, id)
+                    // Authored material: 0 is "auto", 1-8 names cell 0-7.
+                    var material = world_material(app.world, id)
+                    if material > 0 {
+                        material = material - 1
+                    } else {
+                        material = world_sprite(app.world, id)
                         if material <= 0 {
                             material = default_material(tag)
                         }
+                    }
+                    var shaped = false
+                    if meshes_open {
+                        let model_path = world_mesh(app.world, id)
+                        if model_path.len() > 0 {
+                            let model = mesh_asset(app.scene.meshes, model_path)
+                            if mesh_ok(model) {
+                                draw_model(app, id, model, material)
+                                shaped = true
+                            }
+                        }
+                    }
+                    // Without a model, the demo tags keep their composed
+                    // shapes: a player reads as a person, a camera as a
+                    // camera and a light as a lamp.
+                    if !shaped && tag == 3 {
+                        shaped = draw_player_shape(app, id, view)
+                    }
+                    if !shaped && tag == 4 {
+                        shaped = draw_light_shape(app, id, view)
+                    }
+                    if !shaped && tag == 6 {
+                        shaped = draw_camera_shape(app, id, view)
+                    }
+                    if !shaped {
                         if metal_add_cell(app.metal, mvp, material_cell(material)) != 1 {
                             scene_ok = false
                         }
@@ -5520,6 +5902,11 @@ fn draw_metal_scene(app: App, view: View3D, editor: Bool) -> Bool {
             }
         }
         i = i + 1
+    }
+    if meshes_open {
+        if mesh_chunk_end(app.metal) != 1 || mesh_commit(app.metal) != 1 {
+            return false
+        }
     }
     if !scene_ok {
         return false
@@ -5775,7 +6162,7 @@ fn menu_item_h() -> Int {
 
 fn menu_item_count(menu: Int) -> Int {
     if menu == 0 {
-        return 7
+        return 8
     }
     if menu == 1 {
         return 4
@@ -5796,7 +6183,7 @@ fn menu_item_count(menu: Int) -> Int {
         return 5
     }
     if menu == 2 {
-        return 1
+        return 5
     }
     return 0
 }
@@ -5810,15 +6197,18 @@ fn menu_item_label(menu: Int, item: Int) -> String {
             return "New 2D Scene"
         }
         if item == 2 {
-            return "Save Scene"
+            return "Blender Showcase"
         }
         if item == 3 {
-            return "Open Scene"
+            return "Save Scene"
         }
         if item == 4 {
-            return "Reset Demo"
+            return "Open Scene"
         }
         if item == 5 {
+            return "Reset Demo"
+        }
+        if item == 6 {
             return "Close Scene"
         }
         return "Quit"
@@ -5836,7 +6226,19 @@ fn menu_item_label(menu: Int, item: Int) -> String {
         return "Delete"
     }
     if menu == 2 {
-        return "Create Tilemap Scene"
+        if item == 0 {
+            return "Create Tilemap Scene"
+        }
+        if item == 1 {
+            return "Import Player Model"
+        }
+        if item == 2 {
+            return "Import Camera Model"
+        }
+        if item == 3 {
+            return "Import Lamp Model"
+        }
+        return "Clear Model"
     }
     if menu == 3 {
         if item == 0 {
@@ -5908,16 +6310,16 @@ fn menu_item_label(menu: Int, item: Int) -> String {
 }
 
 fn menu_item_shortcut(menu: Int, item: Int) -> String {
-    if menu == 0 && item == 2 {
+    if menu == 0 && item == 3 {
         return "⌘S"
     }
-    if menu == 0 && item == 3 {
+    if menu == 0 && item == 4 {
         return "⌘O"
     }
-    if menu == 0 && item == 5 {
+    if menu == 0 && item == 6 {
         return "⌘W"
     }
-    if menu == 0 && item == 6 {
+    if menu == 0 && item == 7 {
         return "⌘Q"
     }
     if menu == 5 && item == 2 {
@@ -6792,6 +7194,98 @@ fn draw_centre(app: App, theme: gui.Theme) {
 
 // ---------- inspector ----------
 
+// The authored material, or the tag default when the entity has none. The
+// strip highlights whichever cell the viewport is actually sampling.
+fn active_material(app: App, tag: Int) -> Int {
+    let material = world_material(app.world, app.selected)
+    if material > 0 {
+        return material - 1
+    }
+    var fallback = default_material(tag)
+    if fallback > 7 {
+        fallback = 7
+    }
+    return fallback
+}
+
+fn draw_material_row(app: App, x: Int, y: Int, w: Int, tag: Int, theme: gui.Theme) {
+    gui.text(x + 11, y + 6, "Material", 10, theme.faint)
+    let current = active_material(app, tag)
+    var i = 0
+    while i < 8 {
+        let sx = material_swatch_x(x, i)
+        gui.rect(sx, y + 4, 20, 16, material_preview(i))
+        gui.stroke(sx, y + 4, 20, 16, theme.bg_hard)
+        if i == current {
+            gui.stroke(sx - 1, y + 3, 22, 18, theme.accent)
+        }
+        i = i + 1
+    }
+}
+
+// The model is authored data on the entity: click the row and type a path to
+// a Blender OBJ, or click an Assets menu entry to attach a bundled model.
+fn draw_model_row(app: App, x: Int, y: Int, w: Int, theme: gui.Theme) {
+    gui.text(x + 11, y + 5, "Model", 10, theme.faint)
+    var shown = "none · click to load an .obj"
+    let path = world_mesh(app.world, app.selected)
+    if path.len() > 0 {
+        shown = path
+    }
+    let editing = app.edit_field == 3
+    if editing {
+        shown = app.edit_text
+    }
+    // Keep the file name visible when a path is wider than the card: the head
+    // of the string is what gets elided.
+    var text = shown
+    while gui.text_width(text, 9) > w - 96 && text.len() > 4 {
+        let chars = text.chars()
+        var cut = ""
+        var k = 1
+        while k < chars.len() {
+            cut = cut + chars[k]
+            k = k + 1
+        }
+        text = "…" + cut
+    }
+    var colour = theme.muted
+    if editing {
+        colour = theme.fg_bright
+    }
+    gui.text(x + w - 11 - gui.text_width(text, 9), y + 5, text, 9, colour)
+}
+
+fn inspector_material_at(app: App, x: Int, y: Int) -> Int {
+    if entity_is_none(app.selected) || !world_has(app.world, app.selected) {
+        return 0 - 1
+    }
+    let inner_x = inspector_inner_x(app.panels)
+    let inner_w = inspector_inner_w(app.panels)
+    let row_y = inspector_identity_y() + 78
+    if x < inner_x || x >= inner_x + inner_w || y < row_y + 4 || y >= row_y + 20 {
+        return 0 - 1
+    }
+    var i = 0
+    while i < 8 {
+        let sx = material_swatch_x(inner_x, i)
+        if x >= sx && x < sx + 20 {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn inspector_model_at(app: App, x: Int, y: Int) -> Bool {
+    if entity_is_none(app.selected) || !world_has(app.world, app.selected) {
+        return false
+    }
+    let inner_x = inspector_inner_x(app.panels)
+    let row_y = inspector_world_y() + 102
+    return x >= inner_x && x < inner_x + inspector_inner_w(app.panels) && y >= row_y && y < row_y + 24
+}
+
 fn draw_inspector(app: App, theme: gui.Theme) {
     let x = inspector_x(app.panels)
     gui.rect(x, body_y(), right_w(app.panels), body_h(app.panels), theme.panel)
@@ -6831,25 +7325,27 @@ fn draw_inspector(app: App, theme: gui.Theme) {
     transform_row(app, inner_x, inspector_field_y(2), inner_w, "Scale", 2, "${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)}", theme)
     gui.text(inner_x + 11, transform_y + 105, "Click a row to edit · Enter applies", 9, theme.faint)
 
-    let velocity_y = transform_y + 136
+    let velocity_y = inspector_velocity_y()
     component_card(inner_x, velocity_y, inner_w, 102, theme)
     section_title(inner_x, velocity_y, inner_w, "Velocity", theme)
     let velocity = world_velocity(app.world, app.selected)
     field_row(inner_x, velocity_y + 30, inner_w, "Linear", "${fixed2(velocity.x)}, ${fixed2(velocity.y)}, ${fixed2(velocity.z)}", theme)
     field_row(inner_x, velocity_y + 54, inner_w, "Frame", "fixed 1/60 s", theme)
 
-    let identity_y = velocity_y + 112
+    let identity_y = inspector_identity_y()
     component_card(inner_x, identity_y, inner_w, 102, theme)
     section_title(inner_x, identity_y, inner_w, "Entity", theme)
     field_row(inner_x, identity_y + 30, inner_w, "Tag", "${tag_name(tag)}  (${tag})", theme)
     field_row(inner_x, identity_y + 54, inner_w, "Handle", "${app.selected.index} : ${app.selected.generation}", theme)
+    draw_material_row(app, inner_x, identity_y + 78, inner_w, tag, theme)
 
-    let world_y = identity_y + 112
+    let world_y = inspector_world_y()
     component_card(inner_x, world_y, inner_w, 126, theme)
     section_title(inner_x, world_y, inner_w, "World", theme)
     field_row(inner_x, world_y + 30, inner_w, "Step", "${world_step(app.world)}", theme)
     field_row(inner_x, world_y + 54, inner_w, "Gravity", fixed2(app.world.gravity), theme)
     field_row(inner_x, world_y + 78, inner_w, "Live / pending", "${world_live_count(app.world)}  /  ${world_pending_count(app.world)}", theme)
+    draw_model_row(app, inner_x, world_y + 102, inner_w, theme)
 
     let add_y = add_component_y(app.panels)
     gui.round_rect(inner_x, add_y, inner_w, 28, 5, theme.bg_hard)
@@ -7884,6 +8380,15 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int, cl
             return edit_redo(app)
         }
     }
+    if button == 1 && app.edit_field < 0 {
+        let swatch = inspector_material_at(app, x, y)
+        if swatch >= 0 {
+            return app_set_material_cell(app, swatch)
+        }
+        if inspector_model_at(app, x, y) {
+            return edit_begin(app, 3)
+        }
+    }
     let field = inspector_field_at(app.panels, x, y)
     if field >= 0 {
         if field == app.edit_field {
@@ -8201,6 +8706,9 @@ fn main() {
     if gui.env("NOVA_SCENE_2D") == "1" {
         app = tool_toggle_dim(app)
     }
+    if gui.env("NOVA_SCENE_SHOWCASE") == "1" {
+        app = showcase_in(app)
+    }
     // The live document becomes tab 0 once every startup override has been
     // applied, so the strip and the shell agree from the first frame.
     app = app_seed_docs(app)
@@ -8226,7 +8734,11 @@ fn main() {
 
         let edit = edit_field_from_env(gui.env("NOVA_SCENE_EDIT"))
         if edit >= 0 {
-            app = handle_mouse_down(app, inspector_inner_x(app.panels) + 20, inspector_field_y(edit) + 8)
+            var edit_y = inspector_field_y(edit) + 8
+            if edit == 3 {
+                edit_y = inspector_world_y() + 102 + 8
+            }
+            app = handle_mouse_down(app, inspector_inner_x(app.panels) + 20, edit_y)
             app = handle_text(app, gui.env("NOVA_SCENE_TEXT"))
             app = handle_key(app, gui.key_enter(), 0)
         }
@@ -8282,6 +8794,21 @@ fn main() {
         let entity_named = gui.env("NOVA_SCENE_ENTITY")
         if entity_named.len() > 0 {
             app = app_select_named(app, entity_named)
+        }
+        let model_spec = gui.env("NOVA_SCENE_MODEL")
+        if model_spec.len() > 0 {
+            app = app_load_model(app, model_spec)
+        }
+        let material_spec = gui.env("NOVA_SCENE_MATERIAL")
+        if material_spec.len() > 0 {
+            app = app_set_material_cell(app, parse_int(material_spec))
+        }
+        // The swatch row is a real click target, so acceptance presses it the
+        // same way a user does instead of calling the setter directly.
+        let material_click = gui.env("NOVA_SCENE_MATERIAL_CLICK")
+        if material_click.len() > 0 {
+            let index = parse_int(material_click)
+            app = handle_mouse_down(app, material_swatch_x(inspector_inner_x(app.panels), index) + 10, inspector_identity_y() + 78 + 10)
         }
         let prefab_edit = gui.env("NOVA_SCENE_PREFAB_EDIT")
         if prefab_edit.len() > 0 && app.scene.prefabs.len() > 0 {
@@ -8455,7 +8982,7 @@ fn main() {
                 let ball_at = world_position(app.world, ball_entity)
                 ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
             }
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${world_mesh(app.world, app.selected)} material=${world_material(app.world, app.selected)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }

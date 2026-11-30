@@ -1322,3 +1322,36 @@ $ echo $?
 Limits recorded in STATE: contact dispatch has no Studio acceptance, prefab
 provenance is not saved and only transform columns refresh, and painting has
 no erase or palette.
+
+## Imported models and authored materials (2026-11-29)
+
+```
+$ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test
+62 passed, 0 failed
+
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: the showcase drew three imported OBJ models
+shell: the Inspector material swatch retextured the model
+shell: an OBJ path typed into the Model row survived save and reopen
+shell: builtin models survived save and reopen
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| quad OBJ with `v/vt/vn` corners | 2 triangles, `+z` normal within 1/1024 |
+| negative indices, `1e-1`, `0.5`, `-2.25` | `32768`, `6554`, `-147456` |
+| truncated vertex, bad index `0`/`9`, no faces | rejected whole |
+| material 3 + `assets/models/player.obj` saved | `nova-scene 6` line `4 assets/models/player.obj`, byte-identical rewrite |
+| version 5 file | loads with material 0 and no model |
+| version 5 header + version 6 columns | rejected |
+| File > Blender Showcase | `meshes=3 mesh_assets=3 model=builtin:player.obj material=7` |
+| showcase player torso / crate | `14,40,67` / `90,58,27` |
+| press material swatch 4 | `material=5`, torso `58,17,13` |
+| type `assets/models/camera.obj` in Model + swatch 3, Save, Open | `mesh_assets=1 model=assets/models/camera.obj material=4` |
+| save showcase, reopen | `meshes=3 mesh_assets=3` from builtin paths |
+
+Limits recorded in STATE: OBJ positions/faces only (`usemtl`, `vn` ignored),
+one material per entity, 4096-triangle cap, no `nova-mesh 1` asset, typed path
+instead of a file picker, and no mesh collider.

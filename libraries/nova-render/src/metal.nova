@@ -40,6 +40,7 @@ extern "C" fn nova_metal_mesh_chunk_end(handle: Int) -> Int
 extern "C" fn nova_metal_mesh_commit(handle: Int) -> Int
 extern "C" fn nova_metal_mesh_camera(handle: Int, m00: Int, m01: Int, m02: Int, m03: Int, m10: Int, m11: Int, m12: Int, m13: Int, m20: Int, m21: Int, m22: Int, m23: Int, m30: Int, m31: Int, m32: Int, m33: Int) -> Int
 extern "C" fn nova_metal_mesh_texture(handle: Int, path: String) -> Int
+extern "C" fn nova_metal_mesh_texture_materials(handle: Int) -> Int
 extern "C" fn nova_metal_mesh_info(handle: Int, field: Int) -> Int
 extern "C" fn nova_metal_mesh_reset(handle: Int) -> Unit
 extern "C" fn nova_metal_mesh_chunk_drop(handle: Int, key: Int) -> Int
@@ -87,6 +88,12 @@ fn mesh_camera(handle: Int, mvp: Mat4) -> Int {
 
 fn mesh_texture(handle: Int, path: String) -> Int {
     return nova_metal_mesh_texture(handle, path)
+}
+
+// Binds the host's eight material cells to the mesh pass, so imported models
+// sample the same surfaces as the box shapes.
+fn mesh_texture_materials(handle: Int) -> Int {
+    return nova_metal_mesh_texture_materials(handle)
 }
 
 fn mesh_info(handle: Int, field: Int) -> Int {

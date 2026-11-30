@@ -1,0 +1,49 @@
+# Blender 4.2.0 material library
+# units: metres, +Y up, +Z forward
+newmtl Torso
+Kd 0.200000 0.360000 0.620000
+Ns 8
+d 1.0
+illum 2
+
+newmtl Head
+Kd 0.920000 0.720000 0.520000
+Ns 8
+d 1.0
+illum 2
+
+newmtl ArmLeft
+Kd 0.200000 0.360000 0.620000
+Ns 8
+d 1.0
+illum 2
+
+newmtl ArmRight
+Kd 0.200000 0.360000 0.620000
+Ns 8
+d 1.0
+illum 2
+
+newmtl LegLeft
+Kd 0.120000 0.160000 0.240000
+Ns 8
+d 1.0
+illum 2
+
+newmtl LegRight
+Kd 0.120000 0.160000 0.240000
+Ns 8
+d 1.0
+illum 2
+
+newmtl FootLeft
+Kd 0.080000 0.080000 0.100000
+Ns 8
+d 1.0
+illum 2
+
+newmtl FootRight
+Kd 0.080000 0.080000 0.100000
+Ns 8
+d 1.0
+illum 2

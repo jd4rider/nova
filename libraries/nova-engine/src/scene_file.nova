@@ -25,13 +25,17 @@
 // current asset. Entity ids are canonical UUID text written verbatim and read
 // back verbatim; duplicates are rejected.
 //
+// Version 6 adds the authored material cell and the imported model path. A
+// model path is written as one token (`-` means none), so it may not contain
+// spaces; the host owns the file and resolves it, the World only carries it.
+//
 // Version 5 adds NovaScript blocks: `script <entity uid> begin`, the raw
 // script lines exactly as authored, then `script end`. The text is not escaped
 // or re-indented, so a saved script reopens byte-identically.
 //
 // Version 1 files (no collider columns), version 2 files (no sprite column),
-// version 3 files (no scene/atlas/entity ids) and version 4 files (no script
-// blocks) still load. A version 4 or 5 file requires the `scene` and `atlas`
+// version 3 files (no scene/atlas/entity ids), version 4 files (no script
+// blocks) and version 5 files (no material or model column) still load. A version 4 or 5 file requires the `scene` and `atlas`
 // lines; version 1-3 files get generated entity ids on read, and their scene id
 // starts empty until the host saves.
 //
@@ -66,6 +70,10 @@ struct SceneFile {
 }
 
 fn scene_file_header() -> String {
+    return "nova-scene 6"
+}
+
+fn scene_file_header_v5() -> String {
     return "nova-scene 5"
 }
 
@@ -86,6 +94,11 @@ fn scene_file_header_v1() -> String {
 }
 
 fn scene_file_column() -> Int {
+    return 23
+}
+
+// Version 5 entities carry the sprite cell but no material or model.
+fn scene_file_column_v5() -> Int {
     return 21
 }
 
@@ -102,7 +115,7 @@ fn scene_file_column_v1() -> Int {
 }
 
 fn scene_file_comment() -> String {
-    return "# Q16.16 integers. scene: id + atlas; entity: tag px py pz qw qx qy qz sx sy sz vx vy vz cam fov coll bounce spr uid"
+    return "# Q16.16 integers. scene: id + atlas; entity: tag px py pz qw qx qy qz sx sy sz vx vy vz cam fov coll bounce spr mat mesh uid"
 }
 
 fn scene_invalid(reason: String) -> SceneFile {
@@ -115,6 +128,16 @@ fn scene_invalid(reason: String) -> SceneFile {
         entities: 0,
         error: reason,
     }
+}
+
+// `-` marks an entity without an imported model, so every column stays exactly
+// one token and a scene line can still be read by splitting on spaces.
+fn scene_mesh_token(world: World, id: EntityId) -> String {
+    let path = world_mesh(world, id)
+    if path.len() == 0 {
+        return "-"
+    }
+    return path
 }
 
 // The file keeps exactly one trailing newline per script, so reading and
@@ -153,7 +176,7 @@ fn scene_write(world: World, id: String, atlas: String, scripts: List<SceneScrip
             if uid.len() == 0 {
                 uid = uuid_new(0, i * 1000000 + id_here.generation)
             }
-            text = text + "entity ${world_tag(world, id_here)} ${world.px[i]} ${world.py[i]} ${world.pz[i]} ${world.qw[i]} ${world.qx[i]} ${world.qy[i]} ${world.qz[i]} ${world.sx[i]} ${world.sy[i]} ${world.sz[i]} ${world.vx[i]} ${world.vy[i]} ${world.vz[i]} ${cam} ${fov} ${world.coll[i]} ${world.coll_bounce[i]} ${world.spr[i]} ${uid}\n"
+            text = text + "entity ${world_tag(world, id_here)} ${world.px[i]} ${world.py[i]} ${world.pz[i]} ${world.qw[i]} ${world.qx[i]} ${world.qy[i]} ${world.qz[i]} ${world.sx[i]} ${world.sy[i]} ${world.sz[i]} ${world.vx[i]} ${world.vy[i]} ${world.vz[i]} ${cam} ${fov} ${world.coll[i]} ${world.coll_bounce[i]} ${world.spr[i]} ${world_material(world, id_here)} ${scene_mesh_token(world, id_here)} ${uid}\n"
         }
         i = i + 1
     }
@@ -206,7 +229,7 @@ fn scene_number(text: String) -> Int {
 fn scene_read(text: String) -> SceneFile {
     let lines = text.split("\n")
     var header_ok = false
-    var version = 5
+    var version = 6
     var skipping = false
     var gravity = 0
     var id = ""
@@ -222,8 +245,11 @@ fn scene_read(text: String) -> SceneFile {
             }
         } else if line.len() > 0 && !line.starts_with("#") {
             if !header_ok {
-                if line != scene_file_header() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
+                if line != scene_file_header() && line != scene_file_header_v5() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
                     return scene_invalid("missing ${scene_file_header()} header")
+                }
+                if line == scene_file_header_v5() {
+                    version = 5
                 }
                 if line == scene_file_header_v1() {
                     version = 1
@@ -312,6 +338,9 @@ fn scene_read(text: String) -> SceneFile {
     if version == 3 {
         expected = scene_file_column_v3()
     }
+    if version == 5 {
+        expected = scene_file_column_v5()
+    }
     i = 0
     var inside_script = false
     while i < lines.len() {
@@ -320,7 +349,7 @@ fn scene_read(text: String) -> SceneFile {
             if line == "script end" {
                 inside_script = false
             }
-        } else if line.len() > 0 && !line.starts_with("#") && line != scene_file_header() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
+        } else if line.len() > 0 && !line.starts_with("#") && line != scene_file_header() && line != scene_file_header_v5() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
             let parts = line.split(" ")
             if parts[0] == "entity" {
                 if parts.len() != expected {
@@ -328,7 +357,13 @@ fn scene_read(text: String) -> SceneFile {
                 }
                 var entity_uid = ""
                 if version >= 4 {
-                    entity_uid = parts[20]
+                    // Version 6 put the material and the model path before the
+                    // id, so the id column moved from 20 to 22.
+                    var uid_index = 20
+                    if version >= 6 {
+                        uid_index = 22
+                    }
+                    entity_uid = parts[uid_index]
                     if !uuid_valid(entity_uid) {
                         return scene_invalid("malformed entity id on line ${i + 1}")
                     }
@@ -370,6 +405,15 @@ fn scene_read(text: String) -> SceneFile {
                     let sprite = scene_number(parts[19])
                     if sprite > 0 {
                         world = world_set_sprite(world, spawned.id, sprite - 1)
+                    }
+                }
+                if version >= 6 {
+                    let material = scene_number(parts[20])
+                    if material > 0 {
+                        world = world_set_material(world, spawned.id, material)
+                    }
+                    if parts[21] != "-" {
+                        world = world_set_mesh(world, spawned.id, parts[21])
                     }
                 }
                 if version >= 4 {

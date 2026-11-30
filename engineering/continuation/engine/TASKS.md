@@ -571,16 +571,21 @@ draggable/reorderable scene tabs remain later editor work.
 
 ## Open — requested, scoped, not started
 
-- **ENG-07.001 — 3D asset importer.** OPEN. Scope: a deterministic `nova-mesh 1`
-  text asset (positions, normals, triangle indices, Q16.16 bounds) and a
-  Wavefront OBJ parser (v/vn/f, negative indices, quads and n-gons triangulated,
-  all-or-nothing diagnostics). Studio: Assets > Import 3D Asset reads the OBJ,
-  writes a `nova-mesh 1` file and a `scenes/<name>.nova` whose entities carry a
-  mesh column, and the branch opens through the existing scene tab. Engine: a
-  mesh column in `World`, `world_set_mesh`/`world_mesh`, and a Metal mesh draw
-  list that keeps the Int-handle ABI. Acceptance: parser tests for OBJ/asset,
-  bounds preserved through save/reopen, and a captured imported frame. Not
-  started; no mesh rendering exists yet.
+- **ENG-07.001 — 3D asset importer.** PARTIAL. Shipped: a Wavefront OBJ
+  parser (`mesh.nova`) for `v` and `f` with fan-triangulated polygons,
+  `v/vt/vn` corners, negative indices, decimal/exponent numbers, computed face
+  normals, a 4096-triangle cap and all-or-nothing errors; a `mesh` path column
+  on `World`; `nova-scene 6` carrying that path next to an authored material
+  cell; and the Studio path — type a path into the Inspector Model row (or
+  Assets > Import Player/Camera/Lamp Model) to draw the model through the
+  host's mesh pass in world space with the entity's material. File > Blender
+  Showcase loads a starter scene whose player, camera and lamp are modelled OBJ
+  files kept in `src/models.nova` and `assets/models/`. Acceptance: engine
+  parser and scene round-trip tests, plus showcase probes, a material-swatch
+  repaint, a typed OBJ path surviving save/reopen and builtin models reloading.
+  Missing: a standalone `nova-mesh 1` cache asset with bounds, `usemtl` groups
+  (models are one material per entity), imported `vn` smooth normals, a native
+  file picker, and mesh colliders.
 - **ENG-08.001 — Menu designer in the 2D scene.** OPEN. Scope: 2D UI components
   (panel, label, button) as World component columns with rects in Q16.16, a
   `menu` scene kind whose template is a NovaScript menu controller, a designer

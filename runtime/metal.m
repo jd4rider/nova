@@ -675,6 +675,19 @@ int64_t nova_metal_scene_texture_materials(int64_t handle) {
     return 1;
 }
 
+/* Binds the same eight-cell material sheet to the mesh pass, so an imported
+ * model samples its material cell at every vertex and lights like the boxes.
+ * The pass keeps the model's own buffer; only the sampled surface changes. */
+int64_t nova_metal_mesh_texture_materials(int64_t handle) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready || !nova_device) return 0;
+    @autoreleasepool {
+        id<MTLTexture> texture = nova_material_sheet();
+        if (!texture) return 0;
+        nova_mesh_texture = texture;
+    }
+    return 1;
+}
+
 /* A four-cell sprite sheet built into the host, so the installed Studio draws
  * real atlas cells without a bundled PNG. It matches `atlas_builtin_text`:
  * 128x32 with 32 px cells ordered paddle, brick, ball, crate. Each cell has a

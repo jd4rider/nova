@@ -128,10 +128,16 @@ echo "shell: capture ${WIDTH}x${HEIGHT} at ${BACKING}x"
 # pixels at the display's real backing scale, so the same numbers hold on a
 # Retina capture (2x) and on a 1x panel.
 pixel() {
-    x=$(($1 * BACKING / 2))
-    y=$(($2 * BACKING / 2))
+    pixel_in "$SHOT" "$1" "$2"
+}
+
+# A probe against a capture other than the base shell, e.g. a showcase scene.
+pixel_in() {
+    file=$1
+    x=$(($2 * BACKING / 2))
+    y=$(($3 * BACKING / 2))
     one="target/shell-pixel-$$.png"
-    sips -c 1 1 --cropOffset "$y" "$x" "$SHOT" --out "$one" >/dev/null
+    sips -c 1 1 --cropOffset "$y" "$x" "$file" --out "$one" >/dev/null
     sips -s format bmp "$one" --out "$one.bmp" >/dev/null
     offset=$(od -An -tu4 -j10 -N4 "$one.bmp" | tr -d ' ')
     od -An -tu1 -j"$offset" -N3 "$one.bmp" | awk '{print $3, $2, $1}'
@@ -143,16 +149,21 @@ pixel() {
 # antialias differently at 1x and 2x, but a region that lost its colour still
 # fails because nothing nearby matches either.
 expect_pixel() {
-    x=$1
-    y=$2
-    want_r=$3
-    want_g=$4
-    want_b=$5
-    label=$6
+    expect_pixel_in "$SHOT" "$1" "$2" "$3" "$4" "$5" "$6"
+}
+
+expect_pixel_in() {
+    file=$1
+    x=$2
+    y=$3
+    want_r=$4
+    want_g=$5
+    want_b=$6
+    label=$7
     last="none"
     for dy in 0 -1 1 -2 2; do
         for dx in 0 -1 1 -2 2; do
-            got=$(pixel $((x + dx)) $((y + dy)))
+            got=$(pixel_in "$file" $((x + dx)) $((y + dy)))
             if echo "$got" | awk -v r="$want_r" -v g="$want_g" -v b="$want_b" '
                 {
                     dr = $1 - r; if (dr < 0) dr = -dr;
@@ -533,15 +544,15 @@ if cmp -s target/tilemap-base-view.bmp target/tilemap-builtin-view.bmp; then ech
 echo "shell: PNG sprite sheet imported into per-cell atlas drawing"
 
 rm -f "$TILEMAP_SCENE"
-TILEMAP_SAVE_OUT=$(NOVA_SCENE_FILE="$TILEMAP_SCENE" NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0,0:2" NOVA_SCENE_SHOT="$TILEMAP_SAVE" ./target/nova/scene-gui)
+TILEMAP_SAVE_OUT=$(NOVA_SCENE_FILE="$TILEMAP_SCENE" NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0,0:3" NOVA_SCENE_SHOT="$TILEMAP_SAVE" ./target/nova/scene-gui)
 echo "$TILEMAP_SAVE_OUT"
 echo "$TILEMAP_SAVE_OUT" | grep -q "sprites=39"
-grep -q "^nova-scene 5$" "$TILEMAP_SCENE" || { echo "shell: sprite scene file has no version 5 header" >&2; exit 1; }
+grep -q "^nova-scene 6$" "$TILEMAP_SCENE" || { echo "shell: sprite scene file has no version 6 header" >&2; exit 1; }
 TILEMAP_COLUMNS=$(grep "^entity " "$TILEMAP_SCENE" | head -1 | awk '{print NF}')
-[ "$TILEMAP_COLUMNS" = "21" ] || { echo "shell: sprite scene entity has $TILEMAP_COLUMNS fields, expected 21" >&2; exit 1; }
+[ "$TILEMAP_COLUMNS" = "23" ] || { echo "shell: sprite scene entity has $TILEMAP_COLUMNS fields, expected 23" >&2; exit 1; }
 # Open in the same session as the build so the selection is the same ball;
 # scene_read rebuilds the World from the file, including the sprite column.
-TILEMAP_OPEN_OUT=$(NOVA_SCENE_FILE="$TILEMAP_SCENE" NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0,0:3" NOVA_SCENE_SHOT="$TILEMAP_OPEN" ./target/nova/scene-gui)
+TILEMAP_OPEN_OUT=$(NOVA_SCENE_FILE="$TILEMAP_SCENE" NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0,0:4" NOVA_SCENE_SHOT="$TILEMAP_OPEN" ./target/nova/scene-gui)
 echo "$TILEMAP_OPEN_OUT"
 echo "$TILEMAP_OPEN_OUT" | grep -q "entities=39"
 echo "$TILEMAP_OPEN_OUT" | grep -q "dim=2d"
@@ -579,23 +590,23 @@ SCENE_OPEN=target/scene-open.png
 SCENE_EDIT=target/scene-edit.png
 SCENE_EDIT_OPEN=target/scene-edit-open.png
 rm -f "$SCENE" "$SCENE_LAYOUT" "$SCENE_SAVE" "$SCENE_OPEN" "$SCENE_EDIT" "$SCENE_EDIT_OPEN"
-SAVE_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_MENU="0:2" NOVA_SCENE_SHOT="$SCENE_SAVE" ./target/nova/scene-gui)
+SAVE_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_MENU="0:3" NOVA_SCENE_SHOT="$SCENE_SAVE" ./target/nova/scene-gui)
 echo "$SAVE_OUT"
 echo "$SAVE_OUT" | grep -q "entities=7 selected=3:1"
 echo "$SAVE_OUT" | grep -q "cameras=1 colliders=0"
 echo "$SAVE_OUT" | grep -q "scene=scene-file.nova scene_id="
 echo "$SAVE_OUT" | grep -q "dirty=0"
 [ -f "$SCENE" ] || { echo "shell: Save Scene did not write $SCENE" >&2; exit 1; }
-grep -q "^nova-scene 5$" "$SCENE" || { echo "shell: scene file has no header" >&2; exit 1; }
+grep -q "^nova-scene 6$" "$SCENE" || { echo "shell: scene file has no header" >&2; exit 1; }
 # Version 5 writes tag + 15 transforms + camera + fov + collider + bounce +
 # sprite + stable entity id, and script blocks after the entities.
 SCENE_COLUMNS=$(grep "^entity " "$SCENE" | head -1 | awk '{print NF}')
-[ "$SCENE_COLUMNS" = "21" ] || { echo "shell: scene entity has $SCENE_COLUMNS fields, expected 21" >&2; exit 1; }
+[ "$SCENE_COLUMNS" = "23" ] || { echo "shell: scene entity has $SCENE_COLUMNS fields, expected 23" >&2; exit 1; }
 SCENE_ENTITIES=$(grep -c "^entity " "$SCENE")
 [ "$SCENE_ENTITIES" = "7" ] || { echo "shell: scene file holds $SCENE_ENTITIES entities" >&2; exit 1; }
 echo "shell: Save Scene wrote 7 entities and their cameras"
 
-OPEN_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_MENU="0:3" NOVA_SCENE_SHOT="$SCENE_OPEN" ./target/nova/scene-gui)
+OPEN_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_SHOT="$SCENE_OPEN" ./target/nova/scene-gui)
 echo "$OPEN_OUT"
 echo "$OPEN_OUT" | grep -q "entities=7 selected=3:1"
 echo "$OPEN_OUT" | grep -q "position=0.00, 1.40, 1.00"
@@ -607,13 +618,13 @@ crop_view "$SCENE_OPEN" target/scene-open-view
 cmp -s target/scene-save-view.bmp target/scene-open-view.bmp || { echo "shell: Open Scene did not restore the saved viewport" >&2; exit 1; }
 echo "shell: Open Scene restored the saved viewport"
 
-EDIT_SAVE_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_EDIT=position NOVA_SCENE_TEXT="2.5, 1.4, 1" NOVA_SCENE_MENU="0:2" NOVA_SCENE_SHOT="$SCENE_EDIT" ./target/nova/scene-gui)
+EDIT_SAVE_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_EDIT=position NOVA_SCENE_TEXT="2.5, 1.4, 1" NOVA_SCENE_MENU="0:3" NOVA_SCENE_SHOT="$SCENE_EDIT" ./target/nova/scene-gui)
 echo "$EDIT_SAVE_OUT"
 echo "$EDIT_SAVE_OUT" | grep -q "history=1/1 position=2.50, 1.40, 1.00"
 echo "$EDIT_SAVE_OUT" | grep -q "dirty=0"
 # 2.5 * 65536 = 163840 on the tag-3 Player line: the file carries the edit.
 grep -q "^entity 3 163840 " "$SCENE" || { echo "shell: saved scene does not hold the edited position" >&2; exit 1; }
-EDIT_OPEN_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_MENU="0:3" NOVA_SCENE_SHOT="$SCENE_EDIT_OPEN" ./target/nova/scene-gui)
+EDIT_OPEN_OUT=$(NOVA_SCENE_FILE="$SCENE" NOVA_SCENE_LAYOUT="$SCENE_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_SHOT="$SCENE_EDIT_OPEN" ./target/nova/scene-gui)
 echo "$EDIT_OPEN_OUT"
 echo "$EDIT_OPEN_OUT" | grep -q "position=2.50, 1.40, 1.00"
 echo "$EDIT_OPEN_OUT" | grep -q "history=0/0"
@@ -878,7 +889,7 @@ echo "$CTX_OUT" | grep -q "scene=Crate 1"
 BRANCH_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_BRANCH=Player NOVA_SCENE_SHOT=target/scene-branch.png ./target/nova/scene-gui)
 echo "$BRANCH_OUT"
 [ -f scenes/Player.nova ] || { echo "shell: Save Branch as Scene wrote no file" >&2; exit 1; }
-grep -q "^nova-scene 5$" scenes/Player.nova || { echo "shell: branch scene is not a nova-scene 5 file" >&2; exit 1; }
+grep -q "^nova-scene 6$" scenes/Player.nova || { echo "shell: branch scene is not a nova-scene 6 file" >&2; exit 1; }
 grep -q "^entity " scenes/Player.nova || { echo "shell: branch scene has no entity line" >&2; exit 1; }
 INSTANCE_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_INSTANCE=scenes/Player.nova NOVA_SCENE_SHOT=target/scene-instance.png ./target/nova/scene-gui)
 echo "$INSTANCE_OUT"
@@ -917,22 +928,72 @@ echo "$PAINT_OUT" | grep -q "dim=2d"
 echo "shell: painted 2D cells became collider tiles"
 rm -rf scenes
 
-# The script component is scene data: Save writes a version 5 script block and
+# The script component is scene data: Save writes a version 6 script block and
 # Open rebuilds an attached, compiled component on the same entity.
 SCRIPT_SCENE=target/script-scene.nova
 rm -f "$SCRIPT_SCENE"
-SCRIPT_SAVE=$(NOVA_SCENE_FILE="$SCRIPT_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2,0:2" NOVA_SCENE_SHOT=target/script-save.png ./target/nova/scene-gui)
+SCRIPT_SAVE=$(NOVA_SCENE_FILE="$SCRIPT_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2,0:3" NOVA_SCENE_SHOT=target/script-save.png ./target/nova/scene-gui)
 echo "$SCRIPT_SAVE"
 [ -f "$SCRIPT_SCENE" ] || { echo "shell: Save did not write $SCRIPT_SCENE" >&2; exit 1; }
-grep -q "^nova-scene 5$" "$SCRIPT_SCENE" || { echo "shell: script scene has no version 5 header" >&2; exit 1; }
+grep -q "^nova-scene 6$" "$SCRIPT_SCENE" || { echo "shell: script scene has no version 6 header" >&2; exit 1; }
 grep -q "^script .* begin$" "$SCRIPT_SCENE" || { echo "shell: script scene has no script block" >&2; exit 1; }
 grep -q "on _physics_process(delta)" "$SCRIPT_SCENE" || { echo "shell: script block lost its lifecycle header" >&2; exit 1; }
 grep -q "^script end$" "$SCRIPT_SCENE" || { echo "shell: script block is not terminated" >&2; exit 1; }
-SCRIPT_OPEN=$(NOVA_SCENE_FILE="$SCRIPT_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:3" NOVA_SCENE_SHOT=target/script-open.png ./target/nova/scene-gui)
+SCRIPT_OPEN=$(NOVA_SCENE_FILE="$SCRIPT_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_SHOT=target/script-open.png ./target/nova/scene-gui)
 echo "$SCRIPT_OPEN"
 echo "$SCRIPT_OPEN" | grep -q "script=attached script_ok=1"
 echo "$SCRIPT_OPEN" | grep -q "entities=7"
 echo "shell: NovaScript component survived save and reopen"
+
+# A Blender pipeline starts with modelled objects: the showcase scene draws
+# three imported OBJ models with authored materials, not the built-in boxes and
+# composed shapes.
+SHOWCASE_LAYOUT=target/showcase-layout.txt
+printf 'version=1\nleft=252\nright=304\ndrawer=196\nhierarchy=1\ninspector=1\ndrawer_open=1\n' > "$SHOWCASE_LAYOUT"
+SHOWCASE_SHOT=target/showcase.png
+SHOWCASE_OUT=$(NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_SHOT="$SHOWCASE_SHOT" ./target/nova/scene-gui)
+echo "$SHOWCASE_OUT"
+echo "$SHOWCASE_OUT" | grep -q "meshes=3 mesh_assets=3 model=builtin:player.obj material=7"
+echo "$SHOWCASE_OUT" | grep -q "scene=Blender Showcase"
+# The blue torso of the imported player and the wood crate beside it.
+expect_pixel_in "$SHOWCASE_SHOT" 1360 800 14 40 67 "showcase-player-model"
+expect_pixel_in "$SHOWCASE_SHOT" 1560 1010 90 58 27 "showcase-crate-wood"
+echo "shell: the showcase drew three imported OBJ models"
+
+# The Inspector material swatches retexture the imported model: the same torso
+# pixel turns red when the red swatch is pressed.
+SHOWCASE_RED=target/showcase-red.png
+RED_OUT=$(NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_MATERIAL_CLICK=4 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_SHOT="$SHOWCASE_RED" ./target/nova/scene-gui)
+echo "$RED_OUT"
+echo "$RED_OUT" | grep -q "material=5"
+expect_pixel_in "$SHOWCASE_RED" 1360 800 58 17 13 "showcase-player-red"
+echo "shell: the Inspector material swatch retextured the model"
+
+# The Model row takes a path, the loader parses it and the scene file keeps the
+# path and the material, so Open rebuilds the same object.
+MODEL_SCENE=target/model-scene.nova
+rm -f "$MODEL_SCENE"
+MODEL_OUT=$(NOVA_SCENE_FILE="$MODEL_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_ENTITY=Player NOVA_SCENE_EDIT=model NOVA_SCENE_TEXT="assets/models/camera.obj" NOVA_SCENE_MATERIAL_CLICK=3 NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/model-import.png ./target/nova/scene-gui)
+echo "$MODEL_OUT"
+echo "$MODEL_OUT" | grep -q "mesh_assets=1 model=assets/models/camera.obj"
+echo "$MODEL_OUT" | grep -q "material=4"
+grep -q "^nova-scene 6$" "$MODEL_SCENE"
+awk '$1 == "entity" { print $21, $22 }' "$MODEL_SCENE" | grep -q "4 assets/models/camera.obj"
+MODEL_OPEN=$(NOVA_SCENE_FILE="$MODEL_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_ENTITY=Player NOVA_SCENE_MENU="0:4" NOVA_SCENE_SHOT=target/model-open.png ./target/nova/scene-gui)
+echo "$MODEL_OPEN"
+echo "$MODEL_OPEN" | grep -q "mesh_assets=1 model=assets/models/camera.obj material=4"
+echo "shell: an OBJ path typed into the Model row survived save and reopen"
+
+# The showcase's builtin models travel in the binary, so they also survive a
+# save/open cycle without the asset directory.
+SHOWCASE_SCENE=target/showcase-scene.nova
+rm -f "$SHOWCASE_SCENE"
+NOVA_SCENE_FILE="$SHOWCASE_SCENE" NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/showcase-save.png ./target/nova/scene-gui >/dev/null
+grep -q "builtin:player.obj" "$SHOWCASE_SCENE"
+SHOWCASE_OPEN=$(NOVA_SCENE_FILE="$SHOWCASE_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_SHOT=target/showcase-open.png ./target/nova/scene-gui)
+echo "$SHOWCASE_OPEN"
+echo "$SHOWCASE_OPEN" | grep -q "meshes=3 mesh_assets=3"
+echo "shell: builtin models survived save and reopen"
 
 # The live path reuses the same frame targets for several frames; it must not
 # crash or lose the viewport after the capture path returns.
@@ -940,4 +1001,4 @@ LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim and scene-of-anything checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models and scene-of-anything checks passed"

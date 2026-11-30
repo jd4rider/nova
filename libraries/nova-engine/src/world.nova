@@ -52,6 +52,14 @@ struct World {
     // Sprite component: 0 for none, otherwise the atlas cell index + 1. The
     // atlas itself is an asset the host loads; the World only stores identity.
     spr: List<Int>,
+    // Authored material override: 0 means "choose from the tag", 1-8 names a
+    // cell in the host's material sheet. It is scene data, so a saved object
+    // keeps the surface the author picked rather than the tag default.
+    mat: List<Int>,
+    // Imported model asset path, empty when the entity draws its built-in box.
+    // Like the atlas, the path is authored data and the host resolves it to a
+    // file; the World never holds geometry.
+    mesh: List<String>,
     // Stable entity identity: canonical UUID text, written with the scene and
     // reloaded verbatim. It is generated at spawn from the slot, generation
     // and `uid_seed`, so a reused slot never inherits a dead identity.
@@ -126,6 +134,8 @@ fn world_carry(
         coll: coll,
         coll_bounce: coll_bounce,
         spr: spr,
+        mat: world.mat,
+        mesh: world.mesh,
         uid: uid,
         prev_x: prev_x,
         prev_y: prev_y,
@@ -163,6 +173,8 @@ fn world_new(gravity: Int) -> World {
         coll: empty_i,
         coll_bounce: empty_i,
         spr: empty_i,
+        mat: empty_i,
+        mesh: empty_s,
         uid: empty_s,
         prev_x: empty_i,
         prev_y: empty_i,
@@ -214,6 +226,8 @@ fn world_grow(world: World) -> World {
     var coll = world.coll
     var coll_bounce = world.coll_bounce
     var spr = world.spr
+    var mat = world.mat
+    var mesh = world.mesh
     var uid = world.uid
     var prev_x = world.prev_x
     var prev_y = world.prev_y
@@ -238,12 +252,15 @@ fn world_grow(world: World) -> World {
         coll.push(0)
         coll_bounce.push(0)
         spr.push(0)
+        mat.push(0)
+        mesh.push("")
         uid.push("")
         prev_x.push(0)
         prev_y.push(0)
         prev_z.push(0)
     }
-    return world_carry(world, world.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, cams, cam_fov, coll, coll_bounce, spr, uid, prev_x, prev_y, prev_z)
+    let grown = world_carry(world, world.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, cams, cam_fov, coll, coll_bounce, spr, uid, prev_x, prev_y, prev_z)
+    return world_with_components(grown, mat, mesh)
 }
 
 fn world_spawn(world: World, tag: Int) -> WorldSpawned {
@@ -323,10 +340,120 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
     prev_x[index] = 0
     prev_y[index] = 0
     prev_z[index] = 0
+    // A reused slot must not inherit the dead entity's model or material, so
+    // the spawned row starts at "no override, no model".
+    let fresh = world_carry(work, work.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, cams, cam_fov, coll, coll_bounce, spr, uid, prev_x, prev_y, prev_z)
+    var mats = fresh.mat
+    var meshes = fresh.mesh
+    mats[index] = 0
+    meshes[index] = ""
     return WorldSpawned {
-        world: world_carry(work, work.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, cams, cam_fov, coll, coll_bounce, spr, uid, prev_x, prev_y, prev_z),
+        world: world_with_components(fresh, mats, meshes),
         id: spawned.id,
     }
+}
+
+// Rebuilds the World with new authored-component lists. Material and model are
+// the only columns outside `world_carry`'s argument list: they change only
+// through their own setters and the spawn reset, so every other mutator keeps
+// them by carrying the input World.
+fn world_with_components(world: World, mat: List<Int>, mesh: List<String>) -> World {
+    return World {
+        pool: world.pool,
+        px: world.px,
+        py: world.py,
+        pz: world.pz,
+        qx: world.qx,
+        qy: world.qy,
+        qz: world.qz,
+        qw: world.qw,
+        sx: world.sx,
+        sy: world.sy,
+        sz: world.sz,
+        vx: world.vx,
+        vy: world.vy,
+        vz: world.vz,
+        tags: world.tags,
+        cams: world.cams,
+        cam_fov: world.cam_fov,
+        coll: world.coll,
+        coll_bounce: world.coll_bounce,
+        spr: world.spr,
+        mat: mat,
+        mesh: mesh,
+        uid: world.uid,
+        prev_x: world.prev_x,
+        prev_y: world.prev_y,
+        prev_z: world.prev_z,
+        pending_tags: world.pending_tags,
+        pending_destroy: world.pending_destroy,
+        gravity: world.gravity,
+        step: world.step,
+        uid_seed: world.uid_seed,
+    }
+}
+
+// ---------- authored components ----------
+
+fn world_material(world: World, id: EntityId) -> Int {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return 0
+    }
+    return world.mat[index]
+}
+
+// 0 restores the tag default; 1-8 picks a material cell. Out-of-range values
+// clamp instead of failing, matching the material sheet's fixed eight cells.
+fn world_set_material(world: World, id: EntityId, cell: Int) -> World {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return world
+    }
+    var clamped = cell
+    if clamped < 0 {
+        clamped = 0
+    }
+    if clamped > 8 {
+        clamped = 8
+    }
+    var mats = world.mat
+    mats[index] = clamped
+    return world_with_components(world, mats, world.mesh)
+}
+
+fn world_mesh(world: World, id: EntityId) -> String {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return ""
+    }
+    return world.mesh[index]
+}
+
+fn world_set_mesh(world: World, id: EntityId, path: String) -> World {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return world
+    }
+    var meshes = world.mesh
+    meshes[index] = path.trim()
+    return world_with_components(world, world.mat, meshes)
+}
+
+fn world_clear_mesh(world: World, id: EntityId) -> World {
+    return world_set_mesh(world, id, "")
+}
+
+fn world_mesh_count(world: World) -> Int {
+    var count = 0
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] && world.mesh[i].len() > 0 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
 }
 
 fn world_has(world: World, id: EntityId) -> Bool {
@@ -681,6 +808,8 @@ fn world_set_uid_seed(world: World, seed: Int) -> World {
         coll: world.coll,
         coll_bounce: world.coll_bounce,
         spr: world.spr,
+        mat: world.mat,
+        mesh: world.mesh,
         uid: world.uid,
         prev_x: world.prev_x,
         prev_y: world.prev_y,
@@ -748,6 +877,8 @@ fn world_request_spawn(world: World, tag: Int) -> World {
         coll: world.coll,
         coll_bounce: world.coll_bounce,
         spr: world.spr,
+        mat: world.mat,
+        mesh: world.mesh,
         uid: world.uid,
         prev_x: world.prev_x,
         prev_y: world.prev_y,
@@ -787,6 +918,8 @@ fn world_request_destroy(world: World, id: EntityId) -> World {
         coll: world.coll,
         coll_bounce: world.coll_bounce,
         spr: world.spr,
+        mat: world.mat,
+        mesh: world.mesh,
         uid: world.uid,
         prev_x: world.prev_x,
         prev_y: world.prev_y,
@@ -840,6 +973,8 @@ fn world_flush(world: World) -> World {
         coll: work.coll,
         coll_bounce: work.coll_bounce,
         spr: work.spr,
+        mat: work.mat,
+        mesh: work.mesh,
         uid: work.uid,
         prev_x: work.prev_x,
         prev_y: work.prev_y,
@@ -974,6 +1109,8 @@ fn world_tick(world: World, dt: Int) -> World {
         coll: stepped.coll,
         coll_bounce: stepped.coll_bounce,
         spr: stepped.spr,
+        mat: stepped.mat,
+        mesh: stepped.mesh,
         uid: stepped.uid,
         prev_x: stepped.prev_x,
         prev_y: stepped.prev_y,

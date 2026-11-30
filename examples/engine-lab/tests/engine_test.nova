@@ -7,6 +7,7 @@ import "../../../libraries/nova-engine/src/collide.nova"
 import "../../../libraries/nova-engine/src/tilemap.nova"
 import "../../../libraries/nova-engine/src/sprite.nova"
 import "../../../libraries/nova-engine/src/script.nova"
+import "../../../libraries/nova-engine/src/mesh.nova"
 
 // Acceptance tests for ENG-01 (runtime core, math, lifecycle, timestep) and the
 // ENG-01.00 scene-tick regression. Run with `nova test` in examples/engine-lab.
@@ -1369,3 +1370,82 @@ fn dynamic_bodies_bounce_off_each_other() {
     same(world_velocity(world, right.id).x, fx(2))
 }
 
+// ---------- imported models (OBJ) ----------
+
+@test
+fn mesh_obj_quads_and_indices() {
+    // A Blender export writes quads and `v/vt/vn` face corners; both must read
+    // as triangles without the author editing the file.
+    let text = "# Blender 4.2.0\nmtllib player.mtl\no Player\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\nusemtl Skin\ns off\nf 1/1/1 2/1/1 3/1/1 4/1/1\n"
+    let mesh = mesh_parse_obj(text)
+    assert(mesh.ok)
+    same(mesh_triangles(mesh), 2)
+    same_text(mesh_name(mesh), "Player")
+    same(mesh_vertex(mesh, 0, 0).x, 0)
+    same(mesh_vertex(mesh, 0, 1).x, fx(1))
+    same(mesh_vertex(mesh, 1, 2).y, fx(1))
+    // The computed normal faces +z: the triangle is wound counter-clockwise.
+    assert(near(mesh_normal(mesh, 0).z, fx(1), 64))
+    same(mesh_normal(mesh, 0).x, 0)
+
+    // Negative indices count back from the last vertex, as OBJ specifies.
+    let back = mesh_parse_obj("v 0 0 0\nv 2 0 0\nv 0 2 0\nf -3 -2 -1\n")
+    assert(back.ok)
+    same(mesh_triangles(back), 1)
+    same(mesh_vertex(back, 0, 1).x, fx(2))
+    same(mesh_vertex(back, 0, 2).y, fx(2))
+}
+
+@test
+fn mesh_obj_numbers_are_q16_16() {
+    // Decimal and exponent forms are the two Blender writes depending on the
+    // exporter and the model's units.
+    let mesh = mesh_parse_obj("v 0.5 1e-1 -2.25\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    assert(mesh.ok)
+    same(mesh_vertex(mesh, 0, 0).x, 32768)
+    same(mesh_vertex(mesh, 0, 0).y, 6554)
+    same(mesh_vertex(mesh, 0, 0).z, 0 - 147456)
+}
+
+@test
+fn mesh_obj_rejects_broken_files() {
+    // Every rejection must happen whole: a half-read model would draw mangled
+    // geometry instead of reporting the file.
+    assert(!mesh_parse_obj("").ok)
+    assert(!mesh_parse_obj("v 0 0 0\n").ok)
+    assert(!mesh_parse_obj("v 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").ok)
+    assert(!mesh_parse_obj("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\n").ok)
+    assert(!mesh_parse_obj("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 0 1 2\n").ok)
+    assert(!mesh_parse_obj("v 0 zero 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").ok)
+    assert(!mesh_parse_obj("v 0 0 0\nv 1 0 0\nf 1 2\n").ok)
+    assert(mesh_empty().count == 0)
+}
+
+@test
+fn scene_file_keeps_material_and_model() {
+    var world = world_new(0)
+    let spawned = world_spawn(world, 2)
+    world = spawned.world
+    world = world_set_material(world, spawned.id, 3)
+    world = world_set_mesh(world, spawned.id, "assets/models/player.obj")
+    let text = scene_write(world, uuid_new(31, 31), "", [])
+    assert(text.contains("nova-scene 6"))
+    let loaded = scene_read(text)
+    assert(loaded.ok)
+    let id = EntityId { index: 0, generation: 1 }
+    same(world_material(loaded.world, id), 3)
+    same_text(world_mesh(loaded.world, id), "assets/models/player.obj")
+    same(world_mesh_count(loaded.world), 1)
+    assert(scene_write(loaded.world, loaded.id, loaded.atlas, loaded.scripts) == text)
+
+    // A version 5 file has neither column; it still loads, with the tag
+    // default material and no model.
+    let legacy = "nova-scene 5\nscene ${uuid_new(32, 32)}\natlas builtin\ngravity 0\nentity 2 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0 0 0 0 ${world_uid(world, spawned.id)}\n"
+    let old = scene_read(legacy)
+    assert(old.ok)
+    same(world_material(old.world, id), 0)
+    same_text(world_mesh(old.world, id), "")
+    // A version 5 header with version 6 columns is rejected, not guessed.
+    let mixed = "nova-scene 5\nscene ${uuid_new(33, 33)}\natlas builtin\ngravity 0\nentity 2 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0 0 0 0 2 - ${world_uid(world, spawned.id)}\n"
+    assert(!scene_read(mixed).ok)
+}
