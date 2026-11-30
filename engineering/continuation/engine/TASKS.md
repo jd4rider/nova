@@ -375,8 +375,22 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   (interval 16384, tick and timer bodies separate, default one second, seeded
   `other`, missing section a no-op, malformed interval rejected); Studio
   `sh tests/shell.sh` runs `on timer(0.25)` on the Player for 60 steps and
-  requires `position=4.00, 1.40, 1.00`. Contact dispatch is engine-tested
-  only: no acceptance drives a real contact.
+  requires `position=4.00, 1.40, 1.00`.   Contact dispatch was engine-tested only until ENG-06.006 added an end-to-end
+  acceptance.
+- **ENG-06.006 — `on contact` reads the physics boxes.** DONE. The pair scan
+  moved out of the Studio into `world_contact_pairs`, so a contact signal uses
+  the same boxes the sweep and the dynamic pair pass resolve, and
+  `world_collider_center` reports where that body sits. A fitted box follows
+  the entity scale and the bounds-centre offset, so a model standing on its
+  origin now signals where it is drawn instead of at the entity origin.
+  Acceptance: engine suite `69 passed, 0 failed`, including
+  `::contact_pairs_use_the_physics_boxes` (a probe at a fitted box's centre
+  `0.86` above the entity origin reports one pair where the plain scale-sized
+  box reports none, the pair survives a scale of `2`, moving out of the box
+  leaves no pair, and two scale-sized bodies still report one), and
+  `sh tests/shell.sh` puts a static probe with an `on contact` script at the
+  fitted showcase player's bounds centre and requires `contacts=1` with the
+  script's `set self.z = 9` (`position=0.00, 0.86, 9.00`). Studio 0.21.0.
 - **ENG-04.012 — The Script view belongs to the open scene.** DONE. The editor
   tracks a per-document `script_at` instead of the hierarchy selection: header
   pills list every script in the scene (red dot on a compile error), a pill or

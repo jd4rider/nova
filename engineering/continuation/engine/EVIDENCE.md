@@ -1446,3 +1446,36 @@ report what the sweep actually uses.
 Limits recorded in STATE: a fitted collider is still the model's X/Y bounds
 with no per-triangle shape, so triangle-level colliders remain the only
 recorded ENG-07.001 gap.
+
+## `on contact` uses the physics boxes (2026-11-30)
+
+```
+$ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test
+69 passed, 0 failed
+
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: on contact saw the fitted collider box and ran its script
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| probe at a fitted box's centre `0.86` above the entity origin | `world_collider_center` reports `0.86`; `world_contact_pairs` reports one pair where the plain scale-sized box around the origin reports none |
+| same prop scaled `2, 2` | centre `1.72`, box half `0.80 x 1.72`, the pair still reported |
+| probe moved to `y -5` | no pairs, and the scale-sized body's centre stays on its own origin |
+| two scale-sized bodies overlapping | one pair: the fitted path did not replace the ordinary one |
+| showcase player fitted (`5:4`) plus a static probe with an `on contact` script at its bounds centre | `contacts=1`, script `set self.z = 9` runs (`position=0.00, 0.86, 9.00`) |
+| installed 0.21.0 binary with the same hooks | `version=0.21.0 contacts=1` |
+
+`script_contact_pairs` in the Studio measured `world.sx / 2` at the entity
+origin, so after the fitted-box work every scaled or offset body signalled at
+the wrong place: a model standing on its origin only touches things half a body
+below where it is drawn. The scan now lives in `world_contact_pairs` and reads
+`world_half_x/y` and `world_offset_x/y`, the same helpers the sweep, the wall
+lookups and the dynamic pair pass use, so there is one definition of a body's
+box. The trace gained `contacts=` (overlapping pairs) beside `collider_offset=`.
+
+Recorded limit: contact is still per tick, not an enter/exit edge, so a resting
+pair reports every step; triangle-level colliders remain the only recorded
+ENG-07.001 gap.

@@ -1301,6 +1301,61 @@ fn tilemap_builds_real_tiles() {
 // ---------- dynamic-vs-dynamic collision ----------
 
 @test
+fn contact_pairs_use_the_physics_boxes() {
+    // A model modelled standing on its origin is fitted with a body centred
+    // half its height up. A probe at that centre touches the box the author
+    // sees, but the plain scale-sized box around the origin never reaches it,
+    // which is why contact signals have to read the same boxes as the sweep.
+    var world = world_new(0)
+    let prop = world_spawn(world, 2)
+    world = prop.world
+    world = world_set_position(world, prop.id, vec3(0, 0, 0))
+    world = world_set_scale(world, prop.id, vec3(fx(1), fx(1), fx(1)))
+    world = world_set_collider_box(world, prop.id, 2, 0, fx_ratio(2, 5), fx_ratio(43, 50), 0, fx_ratio(43, 50))
+
+    let plain = world_spawn(world, 2)
+    world = plain.world
+    world = world_set_position(world, plain.id, vec3(fx(2), 0, 0))
+    world = world_set_scale(world, plain.id, vec3(fx(1), fx(1), fx(1)))
+    world = world_set_collider(world, plain.id, 2, 0)
+
+    let probe = world_spawn(world, 2)
+    world = probe.world
+    world = world_set_position(world, probe.id, vec3(0, fx_ratio(43, 50), 0))
+    world = world_set_scale(world, probe.id, vec3(fx_ratio(1, 5), fx_ratio(1, 5), fx_ratio(1, 5)))
+    world = world_set_collider(world, probe.id, 2, 0)
+
+    let centre = world_collider_center(world, prop.id)
+    same(centre.x, 0)
+    same(centre.y, fx_ratio(43, 50))
+    var pairs = world_contact_pairs(world)
+    same(pairs.len(), 4)
+    same(pairs[0], prop.id.index)
+    same(pairs[1], world.pool.generations[prop.id.index])
+    same(pairs[2], probe.id.index)
+
+    // Scaling the prop scales the body it was fitted at, so the pair survives
+    // and the centre moves with it.
+    world = world_set_scale(world, prop.id, vec3(fx(2), fx(2), fx(1)))
+    assert(near(world_collider_center(world, prop.id).y, fx_ratio(86, 50), 2))
+    same(world_contact_pairs(world).len(), 4)
+
+    // Out of the box there is no pair at all, while the scale-sized body keeps
+    // its own centre on its own origin.
+    world = world_set_position(world, probe.id, vec3(0, fx(0 - 5), 0))
+    same(world_contact_pairs(world).len(), 0)
+    same(world_collider_center(world, plain.id).y, 0)
+
+    // Two scale-sized bodies that overlap still report a pair, so the fitted
+    // path did not replace the ordinary one.
+    world = world_set_position(world, probe.id, vec3(fx(2), 0, 0))
+    pairs = world_contact_pairs(world)
+    same(pairs.len(), 4)
+    same(pairs[0], plain.id.index)
+    same(pairs[2], probe.id.index)
+}
+
+@test
 fn dynamic_pair_separates_and_exchanges() {
     // Two 1 m boxes overlapping by 0.5 m on X. Equal mass at 100% restitution
     // swaps the normal velocities, and the pair ends exactly touching.

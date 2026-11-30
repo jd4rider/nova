@@ -903,6 +903,48 @@ fn world_collider_half(world: World, id: EntityId) -> Vec3 {
     return vec3(world_half_x(world, index), world_half_y(world, index), world.sz[index] / 2)
 }
 
+// Where the body the sweep uses is centred, in world metres: the entity
+// position plus the fitted box's scaled offset. A scale-sized body is centred
+// on the entity and reports its position unchanged.
+fn world_collider_center(world: World, id: EntityId) -> Vec3 {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return v3_zero()
+    }
+    return vec3(world.px[index] + world_offset_x(world, index), world.py[index] + world_offset_y(world, index), world.pz[index])
+}
+
+// Overlapping collider pairs this step, as [index, generation, index,
+// generation] quadruples. The boxes are the same ones the sweep and the pair
+// pass resolve, so a contact signal fires where the body really is: a fitted
+// box follows the entity scale and the bounds-centre offset, which a bare
+// scale-sized box would miss entirely for a model standing on its origin.
+fn world_contact_pairs(world: World) -> List<Int> {
+    var pairs: List<Int> = []
+    let cap = world_capacity(world)
+    var a = 0
+    while a < cap {
+        if world.pool.alive[a] && world.coll[a] != 0 {
+            var b = a + 1
+            while b < cap {
+                if world.pool.alive[b] && world.coll[b] != 0 {
+                    let box_a = bbox(world.px[a] + world_offset_x(world, a), world.py[a] + world_offset_y(world, a), world_half_x(world, a), world_half_y(world, a))
+                    let box_b = bbox(world.px[b] + world_offset_x(world, b), world.py[b] + world_offset_y(world, b), world_half_x(world, b), world_half_y(world, b))
+                    if bbox_overlaps(box_a, box_b) {
+                        pairs.push(a)
+                        pairs.push(world.pool.generations[a])
+                        pairs.push(b)
+                        pairs.push(world.pool.generations[b])
+                    }
+                }
+                b = b + 1
+            }
+        }
+        a = a + 1
+    }
+    return pairs
+}
+
 fn world_clear_collider(world: World, id: EntityId) -> World {
     return world_set_collider(world, id, 0, 0)
 }

@@ -88,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.20.0"
+echo "$OUT" | grep -q "version=0.21.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -1051,6 +1051,17 @@ echo "$COLLIDER_SCALED" | grep -q "scale=2.00, 2.00, 1.00"
 echo "$COLLIDER_SCALED" | grep -q "collider_box=0.40, 0.86"
 echo "$COLLIDER_SCALED" | grep -q "collider_half=0.80, 1.72"
 echo "shell: a scaled model kept its fitted collider fitted to the drawn size"
+
+# `on contact` must use the same boxes as the sweep. The probe body sits at the
+# fitted model's bounds centre, 0.86 m above the entity origin, which a plain
+# scale-sized box around that origin never reaches: the script only runs when
+# the pair is measured as physics measures it.
+CONTACT_OUT=$(NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_ENTITY=Player NOVA_SCENE_MENU="5:4" NOVA_SCENE_CONTACT=1 NOVA_SCENE_TICKS=1 NOVA_SCENE_SHOT=target/contact.png ./target/nova/scene-gui)
+echo "$CONTACT_OUT"
+echo "$CONTACT_OUT" | grep -q "contacts=1"
+echo "$CONTACT_OUT" | grep -q "collider_offset=0.00, 0.00"
+echo "$CONTACT_OUT" | grep -q "position=0.00, 0.86, 9.00"
+echo "shell: on contact saw the fitted collider box and ran its script"
 
 # The showcase's builtin models travel in the binary, so they also survive a
 # save/open cycle without the asset directory.
