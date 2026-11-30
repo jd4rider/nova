@@ -677,11 +677,19 @@ fn save_world(world: GameWorld, path: String) -> Bool {
         }
         mkdirs(dir)
     }
-    let temporary = path + ".tmp"
+    // Write beside the world and rename over it, so an interrupted save leaves
+    // the previous world intact. A failure in either step removes the temp file
+    // rather than leaving it for the next start to puzzle over.
+    let temporary = world_temp_path(path)
     if !gui.write(temporary, world_serialize(world)) {
+        gui.delete_file(temporary)
         return false
     }
-    return gui.rename(temporary, path)
+    if !gui.rename(temporary, path) {
+        gui.delete_file(temporary)
+        return false
+    }
+    return true
 }
 
 fn load_world(path: String) -> GameWorld {
@@ -690,14 +698,36 @@ fn load_world(path: String) -> GameWorld {
     if seed_text.len() > 0 {
         seed = noise_seed_from_text(seed_text)
     }
-    if gui.exists(path) {
-        let text = gui.read(path)
-        let loaded = world_parse(text)
-        if loaded.ok {
-            println("novacraft: loaded world name=${loaded.world.name} seed=${loaded.world.seed} chunks=${store_used(loaded.world.store)}")
-            return loaded.world
+    // A save killed mid-write leaves a temp file and, thanks to the rename, an
+    // intact world. Recovery reads both and finishes or discards the temp so
+    // the next start sees a clean directory (NC-10.02.01).
+    let temporary = world_temp_path(path)
+    let has_main = gui.exists(path)
+    let has_temp = gui.exists(temporary)
+    if has_main || has_temp {
+        var main_text = ""
+        if has_main {
+            main_text = gui.read(path)
         }
-        println("novacraft: world load failed: ${loaded.error}; starting a new world")
+        var temp_text = ""
+        if has_temp {
+            temp_text = gui.read(temporary)
+        }
+        let recovery = world_load_recover(main_text, temp_text)
+        if recovery.load.ok {
+            if recovery.recovered {
+                gui.rename(temporary, path)
+                println("novacraft: recovered interrupted save ${temporary}")
+            } else if has_temp {
+                gui.delete_file(temporary)
+            }
+            println("novacraft: loaded world name=${recovery.load.world.name} seed=${recovery.load.world.seed} chunks=${store_used(recovery.load.world.store)}")
+            return recovery.load.world
+        }
+        if has_temp {
+            gui.delete_file(temporary)
+        }
+        println("novacraft: world load failed: ${recovery.load.error}; starting a new world")
     }
     let preset = vox_parse_int(gui.env("NOVACRAFT_PRESET")).unwrap_or(0)
     return world_new("Nova Meadow", seed, preset)
@@ -706,6 +736,10 @@ fn load_world(path: String) -> GameWorld {
 fn try_remove(path: String) {
     if gui.exists(path) {
         gui.delete_file(path)
+    }
+    let temporary = world_temp_path(path)
+    if gui.exists(temporary) {
+        gui.delete_file(temporary)
     }
 }
 
@@ -1209,7 +1243,7 @@ fn draw_inventory(width: Int, height: Int, inv: Inventory, held: Stack, world: G
 fn main() {
     let capture = gui.env("NOVACRAFT_CAPTURE")
     let headless = capture.len() > 0
-    var version = "0.3.7"
+    var version = "0.3.8"
     var settings = settings_load()
     var world = empty_world()
     var player = world.player

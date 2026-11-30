@@ -231,13 +231,66 @@ fn mesh_light_shade(level: Int) -> Int {
     return shade
 }
 
-// Brightness of one cell in front of a face: the brighter of the sky (a cell
-// below its column surface is 46%) and the block light that reached it.
-fn mesh_cell_light(store: Store, grid: LightGrid, sky: SkyGrid, x: Int, y: Int, z: Int) -> Int {
-    var light = 100
-    if y <= mesh_surface_at(sky, x, z) {
-        light = 46
+// How far daylight reaches sideways under an overhang, in blocks. A cave mouth
+// lights the wall beside it and fades out three blocks in; deeper covered cells
+// keep the old 46% floor until they are far enough down to read as cave-dark.
+fn mesh_sky_side_reach() -> Int {
+    return 3
+}
+
+// Depth below the column's surface at which a covered cell with no nearby
+// opening stops being dim and becomes cave-dark.
+fn mesh_sky_cave_depth() -> Int {
+    return 6
+}
+
+fn mesh_sky_side_shade(step: Int) -> Int {
+    if step == 1 { return 74 }
+    if step == 2 { return 58 }
+    return 48
+}
+
+// Whether a column is open above `y`, i.e. the sky gets in at this height. A
+// column outside the grid is unknown, not open, so a chunk edge never borrows
+// light from the unloaded terrain beyond it.
+fn mesh_sky_open_at(sky: SkyGrid, x: Int, z: Int, y: Int) -> Bool {
+    let lx = x - sky.x0
+    let lz = z - sky.z0
+    if lx < 0 || lx >= sky.sx || lz < 0 || lz >= sky.sz {
+        return false
     }
+    return sky.ys[lz * sky.sx + lx] < y
+}
+
+// Brightness of one cell from the sky. A cell above its column's surface sees
+// the whole sky. A covered cell takes the shade of the nearest orthogonal
+// opening at its own height, which is what lights a cave mouth's walls, and
+// falls back to 46% (or 20% deep underground) when there is none.
+fn mesh_sky_shade(sky: SkyGrid, x: Int, y: Int, z: Int) -> Int {
+    let surface = mesh_surface_at(sky, x, z)
+    if y > surface {
+        return 100
+    }
+    var ring = 1
+    while ring <= mesh_sky_side_reach() {
+        if mesh_sky_open_at(sky, x + ring, z, y) || mesh_sky_open_at(sky, x - ring, z, y) {
+            return mesh_sky_side_shade(ring)
+        }
+        if mesh_sky_open_at(sky, x, z + ring, y) || mesh_sky_open_at(sky, x, z - ring, y) {
+            return mesh_sky_side_shade(ring)
+        }
+        ring = ring + 1
+    }
+    if surface - y >= mesh_sky_cave_depth() {
+        return 20
+    }
+    return 46
+}
+
+// Brightness of one cell in front of a face: the brighter of the sky and the
+// block light that reached it.
+fn mesh_cell_light(store: Store, grid: LightGrid, sky: SkyGrid, x: Int, y: Int, z: Int) -> Int {
+    var light = mesh_sky_shade(sky, x, y, z)
     let block = mesh_light_shade(light_at(grid, x, y, z))
     if block > light {
         light = block
@@ -365,13 +418,14 @@ fn mesh_vertex_shade(
 
 // ---------- sky columns ----------
 
-// Column heights for the chunk plus a one-block margin. A face cell is already
-// one block outside the block it belongs to, and a corner sample reaches one
-// block past that along the two in-plane axes, so [-1, 16] covers every column
-// a corner can ask about. Caching them costs 324 column scans per chunk instead
-// of one per emitted face.
+// Column heights for the chunk plus a margin. A face cell is already one block
+// outside the block it belongs to, a corner sample reaches one block past that
+// along the two in-plane axes, and the sideways sky search reaches
+// `mesh_sky_side_reach()` further, so [-5, 20] covers every column a corner can
+// ask about. Caching them costs 676 column scans per chunk instead of one per
+// emitted face.
 fn mesh_sky_margin() -> Int {
-    return 1
+    return 1 + 1 + mesh_sky_side_reach()
 }
 
 struct SkyGrid {

@@ -1,27 +1,47 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-30 (hazards, distance fog, creative mode, fall-damage fix)
+Updated: 2026-11-30 (sideways skylight, interrupted-save recovery)
 Branch: `main`
-Working tree: sessions 2–8 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
-`a46cc00`, `f28e67c`, `0dd6c59` and `bbf9390`; session 9 is committed directly
-on top (see `git log -3 -- libraries/nova-voxel/src/survival.nova`). Nothing
-NovaCraft is left uncommitted (`games/novacraft/dist/` is build output).
+Working tree: sessions 2–9 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
+`a46cc00`, `f28e67c`, `0dd6c59`, `bbf9390` and `17041b1`; session 10 is
+committed directly on top (see `git log -2 -- libraries/nova-voxel/src/mesh.nova`).
+Nothing NovaCraft is left uncommitted (`games/novacraft/dist/` is build output).
 Unrelated website, browser, engine and supabase changes were present before
 this work and were not touched.
 
 Active milestone: **NC-12 survival** (hunger, food, three hazards, death and
 respawn), with NC-04 streaming, NC-08 lighting and atmosphere (sky occlusion,
-block-light flood fill, per-vertex interpolation, ambient occlusion, day/night
-sky and distance fog) and NC-15 creative mode already working.
+sideways sky reach, block-light flood fill, per-vertex interpolation, ambient
+occlusion, day/night sky and distance fog) and NC-15 creative mode already
+working.
 Status: NC-00, NC-01 (menus, capture, fullscreen, settings), NC-02, NC-03,
 NC-04 (generate/mesh/evict, scripted walk), NC-05 (step-up, swimming,
-shore-safe spawn), NC-06 (mine/place, hold-to-mine), NC-10, NC-11 (inventory,
-crafting list, creative palette), NC-12.01.01 (hunger/food/respawn) and
-NC-12.02.01 (lava, cactus and drowning damage; death costs the inventory) are
-working; NC-08.02.01 (sky colour and distance fog) and NC-15.01.01 (creative mode
-is safe and persistent) are verified. NC-12 is PARTIAL (no creatures, combat or
-farming); NC-08 is PARTIAL (no shadows, no sideways sky propagation); NC-15 is
-PARTIAL (no creative-only tools); NC-07 (Blender) is READY and unstarted.
+shore-safe spawn), NC-06 (mine/place, hold-to-mine), NC-11 (inventory, crafting
+list, creative palette), NC-12.01.01 (hunger/food/respawn) and NC-12.02.01
+(lava, cactus and drowning damage; death costs the inventory) are working;
+NC-08.02.01 (sky colour and distance fog), NC-08.01.03 (sideways skylight),
+NC-10.02.01 (interrupted-save recovery) and NC-15.01.01 (creative mode is safe
+and persistent) are verified. NC-12 is PARTIAL (no creatures, combat or farming);
+NC-08 is PARTIAL (no shadows); NC-10 is PARTIAL (untouched chunks still
+regenerate, no checksum); NC-15 is PARTIAL (no creative-only tools); NC-07
+(Blender) is READY and unstarted.
+
+## Verified this session (10)
+
+| Check | Command (from `games/novacraft`) | Result |
+|---|---|---|
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `49 passed, 0 failed` (three new cases) |
+| Sideways sky light | `sky_light_reaches_sideways_under_an_overhang` | 100 open, 74/58/48 one to three blocks inside a mouth, 46 past the reach, 20 six blocks under cover; the mesher's floor vertex by the mouth is brighter than deep inside |
+| Partial world rejected | `an_interrupted_save_never_loads_a_partial_world` | half a save fails to parse; the whole `.tmp` is recovered with its edits; an intact main file beats a damaged temp |
+| Two broken saves | `two_broken_saves_are_rejected_instead_of_half_loading` | nothing loads, `name` with no value is rejected instead of crashing, temp path is `path + ".tmp"` |
+| Mesh cost | `cd debug && ../../../examples/nova-tool/target/nova/nova-tool build && ./target/nova/novacraft-debug` | 176/173/179 ms for nine chunks against 190/196/194 before, same `quads=37559 verts=225354` |
+| Interrupted save, process level | cut a 582 B save to 200 B, left the whole save as `.tmp`, headless run | `recovered interrupted save /tmp/nc-rec.world.tmp`, loaded seed 1059657057, `.tmp` gone, `cmp` identical to the intact save |
+| Stale temp | intact world plus a 200 B `.tmp` | loads the world and deletes the temp |
+| Partial world, no temp | 200 B world only | `world load failed: unknown line 'sl'; starting a new world`; the file is left untouched |
+| Geometry unchanged | `NOVACRAFT_AUTOPLAY=fog-check` capture | `ready chunks=25 vertices=422322`, the same seed and count as session 9 |
+| Capture | `/tmp/nc-lit2.png` | inspected at 1100 px: sunlit terrain, no dark bands or seams, sky/fog as before |
+| Build | `../../examples/nova-tool/target/nova/nova-tool build` | `built target/nova/novacraft` (0.3.8) |
+| Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.3.8)`, 60-frame run quit cleanly |
 
 ## Verified this session (9)
 
@@ -116,6 +136,14 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 ## Changed files
 
+- Session 10: `libraries/nova-voxel/src/mesh.nova` (`mesh_sky_shade`,
+  `mesh_sky_open_at`, `mesh_sky_side_reach`/`mesh_sky_side_shade`,
+  `mesh_sky_cave_depth`, a 26x26 `mesh_sky_grid`), `voxel.nova`
+  (`chunk_surface_y`, section-level `store_surface_y`), `world.nova`
+  (`world_temp_path`, `world_load_recover`, length guards in `world_parse`),
+  `games/novacraft/src/main.nova` (recovering `load_world`, `save_world` that
+  cleans its temp, `try_remove` clears it too), `tests/core_test.nova`,
+  `tests/world_test.nova`, `VERSION`.
 - `libraries/nova-voxel/src/mesh.nova` (`mesh_vertex_shade`, `mesh_ao_shade`,
   `mesh_sky_grid`/`mesh_surface_at`, `mesh_block_at`, `mesh_cell_light`)
 - `libraries/nova-voxel/src/survival.nova` (new: hunger/effort, starvation,
@@ -142,28 +170,32 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 ## Exact next action
 
-1. NC-08.01.01: propagate sky light sideways from a lit cell so a cave mouth
-   lights its own walls instead of only its column.
-2. NC-10.02.01: kill the process mid-save, reopen, and prove no partial world and
-   no leftover temp file.
-3. NC-07: author `hand_arm_right.blend` plus one rigged creature in Blender,
-   export GLB, and add the `nova-mesh 1` reader and Metal mesh draw.
+1. NC-07: author `hand_arm_right.blend` plus one rigged creature in Blender,
+   export GLB, and add the `nova-mesh 1` reader and Metal mesh draw. This is the
+   only READY task left and it needs the owner's Blender install.
+2. NC-08: vertical sky propagation up a shaft, and shadows, when the lighting
+   slice is picked up again.
+3. Optional: creative-only building tools (fill/platform) for NC-15.
 
 ## Known limits
 
 - Render radius 2 chunks; one host arena of 800k vertices; greedy meshing
   deferred pending a texture-array sampling decision.
-- Lighting: sky occlusion (cells below their column surface are 46%), a
-  radius-13 block-light flood fill from torches and lava, and per-vertex
-  interpolation with ambient occlusion (100/85/72/58). Sky light is still
-  yes/no per cell and does not propagate sideways, so a cave mouth is lit by its
-  own column test and the torch fill; no shadows. Distance fog fades geometry
-  into the sky colour over `distance * 16` blocks (D25), and crystal ore no
-  longer glows because it only generates inside stone (D22, D23).
+- Lighting: sky occlusion above/below the column surface, a three-block
+  sideways reach into overhangs (74/58/48%) with a cave-dark 20% six blocks down
+  (D28), a radius-13 block-light flood fill from torches and lava, and
+  per-vertex interpolation with ambient occlusion (100/85/72/58). Sky light does
+  not travel upward out of a shaft and the sideways step is orthogonal only; no
+  shadows. Distance fog fades geometry into the sky colour over `distance * 16`
+  blocks (D25), and crystal ore no longer glows because it only generates inside
+  stone (D22, D23).
 - Water is a static surface, no flow; no entities, creatures, crafting UI,
   farming, multiplayer or dedicated server yet.
 - Only modified chunks are persisted; untouched chunks regenerate from the seed
-  and the manifest carries a generator version.
+  and the manifest carries a generator version. Saves go to `path.tmp` and are
+  renamed into place, and a start recovers a complete temp file left by a crash
+  or deletes a stale one (D29); there is no checksum, so bit rot inside a
+  complete file is a parse error and a new world.
 - Pointer capture is window-level; the cursor is hidden while playing and Esc
   releases it. Menus use ordinary clicks.
 - Water is a static block: no flow or level propagation, and no oxygen or

@@ -444,6 +444,50 @@ fn mesh_ambient_occlusion_darkens_a_corner() {
     same(mesh_ao_shade(false, false, true), 58)
 }
 
+// NC-08 acceptance: sky light crosses sideways under an overhang. The scene is
+// a stone floor at y=30 with a ceiling at y=40 from x=4 eastwards; columns
+// west of x=4 are open to the sky.
+fn overhang_store() -> Store {
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, x, 30, z, block_stone())
+            if x >= 4 {
+                chunk = chunk_set_block(chunk, x, 40, z, block_stone())
+            }
+            z = z + 1
+        }
+        x = x + 1
+    }
+    var store = store_new()
+    return store_put(store, chunk)
+}
+
+@test
+fn sky_light_reaches_sideways_under_an_overhang() {
+    let store = overhang_store()
+    let sky = mesh_sky_grid(store, 0, 0)
+    // Open field above the floor keeps full sky.
+    same(mesh_sky_shade(sky, 2, 35, 8), 100)
+    // Inside the mouth, one, two and three blocks from the opening.
+    same(mesh_sky_shade(sky, 4, 39, 8), 74)
+    same(mesh_sky_shade(sky, 5, 39, 8), 58)
+    same(mesh_sky_shade(sky, 6, 39, 8), 48)
+    // Past the reach of the opening at the same height: dim, not black.
+    same(mesh_sky_shade(sky, 8, 39, 8), 46)
+    // Six blocks of cover with no opening nearby reads as cave dark.
+    same(mesh_sky_shade(sky, 12, 34, 8), 20)
+    // The mesher's vertices follow it: the floor beside the mouth is brighter
+    // than the same floor deep inside the covered half.
+    let m = mesh_chunk(store, 0, 0)
+    let mouth = vertex_shade_at(m, 4, 31, 8)
+    let deep = vertex_shade_at(m, 10, 31, 8)
+    is_true(mouth > 0 && deep > 0)
+    is_true(mouth > deep)
+}
+
 @test
 fn player_placement_respects_the_body() {
     let p = player_with_position(player_new(), fx(8), fx(41), fx(8))

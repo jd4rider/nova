@@ -426,3 +426,51 @@ fn swimming_climbs_onto_a_one_block_shore() {
     same(p.y, fx(40))
     is_true(p.grounded)
 }
+
+// NC-10.02.01 acceptance: an interrupted save is never half-loaded. The first
+// `count` characters of `text`, to stand in for a file cut off by a crash.
+fn first_chars(text: String, count: Int) -> String {
+    let chars = text.chars()
+    var out = ""
+    var i = 0
+    while i < chars.len() && i < count {
+        out = out + chars[i]
+        i = i + 1
+    }
+    return out
+}
+
+@test
+fn an_interrupted_save_never_loads_a_partial_world() {
+    let world = base_world()
+    let whole = world_serialize(world)
+    let cut = first_chars(whole, whole.len() / 2)
+    is_true(cut.len() < whole.len())
+    // The cut file has no end marker, so it is rejected instead of half-read.
+    is_false(world_parse(cut).ok)
+    // The temp file holds the whole new save: a crash happened after the write
+    // and before the rename. That save is recovered, edits included.
+    let recovery = world_load_recover(cut, whole)
+    is_true(recovery.load.ok)
+    is_true(recovery.recovered)
+    same(recovery.load.world.seed, 4242)
+    same(world_block(recovery.load.world, 3, 44, 4), block_bricks())
+    // The intact world wins when it is the temp file that is damaged.
+    let clean = world_load_recover(whole, cut)
+    is_true(clean.load.ok)
+    is_false(clean.recovered)
+    same(world_block(clean.load.world, 3, 44, 4), block_bricks())
+}
+
+@test
+fn two_broken_saves_are_rejected_instead_of_half_loading() {
+    let whole = world_serialize(base_world())
+    let cut = first_chars(whole, whole.len() / 3)
+    let recovery = world_load_recover(cut, cut)
+    is_false(recovery.load.ok)
+    is_true(recovery.load.error.len() > 0)
+    // A keyword line cut off before its value must not crash the reader.
+    let stub = "novacraft-world 1\nname\n"
+    is_false(world_parse(stub).ok)
+    is_true(world_temp_path("/w/nova.novacraft") == "/w/nova.novacraft.tmp")
+}

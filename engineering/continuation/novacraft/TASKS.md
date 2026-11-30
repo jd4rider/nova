@@ -6,10 +6,30 @@ Format: `ID — scope — status — acceptance — evidence`.
 
 - **NC-07.01.01** Blender hand/creature asset + `nova-mesh 1` import — READY —
   GLB imported and drawn in game.
-- **NC-08.01.01** Skylight column pass — READY — a covered cave is dark and an
-  open field is bright in a capture.
-- **NC-10.02.01** Interrupted write recovery — READY — kill during save, reopen,
-  no partial world, temp file cleaned.
+
+## VERIFIED (session 10)
+
+- **NC-08.01.03** Sideways skylight under overhangs — VERIFIED — daylight now
+  reaches sideways from an opening, so a cave mouth lights the wall beside it
+  and a covered cell deep in a cave reads as dark instead of the old flat 46%.
+  Acceptance: at the mouth's height the first three blocks in are 74/58/48% and
+  a cell with an opening only past the reach stays 46%; six blocks of cover with
+  no opening nearby is 20%; the mesher's floor vertices follow it (the corner by
+  the mouth is brighter than the same floor deep inside). Evidence: 49 tests
+  pass, including `sky_light_reaches_sideways_under_an_overhang`; the same-seed
+  capture is still `chunks=25 vertices=422322`, so geometry did not change.
+- **NC-10.02.01** Interrupted write recovery — VERIFIED — a save killed mid-write
+  cannot leave a partial world, and the temp file it leaves is either finished
+  or cleaned instead of confusing the next start. Acceptance: a world file cut
+  off mid-chunk is rejected (`world_parse` needs the `end` marker) while a
+  complete `.tmp` beside it is recovered and renamed into place; two broken files
+  load nothing; a healthy world beside a stale `.tmp` wins and the temp is
+  deleted. Evidence: 49 tests pass, including
+  `an_interrupted_save_never_loads_a_partial_world` and
+  `two_broken_saves_are_rejected_instead_of_half_loading`; the process test below
+  cut a real save to 200 B, left the whole one as `.tmp`, and the app logged
+  `recovered interrupted save`, then `cmp` showed the world byte-identical to the
+  intact save with no temp left behind.
 
 ## VERIFIED (session 9)
 

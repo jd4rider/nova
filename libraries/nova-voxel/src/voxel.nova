@@ -850,17 +850,41 @@ fn store_set_block(store: Store, x: Int, y: Int, z: Int, id: Int) -> Store {
     return Store { keys: store.keys, slots: store.slots, chunks: chunks, table: store.table }
 }
 
-// Highest solid block in a column, or min_y - 1 when the column is empty.
-fn store_surface_y(store: Store, x: Int, z: Int) -> Int {
-    var y = vox_max_y()
-    while y >= vox_min_y() {
-        let id = store_block(store, x, y, z)
-        if block_solid(id) {
-            return y
+// Highest solid block in one chunk column, scanning whole sections from the
+// top. An air or water section is skipped with one read, so a column costs a
+// handful of section lookups instead of one block lookup per height. The
+// mesher's sky grid asks for hundreds of columns per chunk, and this is what
+// keeps that pass cheap.
+fn chunk_surface_y(chunk: Chunk, x: Int, z: Int) -> Int {
+    var sy = chunk.sections.len() - 1
+    while sy >= 0 {
+        let section = chunk.sections[sy]
+        if section.uniform > 0 {
+            if block_solid(section.uniform) {
+                return vox_min_y() + sy * 16 + 15
+            }
+        } else if section.uniform < 0 {
+            var ly = 15
+            while ly >= 0 {
+                if block_solid(section_get(section, vox_section_index(x, ly, z))) {
+                    return vox_min_y() + sy * 16 + ly
+                }
+                ly = ly - 1
+            }
         }
-        y = y - 1
+        sy = sy - 1
     }
     return vox_min_y() - 1
+}
+
+// Highest solid block in a column, or min_y - 1 when the column is empty.
+fn store_surface_y(store: Store, x: Int, z: Int) -> Int {
+    let cx = vox_chunk_of(x)
+    let cz = vox_chunk_of(z)
+    if !store_has_chunk(store, cx, cz) {
+        return vox_min_y() - 1
+    }
+    return chunk_surface_y(store_chunk(store, cx, cz), vox_local_of(x), vox_local_of(z))
 }
 
 // ---------- raycast ----------

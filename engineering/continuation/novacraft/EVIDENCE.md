@@ -594,3 +594,106 @@ covered by the functions and tests they call but were not seen in a rendered
 frame (the headless capture has full air and no eating). Fog is a colour fade
 tuned for radius 2, not height or volumetric fog. Creative mode has no
 spawn/platform tools and no menu switch for an existing world's saved mode.
+
+## Session 10 — sideways skylight, interrupted-save recovery (2026-11-30)
+
+Milestones: NC-08.01.03, NC-10.02.01. Version 0.3.8.
+
+### Tests
+
+```
+$ ../../examples/nova-tool/target/nova/nova-tool test
+49 passed, 0 failed
+```
+
+Three new cases. `sky_light_reaches_sideways_under_an_overhang` builds a floor
+at y=30 with a ceiling at y=40 from x=4 eastwards and asserts the sky shade is
+100 above the floor in the open, 74/58/48 one, two and three blocks inside the
+mouth, 46 at the same height once the opening is past the reach, and 20 six
+blocks under cover with no opening; it then meshes the chunk and asserts the
+floor vertex beside the mouth is brighter than the same floor deep inside.
+`an_interrupted_save_never_loads_a_partial_world` cuts a serialized world in
+half, checks it fails to parse, then recovers the whole save from the temp
+argument (edits intact) and prefers an intact main file over a damaged temp.
+`two_broken_saves_are_rejected_instead_of_half_loading` checks that two cut files
+load nothing, that a file ending right after `name` is rejected instead of
+crashing, and that `world_temp_path("/w/nova.novacraft")` is
+`/w/nova.novacraft.tmp`.
+
+### Mesh cost (same generator as the session-7 baseline)
+
+```
+$ cd debug && ../../../examples/nova-tool/target/nova/nova-tool build && ./target/nova/novacraft-debug
+bench: generate9_ms=184 mesh9_ms=176 quads=37559 verts=225354
+bench: generate9_ms=180 mesh9_ms=173 quads=37559 verts=225354
+bench: generate9_ms=179 mesh9_ms=179 quads=37559 verts=225354
+```
+
+Same 37,559 quads and 225,354 vertices as the session-7 baseline (190/196/194
+ms), so the 26x26 sky grid and the sideways search did not cost geometry or
+speed: the section-level `store_surface_y` pays for the larger grid.
+
+### Interrupted save, end to end
+
+```
+$ GOOD=/tmp/nc-flat.novacraft            # a complete 582 B save
+$ head -c 200 $GOOD > /tmp/nc-rec.world
+$ cp $GOOD /tmp/nc-rec.world.tmp
+$ NOVACRAFT_CAPTURE=/tmp/nc-rec.png NOVACRAFT_WORLD=/tmp/nc-rec.world ./target/nova/novacraft
+novacraft: recovered interrupted save /tmp/nc-rec.world.tmp
+novacraft: loaded world name=Nova_Meadow seed=1059657057 chunks=25
+novacraft: ready chunks=25 vertices=297600 world_seed=1059657057
+novacraft: headless=done seed=1059657057 chunks=25
+$ ls /tmp/nc-rec.world*
+/tmp/nc-rec.world
+$ cmp /tmp/nc-rec.world $GOOD && echo identical
+identical
+```
+
+The rename at recovery leaves no temp file, and the recovered world is byte for
+byte the save that was interrupted. Two neighbouring cases:
+
+```
+# intact world + stale temp: the world loads, the temp is deleted
+novacraft: loaded world name=Nova_Meadow seed=1059657057 chunks=25
+$ ls /tmp/nc-stale.world*
+/tmp/nc-stale.world
+
+# 200 B world, no temp: nothing partial loads, the file is left alone
+novacraft: world load failed: unknown line 'sl'; starting a new world
+novacraft: ready chunks=25 vertices=457290 world_seed=1059657057
+$ wc -c /tmp/nc-partial.world
+     200
+```
+
+### Capture
+
+```
+$ NOVACRAFT_CAPTURE=/tmp/nc-lit2.png NOVACRAFT_WORLD=/tmp/nc-lit2.world NOVACRAFT_AUTOPLAY=fog-check ./target/nova/novacraft
+novacraft: ready chunks=25 vertices=422322 world_seed=1007501628
+```
+
+Inspected (`/tmp/nc-lit2-small.png`): the same seed and vertex count as the
+session-9 fog capture, sunlit grass, sand and trees with no dark bands, seams or
+missing faces at the horizon; the sky and fog read the same as before.
+
+### Install
+
+```
+$ ./install-macos.sh
+installed /Applications/NovaCraft.app (0.3.8)
+$ NOVACRAFT_FRAMES=60 /Applications/NovaCraft.app/Contents/MacOS/NovaCraft
+novacraft: quit saved=true frames=60 ticks=0 seed=437579
+```
+
+### Known limits
+
+Sky light still does not travel upward out of a hole in the ground (a shaft is
+lit by its own column test, not by a fill), and the sideways step is orthogonal
+only, so a diagonal opening past three blocks does not light a corner. The cave
+darkness is a two-step threshold at six blocks, not a smooth curve. Recovery
+trusts the rename and the `end` marker; it does not checksum the world file, so
+silent bit rot inside a complete file is still a load-time parse error and a new
+world. The capture above shows ordinary terrain; the cave-mouth lighting is
+asserted by tests and by the mesher's own vertices, not yet observed in a
+hand-dug cave in a live window.

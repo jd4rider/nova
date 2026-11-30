@@ -281,6 +281,13 @@ fn world_save_version() -> Int {
     return 1
 }
 
+// The temporary file a save is written to before it is renamed over the real
+// path (NC-10.02.01). A crash between the write and the rename leaves it
+// behind, which is exactly what `world_load_recover` looks for.
+fn world_temp_path(path: String) -> String {
+    return path + ".tmp"
+}
+
 // Preset 0 normal terrain, 1 superflat. The preset rides in the generator field
 // (version + preset * 1000), so the manifest keeps its shape and an old save
 // reads as preset 0.
@@ -790,10 +797,18 @@ fn world_parse(text: String) -> WorldLoad {
         let parts = line.split(" ")
         let kind = parts[0]
         if kind == "name" {
+            // A line cut off mid-write can end right after its keyword, so
+            // every single-value line checks its length before reading.
+            if parts.len() < 2 {
+                return WorldLoad { ok: false, error: "short name line", world: world_new(name, seed, 0) }
+            }
             name = parts[1]
             continue
         }
         if kind == "seed" {
+            if parts.len() < 2 {
+                return WorldLoad { ok: false, error: "short seed line", world: world_new(name, seed, 0) }
+            }
             let parsed = vox_parse_int(parts[1])
             if parsed.is_none() {
                 return WorldLoad { ok: false, error: "bad seed", world: world_new(name, seed, 0) }
@@ -802,6 +817,9 @@ fn world_parse(text: String) -> WorldLoad {
             continue
         }
         if kind == "generator" {
+            if parts.len() < 2 {
+                return WorldLoad { ok: false, error: "short generator line", world: world_new(name, seed, 0) }
+            }
             let parsed = vox_parse_int(parts[1])
             if parsed.is_none() {
                 return WorldLoad { ok: false, error: "bad generator", world: world_new(name, seed, 0) }
@@ -810,10 +828,16 @@ fn world_parse(text: String) -> WorldLoad {
             continue
         }
         if kind == "mode" {
+            if parts.len() < 2 {
+                return WorldLoad { ok: false, error: "short mode line", world: world_new(name, seed, 0) }
+            }
             mode = vox_parse_int(parts[1]).unwrap_or(0)
             continue
         }
         if kind == "time" {
+            if parts.len() < 2 {
+                return WorldLoad { ok: false, error: "short time line", world: world_new(name, seed, 0) }
+            }
             time = vox_parse_int(parts[1]).unwrap_or(0)
             continue
         }
@@ -847,6 +871,9 @@ fn world_parse(text: String) -> WorldLoad {
             continue
         }
         if kind == "selected" {
+            if parts.len() < 2 {
+                return WorldLoad { ok: false, error: "short selected line", world: world_new(name, seed, 0) }
+            }
             selected = vox_parse_int(parts[1]).unwrap_or(0)
             continue
         }
@@ -982,6 +1009,33 @@ fn world_parse(text: String) -> WorldLoad {
         cz = cz + 1
     }
     return WorldLoad { ok: true, error: "", world: world_safe_player(world) }
+}
+
+struct WorldRecovery {
+    load: WorldLoad,
+    // The main file was unusable and a complete temp file was loaded instead.
+    recovered: Bool,
+}
+
+// Loads a save that a crash may have interrupted. Saves are written to
+// `path.tmp` and renamed over `path`, so the main file is either the whole
+// previous save or the whole new one, never half of each. If it still does not
+// parse (an older build, a damaged disk) and the temp file holds a complete
+// save, that save wins; two partial files leave the error in place and nothing
+// is loaded. `world_parse` is what makes this safe: it rejects any file without
+// the `end` marker, so a world cut off mid-chunk never loads.
+fn world_load_recover(main_text: String, temp_text: String) -> WorldRecovery {
+    let main = world_parse(main_text)
+    if main.ok {
+        return WorldRecovery { load: main, recovered: false }
+    }
+    if temp_text.len() > 0 {
+        let temp = world_parse(temp_text)
+        if temp.ok {
+            return WorldRecovery { load: temp, recovered: true }
+        }
+    }
+    return WorldRecovery { load: main, recovered: false }
 }
 
 // A saved player should always stand in free space. If a load or a terrain

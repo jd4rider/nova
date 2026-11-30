@@ -14,9 +14,9 @@ BLOCKED, DEFERRED.
 | NC-05 | Player physics | PARTIAL | AABB collision, step-up, jump, gravity, fall damage; crouch/sprint exist as speed states, no swim or knockback |
 | NC-06 | Mining and building | PARTIAL | DDA raycast, break/place, neighbour remesh, hotbar; no crack progress, no reach/among-inventory rules beyond basics |
 | NC-07 | Blender pipeline | READY | Needs one original tool and one rigged creature exported to GLB, plus `nova-mesh 1` import |
-| NC-08 | Lighting and atmosphere | PARTIAL | Per-vertex torch falloff, ambient occlusion, day/night sky and distance fog done; fog and the sky-colour fix verified in NC-08.02.01; no shadows and no sideways sky propagation |
+| NC-08 | Lighting and atmosphere | PARTIAL | Per-vertex torch falloff, ambient occlusion, day/night sky and distance fog done; fog and the sky-colour fix verified in NC-08.02.01; sideways sky light under overhangs verified in NC-08.01.03; no shadows |
 | NC-09 | World generation expansion | PARTIAL | Biomes, caves, ores, trees, plants; no structures, rivers or biome blending |
-| NC-10 | Save/load | PARTIAL | Versioned manifest, atomic temp+rename, edited chunks and inventory round-trip; no interrupted-write test yet |
+| NC-10 | Save/load | PARTIAL | Versioned manifest, atomic temp+rename, edited chunks and inventory round-trip; interrupted-write recovery and temp cleanup verified in NC-10.02.01; untouched chunks still regenerate from the seed |
 | NC-11 | Inventory and crafting | PARTIAL | Stacks, hotbar, pick-up/put logic, recipe table and tests; no crafting UI |
 | NC-12 | Survival loop | PARTIAL | Hunger drains by effort, apples feed and are renewable from leaves, starvation/regen and death/respawn verified in NC-12.01.01; lava, cactus and drowning damage plus the inventory cost of death verified in NC-12.02.01; no creatures, combat or farming |
 | NC-13 | Creatures and combat | TODO | Depends on NC-07, NC-12 |

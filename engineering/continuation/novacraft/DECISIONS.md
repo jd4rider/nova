@@ -148,7 +148,32 @@
   `block_food` 25) so the inventory and save format needed no second table,
   and `block_item` refuses placement. Leaves drop an apple when
   `floor_mod(x*31 + y*17 + z*13, 3) == 0`: a coordinate hash, so the same leaf
-  always answers the same and a test can name one. Death opens a screen rather
-  than leaving a corpse save, and respawn calls `world_spawn_search`, the same
+  always answers the same and a test can name one. Death opens a screen   rather than leaving a corpse save, and respawn calls `world_spawn_search`, the same
   search a new world uses, so both agree on where the world starts.
+- **D28 — Sky light reaches three blocks sideways, then goes cave-dark.**
+  `mesh_sky_shade` keeps 100% above a column's surface and 46% under it, but a
+  covered cell first looks for an orthogonal column that is open at its own
+  height (`surface < y`) within `mesh_sky_side_reach()` = 3 blocks: one block in
+  is 74%, two 58%, three 48%. That is what lights a cave mouth's walls, and it is
+  bounded by the block count rather than by a flood fill so a face still costs a
+  handful of column reads. Columns outside the cached grid answer "not open", so
+  a chunk border never borrows daylight from the unloaded ring beyond it. A
+  covered cell with no opening in reach is 46% near the surface and 20% once it
+  is six blocks down (`mesh_sky_cave_depth`), which makes a real cave dark. The
+  cache grew from an 18x18 to a 26x26 column grid to cover the reach, and
+  `store_surface_y` now scans whole sections from the top (uniform sections in
+  one read) so the larger grid costs less than the old one: nine chunks mesh in
+  173–179 ms against 190–196 ms before, with identical geometry.
+- **D29 — An interrupted save is recovered from its temp file.** Saves were
+  already written to `path.tmp` and renamed over `path` (ADR-NC-007), so the
+  world file is never half-written; what was missing was the other half of the
+  guarantee. `world_load_recover(main, temp)` parses the main file first, and if
+  that fails and the temp holds a complete save, the temp wins because the crash
+  happened after the write and before the rename. The app then renames the temp
+  into place; a healthy main file leaves any stale temp to be deleted, and two
+  broken files load nothing and the old error path starts a new world. Safety
+  rests on `world_parse` requiring the `end` marker, plus length guards on every
+  single-value line so a file cut off right after `name` or `seed` is rejected
+  rather than crashing the reader. Only the Nova side changed; the host FFI is
+  the same `nova_fs_write`/`rename`/`delete`.
 
