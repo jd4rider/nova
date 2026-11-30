@@ -76,6 +76,10 @@ struct SceneFile {
 }
 
 fn scene_file_header() -> String {
+    return "nova-scene 8"
+}
+
+fn scene_file_header_v7() -> String {
     return "nova-scene 7"
 }
 
@@ -104,6 +108,11 @@ fn scene_file_header_v1() -> String {
 }
 
 fn scene_file_column() -> Int {
+    return 27
+}
+
+// Version 7 entities carry the collider box but no offset.
+fn scene_file_column_v7() -> Int {
     return 25
 }
 
@@ -130,7 +139,7 @@ fn scene_file_column_v1() -> Int {
 }
 
 fn scene_file_comment() -> String {
-    return "# Q16.16 integers. scene: id + atlas; entity: tag px py pz qw qx qy qz sx sy sz vx vy vz cam fov coll bounce spr mat mesh uid coll_hw coll_hh"
+    return "# Q16.16 integers. scene: id + atlas; entity: tag px py pz qw qx qy qz sx sy sz vx vy vz cam fov coll bounce spr mat mesh uid coll_hw coll_hh coll_ox coll_oy"
 }
 
 fn scene_invalid(reason: String) -> SceneFile {
@@ -191,7 +200,7 @@ fn scene_write(world: World, id: String, atlas: String, scripts: List<SceneScrip
             if uid.len() == 0 {
                 uid = uuid_new(0, i * 1000000 + id_here.generation)
             }
-            text = text + "entity ${world_tag(world, id_here)} ${world.px[i]} ${world.py[i]} ${world.pz[i]} ${world.qw[i]} ${world.qx[i]} ${world.qy[i]} ${world.qz[i]} ${world.sx[i]} ${world.sy[i]} ${world.sz[i]} ${world.vx[i]} ${world.vy[i]} ${world.vz[i]} ${cam} ${fov} ${world.coll[i]} ${world.coll_bounce[i]} ${world.spr[i]} ${world_material(world, id_here)} ${scene_mesh_token(world, id_here)} ${uid} ${world.coll_hw[i]} ${world.coll_hh[i]}\n"
+            text = text + "entity ${world_tag(world, id_here)} ${world.px[i]} ${world.py[i]} ${world.pz[i]} ${world.qw[i]} ${world.qx[i]} ${world.qy[i]} ${world.qz[i]} ${world.sx[i]} ${world.sy[i]} ${world.sz[i]} ${world.vx[i]} ${world.vy[i]} ${world.vz[i]} ${cam} ${fov} ${world.coll[i]} ${world.coll_bounce[i]} ${world.spr[i]} ${world_material(world, id_here)} ${scene_mesh_token(world, id_here)} ${uid} ${world.coll_hw[i]} ${world.coll_hh[i]} ${world.coll_ox[i]} ${world.coll_oy[i]}\n"
         }
         i = i + 1
     }
@@ -244,7 +253,7 @@ fn scene_number(text: String) -> Int {
 fn scene_read(text: String) -> SceneFile {
     let lines = text.split("\n")
     var header_ok = false
-    var version = 7
+    var version = 8
     var skipping = false
     var gravity = 0
     var id = ""
@@ -260,8 +269,11 @@ fn scene_read(text: String) -> SceneFile {
             }
         } else if line.len() > 0 && !line.starts_with("#") {
             if !header_ok {
-                if line != scene_file_header() && line != scene_file_header_v6() && line != scene_file_header_v5() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
+                if line != scene_file_header() && line != scene_file_header_v7() && line != scene_file_header_v6() && line != scene_file_header_v5() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
                     return scene_invalid("missing ${scene_file_header()} header")
+                }
+                if line == scene_file_header_v7() {
+                    version = 7
                 }
                 if line == scene_file_header_v6() {
                     version = 6
@@ -359,6 +371,9 @@ fn scene_read(text: String) -> SceneFile {
     if version == 5 {
         expected = scene_file_column_v5()
     }
+    if version == 7 {
+        expected = scene_file_column_v7()
+    }
     if version == 6 {
         expected = scene_file_column_v6()
     }
@@ -440,8 +455,14 @@ fn scene_read(text: String) -> SceneFile {
                 if version >= 7 {
                     let half_x = scene_number(parts[23])
                     let half_y = scene_number(parts[24])
+                    var off_x = 0
+                    var off_y = 0
+                    if version >= 8 {
+                        off_x = scene_number(parts[25])
+                        off_y = scene_number(parts[26])
+                    }
                     if half_x > 0 || half_y > 0 {
-                        world = world_set_collider_box(world, spawned.id, scene_number(parts[17]), scene_number(parts[18]), half_x, half_y)
+                        world = world_set_collider_box(world, spawned.id, scene_number(parts[17]), scene_number(parts[18]), half_x, half_y, off_x, off_y)
                     }
                 }
                 if version >= 4 {

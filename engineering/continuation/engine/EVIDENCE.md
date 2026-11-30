@@ -1390,5 +1390,28 @@ exit 0
 | save that scene, reopen | 25 entity fields, `collider_box=0.40, 0.86`, `dim=3d` |
 
 Limits recorded in STATE: a fitted collider is the model's X/Y bounds with no
-origin offset and no per-triangle shape, and a later scale edit does not resize
-it. The cache is invalidated only by a source byte-length change.
+per-triangle shape, and a later scale edit does not resize it. The cache is
+invalidated only by a source byte-length change. The bounds-centre offset
+landed in the next section.
+
+## Fitted collider offset (2026-11-29)
+
+```
+$ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test
+67 passed, 0 failed
+
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: a model's bounds fitted a mesh collider that survived save and reopen
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| mesh spanning `x -0.5..0.5, y 0..2` | `mesh_center` `0.00, 1.00`; half extents `0.50, 1.00` |
+| body with that mesh, floor top `-0.50`, 300 steps | entity origin rests at `-0.50`, offset still `1.00`; a centred box would rest at `0.50` and sink the model 1 m |
+| scale-sized collider (the floor) | offset `0.00` |
+| `nova-scene 8` write/reopen | 27 columns, offset `1.00` survives byte-identically |
+| `nova-scene 7` line (no offset columns) | loads with box `1.00` and offset `0.00` |
+| Component > Fit Mesh Collider on the showcase player | `collider_box=0.40, 0.86 collider_offset=0.00, 0.86`; saved line has 27 fields with `$27 > 0` |
+| reopen that scene | `collider_offset=0.00, 0.86`, `dim=3d` |

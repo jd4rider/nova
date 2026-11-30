@@ -88,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.18.0"
+echo "$OUT" | grep -q "version=0.19.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -547,9 +547,9 @@ rm -f "$TILEMAP_SCENE"
 TILEMAP_SAVE_OUT=$(NOVA_SCENE_FILE="$TILEMAP_SCENE" NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0,0:3" NOVA_SCENE_SHOT="$TILEMAP_SAVE" ./target/nova/scene-gui)
 echo "$TILEMAP_SAVE_OUT"
 echo "$TILEMAP_SAVE_OUT" | grep -q "sprites=39"
-grep -q "^nova-scene 7$" "$TILEMAP_SCENE" || { echo "shell: sprite scene file has no version 6 header" >&2; exit 1; }
+grep -q "^nova-scene 8$" "$TILEMAP_SCENE" || { echo "shell: sprite scene file has no version 8 header" >&2; exit 1; }
 TILEMAP_COLUMNS=$(grep "^entity " "$TILEMAP_SCENE" | head -1 | awk '{print NF}')
-[ "$TILEMAP_COLUMNS" = "25" ] || { echo "shell: sprite scene entity has $TILEMAP_COLUMNS fields, expected 25" >&2; exit 1; }
+[ "$TILEMAP_COLUMNS" = "27" ] || { echo "shell: sprite scene entity has $TILEMAP_COLUMNS fields, expected 27" >&2; exit 1; }
 # Open in the same session as the build so the selection is the same ball;
 # scene_read rebuilds the World from the file, including the sprite column.
 TILEMAP_OPEN_OUT=$(NOVA_SCENE_FILE="$TILEMAP_SCENE" NOVA_SCENE_LAYOUT="$TILEMAP_LAYOUT" NOVA_SCENE_MENU="2:0,0:4" NOVA_SCENE_SHOT="$TILEMAP_OPEN" ./target/nova/scene-gui)
@@ -597,11 +597,11 @@ echo "$SAVE_OUT" | grep -q "cameras=1 colliders=0"
 echo "$SAVE_OUT" | grep -q "scene=scene-file.nova scene_id="
 echo "$SAVE_OUT" | grep -q "dirty=0"
 [ -f "$SCENE" ] || { echo "shell: Save Scene did not write $SCENE" >&2; exit 1; }
-grep -q "^nova-scene 7$" "$SCENE" || { echo "shell: scene file has no header" >&2; exit 1; }
+grep -q "^nova-scene 8$" "$SCENE" || { echo "shell: scene file has no header" >&2; exit 1; }
 # Version 5 writes tag + 15 transforms + camera + fov + collider + bounce +
 # sprite + stable entity id, and script blocks after the entities.
 SCENE_COLUMNS=$(grep "^entity " "$SCENE" | head -1 | awk '{print NF}')
-[ "$SCENE_COLUMNS" = "25" ] || { echo "shell: scene entity has $SCENE_COLUMNS fields, expected 25" >&2; exit 1; }
+[ "$SCENE_COLUMNS" = "27" ] || { echo "shell: scene entity has $SCENE_COLUMNS fields, expected 27" >&2; exit 1; }
 SCENE_ENTITIES=$(grep -c "^entity " "$SCENE")
 [ "$SCENE_ENTITIES" = "7" ] || { echo "shell: scene file holds $SCENE_ENTITIES entities" >&2; exit 1; }
 echo "shell: Save Scene wrote 7 entities and their cameras"
@@ -889,7 +889,7 @@ echo "$CTX_OUT" | grep -q "scene=Crate 1"
 BRANCH_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_BRANCH=Player NOVA_SCENE_SHOT=target/scene-branch.png ./target/nova/scene-gui)
 echo "$BRANCH_OUT"
 [ -f scenes/Player.nova ] || { echo "shell: Save Branch as Scene wrote no file" >&2; exit 1; }
-grep -q "^nova-scene 7$" scenes/Player.nova || { echo "shell: branch scene is not a nova-scene 6 file" >&2; exit 1; }
+grep -q "^nova-scene 8$" scenes/Player.nova || { echo "shell: branch scene is not a nova-scene 8 file" >&2; exit 1; }
 grep -q "^entity " scenes/Player.nova || { echo "shell: branch scene has no entity line" >&2; exit 1; }
 INSTANCE_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_INSTANCE=scenes/Player.nova NOVA_SCENE_SHOT=target/scene-instance.png ./target/nova/scene-gui)
 echo "$INSTANCE_OUT"
@@ -935,7 +935,7 @@ rm -f "$SCRIPT_SCENE"
 SCRIPT_SAVE=$(NOVA_SCENE_FILE="$SCRIPT_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="5:2,0:3" NOVA_SCENE_SHOT=target/script-save.png ./target/nova/scene-gui)
 echo "$SCRIPT_SAVE"
 [ -f "$SCRIPT_SCENE" ] || { echo "shell: Save did not write $SCRIPT_SCENE" >&2; exit 1; }
-grep -q "^nova-scene 7$" "$SCRIPT_SCENE" || { echo "shell: script scene has no version 6 header" >&2; exit 1; }
+grep -q "^nova-scene 8$" "$SCRIPT_SCENE" || { echo "shell: script scene has no version 8 header" >&2; exit 1; }
 grep -q "^script .* begin$" "$SCRIPT_SCENE" || { echo "shell: script scene has no script block" >&2; exit 1; }
 grep -q "on _physics_process(delta)" "$SCRIPT_SCENE" || { echo "shell: script block lost its lifecycle header" >&2; exit 1; }
 grep -q "^script end$" "$SCRIPT_SCENE" || { echo "shell: script block is not terminated" >&2; exit 1; }
@@ -982,7 +982,7 @@ MODEL_OUT=$(NOVA_SCENE_FILE="$MODEL_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" 
 echo "$MODEL_OUT"
 echo "$MODEL_OUT" | grep -q "mesh_assets=1 model=assets/models/camera.obj"
 echo "$MODEL_OUT" | grep -q "material=4"
-grep -q "^nova-scene 7$" "$MODEL_SCENE"
+grep -q "^nova-scene 8$" "$MODEL_SCENE"
 awk '$1 == "entity" { print $21, $22 }' "$MODEL_SCENE" | grep -q "4 assets/models/camera.obj"
 # The first parse wrote a `nova-mesh 1` cache beside the OBJ, with the bounds
 # and per-corner normals the renderer uses.
@@ -1032,11 +1032,15 @@ COLLIDER_OUT=$(NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_S
 echo "$COLLIDER_OUT"
 echo "$COLLIDER_OUT" | grep -q "mesh_bounds=0.40, 0.86, 0.24"
 echo "$COLLIDER_OUT" | grep -q "collider_box=0.40, 0.86"
-grep -q "^nova-scene 7$" "$COLLIDER_SCENE"
-awk '$1 == "entity" && NF == 25 && $24 > 0 && $25 > 0 { found = 1 } END { exit found ? 0 : 1 }' "$COLLIDER_SCENE"
+# The player is modelled standing on Y 0, so its box centre is 0.86 above the
+# entity origin: the body follows the geometry instead of the origin.
+echo "$COLLIDER_OUT" | grep -q "collider_offset=0.00, 0.86"
+grep -q "^nova-scene 8$" "$COLLIDER_SCENE"
+awk '$1 == "entity" && NF == 27 && $24 > 0 && $25 > 0 && $27 > 0 { found = 1 } END { exit found ? 0 : 1 }' "$COLLIDER_SCENE"
 COLLIDER_OPEN=$(NOVA_SCENE_FILE="$COLLIDER_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_ENTITY=Player NOVA_SCENE_SHOT=target/mesh-collider-open.png ./target/nova/scene-gui)
 echo "$COLLIDER_OPEN"
 echo "$COLLIDER_OPEN" | grep -q "collider_box=0.40, 0.86"
+echo "$COLLIDER_OPEN" | grep -q "collider_offset=0.00, 0.86"
 # A fitted collider on a 3D prop must not make Open switch to the 2D workspace.
 echo "$COLLIDER_OPEN" | grep -q "dim=3d"
 echo "shell: a model's bounds fitted a mesh collider that survived save and reopen"

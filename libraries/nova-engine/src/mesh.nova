@@ -260,6 +260,20 @@ fn mesh_half_extents(mesh: Mesh) -> Vec3 {
         (bounds.max.z - bounds.min.z) / 2)
 }
 
+// Midpoint of the bounds: the point a fitted collider should box, so a model
+// that sits above or beside its origin collides where it is drawn rather than
+// around the entity origin.
+fn mesh_center(mesh: Mesh) -> Vec3 {
+    let bounds = mesh_bounds(mesh)
+    if !bounds.ok {
+        return v3_zero()
+    }
+    return vec3(
+        (bounds.min.x + bounds.max.x) / 2,
+        (bounds.min.y + bounds.max.y) / 2,
+        (bounds.min.z + bounds.max.z) / 2)
+}
+
 fn mesh_source_size(mesh: Mesh) -> Int {
     return mesh.source
 }

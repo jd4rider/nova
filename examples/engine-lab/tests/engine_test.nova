@@ -1429,7 +1429,7 @@ fn scene_file_keeps_material_and_model() {
     world = world_set_material(world, spawned.id, 3)
     world = world_set_mesh(world, spawned.id, "assets/models/player.obj")
     let text = scene_write(world, uuid_new(31, 31), "", [])
-    assert(text.contains("nova-scene 7"))
+    assert(text.contains("nova-scene 8"))
     let loaded = scene_read(text)
     assert(loaded.ok)
     let id = EntityId { index: 0, generation: 1 }
@@ -1537,6 +1537,61 @@ fn mesh_asset_roundtrip_and_rejects() {
 }
 
 @test
+fn mesh_collider_offset_centres_the_fitted_box() {
+    // A figure modelled standing on Y 0 has its centre at half its height, so
+    // its body must sit above the entity origin instead of around it.
+    let mesh = mesh_parse_obj("v -0.5 0 -0.25\nv 0.5 0 -0.25\nv 0.5 2 0.25\nv -0.5 2 0.25\nf 1 2 3 4\n")
+    assert(mesh.ok)
+    let half = mesh_half_extents(mesh)
+    let center = mesh_center(mesh)
+    same(half.x, fx_ratio(1, 2))
+    same(half.y, fx(1))
+    same(center.x, 0)
+    same(center.y, fx(1))
+
+    var world = world_new(fx(0 - 10))
+    let floor = world_spawn(world, 1)
+    world = floor.world
+    world = world_set_position(world, floor.id, vec3(0, fx(0 - 1), 0))
+    world = world_set_scale(world, floor.id, vec3(fx(4), fx(1), fx(1)))
+    world = world_set_collider(world, floor.id, 2, 0)
+
+    let body = world_spawn(world, 3)
+    world = body.world
+    world = world_set_position(world, body.id, vec3(0, fx(3), 0))
+    world = world_set_collider_box(world, body.id, 1, 0, half.x, half.y, center.x, center.y)
+    same(world_collider_offset(world, body.id).y, fx(1))
+    // A scale-sized collider (the floor) has no offset.
+    same(world_collider_offset(world, floor.id).y, 0)
+
+    var step = 0
+    while step < 300 {
+        world = world_tick(world, fx_ratio(1, 60))
+        step = step + 1
+    }
+    // Floor top -0.50 and the box spans [origin, origin + 2], so the entity
+    // rests at -0.50 and the whole model stands on the floor. A centred box
+    // would have rested at 0.50 and sunk the model 1 m into it.
+    assert(near(world_position(world, body.id).y, fx_ratio(0 - 1, 2), 64))
+
+    // The offset is scene data and survives a round trip byte-identically, and
+    // a version 7 line (no offset columns) loads with a centred box.
+    let text = scene_write(world, uuid_new(51, 51), "", [])
+    assert(text.contains("nova-scene 8"))
+    let loaded = scene_read(text)
+    assert(loaded.ok)
+    same(world_collider_offset(loaded.world, body.id).y, fx(1))
+    assert(scene_write(loaded.world, loaded.id, loaded.atlas, loaded.scripts) == text)
+
+    let legacy = "nova-scene 7\nscene ${uuid_new(52, 52)}\natlas builtin\ngravity 0\nentity 3 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0 1 0 0 0 - ${world_uid(world, body.id)} 32768 65536\n"
+    let old = scene_read(legacy)
+    assert(old.ok)
+    let old_id = EntityId { index: 0, generation: 1 }
+    same(world_collider_box(old.world, old_id).y, fx(1))
+    same(world_collider_offset(old.world, old_id).y, 0)
+}
+
+@test
 fn mesh_collider_fits_model_bounds() {
     let mesh = mesh_parse_obj("v -1 0 -1\nv 1 0 -1\nv 1 2 1\nv -1 2 1\nf 1 2 3 4\n")
     assert(mesh.ok)
@@ -1555,7 +1610,7 @@ fn mesh_collider_fits_model_bounds() {
     let body = world_spawn(world, 3)
     world = body.world
     world = world_set_position(world, body.id, vec3(0, fx(2), 0))
-    world = world_set_collider_box(world, body.id, 1, 0, half.x, half.y)
+    world = world_set_collider_box(world, body.id, 1, 0, half.x, half.y, 0, 0)
     same(world_collider_box(world, body.id).x, fx(1))
     same(world_collider_half(world, body.id).y, fx(1))
     // The entity scale is still 1, so only the fitted box explains the rest.
@@ -1573,7 +1628,7 @@ fn mesh_collider_fits_model_bounds() {
     // The box is scene data: it round-trips, and a version 6 line keeps the
     // scale-sized collider without one.
     let text = scene_write(world, uuid_new(41, 41), "", [])
-    assert(text.contains("nova-scene 7"))
+    assert(text.contains("nova-scene 8"))
     let loaded = scene_read(text)
     assert(loaded.ok)
     same(world_collider_box(loaded.world, body.id).x, fx(1))

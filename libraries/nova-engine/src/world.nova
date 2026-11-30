@@ -56,6 +56,11 @@ struct World {
     // decisions. The physics substrate is 2D, so only X and Y are stored.
     coll_hw: List<Int>,
     coll_hh: List<Int>,
+    // Offset from the entity origin to the centre of the fitted box, in Q16.16
+    // metres. A model whose geometry is not centred on its origin (the player
+    // stands on Y 0) needs one, or its body sits half a model below the art.
+    coll_ox: List<Int>,
+    coll_oy: List<Int>,
     // Sprite component: 0 for none, otherwise the atlas cell index + 1. The
     // atlas itself is an asset the host loads; the World only stores identity.
     spr: List<Int>,
@@ -142,6 +147,8 @@ fn world_carry(
         coll_bounce: coll_bounce,
         coll_hw: world.coll_hw,
         coll_hh: world.coll_hh,
+        coll_ox: world.coll_ox,
+        coll_oy: world.coll_oy,
         spr: spr,
         mat: world.mat,
         mesh: world.mesh,
@@ -183,6 +190,8 @@ fn world_new(gravity: Int) -> World {
         coll_bounce: empty_i,
         coll_hw: empty_i,
         coll_hh: empty_i,
+        coll_ox: empty_i,
+        coll_oy: empty_i,
         spr: empty_i,
         mat: empty_i,
         mesh: empty_s,
@@ -238,6 +247,8 @@ fn world_grow(world: World) -> World {
     var coll_bounce = world.coll_bounce
     var coll_hw = world.coll_hw
     var coll_hh = world.coll_hh
+    var coll_ox = world.coll_ox
+    var coll_oy = world.coll_oy
     var spr = world.spr
     var mat = world.mat
     var mesh = world.mesh
@@ -266,6 +277,8 @@ fn world_grow(world: World) -> World {
         coll_bounce.push(0)
         coll_hw.push(0)
         coll_hh.push(0)
+        coll_ox.push(0)
+        coll_oy.push(0)
         spr.push(0)
         mat.push(0)
         mesh.push("")
@@ -275,7 +288,7 @@ fn world_grow(world: World) -> World {
         prev_z.push(0)
     }
     let grown = world_carry(world, world.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, cams, cam_fov, coll, coll_bounce, spr, uid, prev_x, prev_y, prev_z)
-    return world_with_box(world_with_components(grown, mat, mesh), coll_hw, coll_hh)
+    return world_with_box(world_with_components(grown, mat, mesh), coll_hw, coll_hh, coll_ox, coll_oy)
 }
 
 fn world_spawn(world: World, tag: Int) -> WorldSpawned {
@@ -329,6 +342,8 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
     var coll_bounce = work.coll_bounce
     var coll_hw = work.coll_hw
     var coll_hh = work.coll_hh
+    var coll_ox = work.coll_ox
+    var coll_oy = work.coll_oy
     var spr = work.spr
     var uid = work.uid
     var prev_x = work.prev_x
@@ -354,6 +369,8 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
     coll_bounce[index] = 0
     coll_hw[index] = 0
     coll_hh[index] = 0
+    coll_ox[index] = 0
+    coll_oy[index] = 0
     spr[index] = 0
     uid[index] = uuid_new(work.uid_seed, index * 1000000 + spawned.id.generation)
     prev_x[index] = 0
@@ -367,7 +384,7 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
     mats[index] = 0
     meshes[index] = ""
     return WorldSpawned {
-        world: world_with_box(world_with_components(fresh, mats, meshes), coll_hw, coll_hh),
+        world: world_with_box(world_with_components(fresh, mats, meshes), coll_hw, coll_hh, coll_ox, coll_oy),
         id: spawned.id,
     }
 }
@@ -399,6 +416,8 @@ fn world_with_components(world: World, mat: List<Int>, mesh: List<String>) -> Wo
         coll_bounce: world.coll_bounce,
         coll_hw: world.coll_hw,
         coll_hh: world.coll_hh,
+        coll_ox: world.coll_ox,
+        coll_oy: world.coll_oy,
         spr: world.spr,
         mat: mat,
         mesh: mesh,
@@ -414,10 +433,10 @@ fn world_with_components(world: World, mat: List<Int>, mesh: List<String>) -> Wo
     }
 }
 
-// Rebuilds the World with different mesh-collider extents. Only the collider
-// setters, spawn and grow change these lists; every other mutator carries them
-// through `world_carry` unchanged.
-fn world_with_box(world: World, coll_hw: List<Int>, coll_hh: List<Int>) -> World {
+// Rebuilds the World with different mesh-collider extents and offsets. Only the
+// collider setters, spawn and grow change these lists; every other mutator
+// carries them through `world_carry` unchanged.
+fn world_with_box(world: World, coll_hw: List<Int>, coll_hh: List<Int>, coll_ox: List<Int>, coll_oy: List<Int>) -> World {
     return World {
         pool: world.pool,
         px: world.px,
@@ -440,6 +459,8 @@ fn world_with_box(world: World, coll_hw: List<Int>, coll_hh: List<Int>) -> World
         coll_bounce: world.coll_bounce,
         coll_hw: coll_hw,
         coll_hh: coll_hh,
+        coll_ox: coll_ox,
+        coll_oy: coll_oy,
         spr: world.spr,
         mat: world.mat,
         mesh: world.mesh,
@@ -752,12 +773,14 @@ fn world_coll_bounce(world: World, id: EntityId) -> Int {
 // A plain collider is the entity's half scale. Setting one clears any
 // mesh-fitted box, so the two ways to size a body never mix by accident.
 fn world_set_collider(world: World, id: EntityId, kind: Int, bounce: Int) -> World {
-    return world_set_collider_box(world, id, kind, bounce, 0, 0)
+    return world_set_collider_box(world, id, kind, bounce, 0, 0, 0, 0)
 }
 
 // A collider sized from a model rather than the entity scale: `half_x` and
-// `half_y` are the box the sweep uses, in Q16.16 metres. The Studio computes
-// them from the imported mesh's bounds.
+// `half_y` are the box the sweep uses, in Q16.16 metres, and `offset_x` /
+// `offset_y` place its centre relative to the entity origin, so a model whose
+// geometry is not centred on its origin (a figure standing on Y 0) collides
+// where it is drawn. The Studio computes all four from the mesh's bounds.
 fn world_set_collider_box(
     world: World,
     id: EntityId,
@@ -765,6 +788,8 @@ fn world_set_collider_box(
     bounce: Int,
     half_x: Int,
     half_y: Int,
+    offset_x: Int,
+    offset_y: Int,
 ) -> World {
     let index = pool_index(world.pool, id)
     if index < 0 {
@@ -796,12 +821,16 @@ fn world_set_collider_box(
     var coll_bounce = world.coll_bounce
     var coll_hw = world.coll_hw
     var coll_hh = world.coll_hh
+    var coll_ox = world.coll_ox
+    var coll_oy = world.coll_oy
     coll[index] = clamped
     coll_bounce[index] = resistance
     coll_hw[index] = box_x
     coll_hh[index] = box_y
+    coll_ox[index] = offset_x
+    coll_oy[index] = offset_y
     let carried = world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, coll, coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
-    return world_with_box(carried, coll_hw, coll_hh)
+    return world_with_box(carried, coll_hw, coll_hh, coll_ox, coll_oy)
 }
 
 // The authored mesh box, zero when the collider follows the scale.
@@ -811,6 +840,16 @@ fn world_collider_box(world: World, id: EntityId) -> Vec3 {
         return v3_zero()
     }
     return vec3(world.coll_hw[index], world.coll_hh[index], 0)
+}
+
+// Where the fitted box sits relative to the entity origin, zero when the box is
+// centred on the scale-sized body.
+fn world_collider_offset(world: World, id: EntityId) -> Vec3 {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return v3_zero()
+    }
+    return vec3(world.coll_ox[index], world.coll_oy[index], 0)
 }
 
 // The half extents the sweep actually uses: the fitted box when there is one,
@@ -933,6 +972,8 @@ fn world_set_uid_seed(world: World, seed: Int) -> World {
         coll_bounce: world.coll_bounce,
         coll_hw: world.coll_hw,
         coll_hh: world.coll_hh,
+        coll_ox: world.coll_ox,
+        coll_oy: world.coll_oy,
         spr: world.spr,
         mat: world.mat,
         mesh: world.mesh,
@@ -1004,6 +1045,8 @@ fn world_request_spawn(world: World, tag: Int) -> World {
         coll_bounce: world.coll_bounce,
         coll_hw: world.coll_hw,
         coll_hh: world.coll_hh,
+        coll_ox: world.coll_ox,
+        coll_oy: world.coll_oy,
         spr: world.spr,
         mat: world.mat,
         mesh: world.mesh,
@@ -1047,6 +1090,8 @@ fn world_request_destroy(world: World, id: EntityId) -> World {
         coll_bounce: world.coll_bounce,
         coll_hw: world.coll_hw,
         coll_hh: world.coll_hh,
+        coll_ox: world.coll_ox,
+        coll_oy: world.coll_oy,
         spr: world.spr,
         mat: world.mat,
         mesh: world.mesh,
@@ -1104,6 +1149,8 @@ fn world_flush(world: World) -> World {
         coll_bounce: work.coll_bounce,
         coll_hw: work.coll_hw,
         coll_hh: work.coll_hh,
+        coll_ox: work.coll_ox,
+        coll_oy: work.coll_oy,
         spr: work.spr,
         mat: work.mat,
         mesh: work.mesh,
@@ -1146,7 +1193,7 @@ fn world_tick(world: World, dt: Int) -> World {
             if world.coll[i] != 2 {
                 vy[i] = vy[i] + fx_mul(world.gravity, dt)
                 if world.coll[i] == 1 {
-                    let mover = bbox(px[i], py[i], world_half_x(world, i), world_half_y(world, i))
+                    let mover = bbox(px[i] + world.coll_ox[i], py[i] + world.coll_oy[i], world_half_x(world, i), world_half_y(world, i))
                     let dx = fx_mul(vx[i], dt)
                     let dy = fx_mul(vy[i], dt)
                     var best = bbox_miss()
@@ -1154,7 +1201,7 @@ fn world_tick(world: World, dt: Int) -> World {
                     var j = 0
                     while j < world.pool.alive.len() {
                         if world.pool.alive[j] && world.coll[j] == 2 {
-                            let wall = bbox(px[j], py[j], world_half_x(world, j), world_half_y(world, j))
+                            let wall = bbox(px[j] + world.coll_ox[j], py[j] + world.coll_oy[j], world_half_x(world, j), world_half_y(world, j))
                             let when = bbox_sweep(mover, dx, dy, wall)
                             if when < best {
                                 best = when
@@ -1164,10 +1211,10 @@ fn world_tick(world: World, dt: Int) -> World {
                         j = j + 1
                     }
                     if hit >= 0 && best < bbox_miss() {
-                        let wall = bbox(px[hit], py[hit], world_half_x(world, hit), world_half_y(world, hit))
+                        let wall = bbox(px[hit] + world.coll_ox[hit], py[hit] + world.coll_oy[hit], world_half_x(world, hit), world_half_y(world, hit))
                         let bounced = bbox_resolve(mover, dx, dy, wall, world.coll_bounce[i])
-                        px[i] = bounced.x
-                        py[i] = bounced.y
+                        px[i] = bounced.x - world.coll_ox[i]
+                        py[i] = bounced.y - world.coll_oy[i]
                         vx[i] = bounced.vx
                         vy[i] = bounced.vy
                     } else {
@@ -1199,16 +1246,16 @@ fn world_tick(world: World, dt: Int) -> World {
                     if world.coll_bounce[b] < bounce {
                         bounce = world.coll_bounce[b]
                     }
-                    let box_a = bbox(px[a], py[a], world_half_x(world, a), world_half_y(world, a))
-                    let box_b = bbox(px[b], py[b], world_half_x(world, b), world_half_y(world, b))
+                    let box_a = bbox(px[a] + world.coll_ox[a], py[a] + world.coll_oy[a], world_half_x(world, a), world_half_y(world, a))
+                    let box_b = bbox(px[b] + world.coll_ox[b], py[b] + world.coll_oy[b], world_half_x(world, b), world_half_y(world, b))
                     let pair = bbox_pair(box_a, box_b, vx[a], vy[a], vx[b], vy[b], bounce)
                     if pair.hit {
-                        px[a] = pair.ax
-                        py[a] = pair.ay
+                        px[a] = pair.ax - world.coll_ox[a]
+                        py[a] = pair.ay - world.coll_oy[a]
                         vx[a] = pair.avx
                         vy[a] = pair.avy
-                        px[b] = pair.bx
-                        py[b] = pair.by
+                        px[b] = pair.bx - world.coll_ox[b]
+                        py[b] = pair.by - world.coll_oy[b]
                         vx[b] = pair.bvx
                         vy[b] = pair.bvy
                     }
@@ -1242,6 +1289,8 @@ fn world_tick(world: World, dt: Int) -> World {
         coll_bounce: stepped.coll_bounce,
         coll_hw: stepped.coll_hw,
         coll_hh: stepped.coll_hh,
+        coll_ox: stepped.coll_ox,
+        coll_oy: stepped.coll_oy,
         spr: stepped.spr,
         mat: stepped.mat,
         mesh: stepped.mesh,
