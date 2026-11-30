@@ -88,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.24.0"
+echo "$OUT" | grep -q "version=0.25.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -929,6 +929,59 @@ echo "$PREFAB_OPEN" | grep -q "instance=1.00, 1.40, 1.00 scale=3.00, 3.00, 3.00"
 rm -rf scenes
 echo "shell: prefab links and instance overrides survived save and reopen"
 
+# A trigger area is collider kind 3 and the Inspector authors it: press the
+# Collider row's Trigger chip, save, and reopen on the same entity as kind 3.
+TRIGGER_SCENE=target/trigger-scene.nova
+rm -f "$TRIGGER_SCENE"
+TRIGGER_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_SELECT=player NOVA_SCENE_COLLIDER_CLICK=3 NOVA_SCENE_SHOT=target/collider-trigger.png ./target/nova/scene-gui)
+echo "$TRIGGER_OUT"
+echo "$TRIGGER_OUT" | grep -q "collider_kind=3"
+TRIGGER_SAVE=$(NOVA_SCENE_FILE="$TRIGGER_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_SELECT=player NOVA_SCENE_COLLIDER_CLICK=3 NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/collider-trigger-save.png ./target/nova/scene-gui)
+echo "$TRIGGER_SAVE"
+[ -f "$TRIGGER_SCENE" ] || { echo "shell: the trigger scene was not saved" >&2; exit 1; }
+TRIGGER_OPEN=$(NOVA_SCENE_FILE="$TRIGGER_SCENE" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_ENTITY=Player NOVA_SCENE_SHOT=target/collider-trigger-open.png ./target/nova/scene-gui)
+echo "$TRIGGER_OPEN"
+echo "$TRIGGER_OPEN" | grep -q "collider_kind=3"
+echo "shell: the Inspector made a trigger area that survived save and reopen"
+
+# Update Prefabs follows the saved scene beyond transforms: orientation,
+# components (model, material, collider, camera) and the prefab's own scripts
+# refresh, while position, velocity and scale keep per-instance edits.
+rm -rf scenes
+REFRESH_DOC=target/prefab-refresh.nova
+rm -f "$REFRESH_DOC"
+REFRESH_SEED=$(NOVA_SCENE_FILE="$REFRESH_DOC" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_BRANCH=Player NOVA_SCENE_INSTANCE=scenes/Player.nova NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/prefab-refresh-seed.png ./target/nova/scene-gui)
+echo "$REFRESH_SEED"
+echo "$REFRESH_SEED" | grep -q "prefabs=1"
+PREFAB_EDIT=$(NOVA_SCENE_FILE=scenes/Player.nova NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_ENTITY=Player NOVA_SCENE_MATERIAL=4 NOVA_SCENE_COLLIDER_CLICK=3 NOVA_SCENE_ATTACH=Player NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/prefab-refresh-edit.png ./target/nova/scene-gui)
+echo "$PREFAB_EDIT"
+echo "$PREFAB_EDIT" | grep -q "material=5"
+echo "$PREFAB_EDIT" | grep -q "collider_kind=3"
+REFRESH_OUT=$(NOVA_SCENE_FILE="$REFRESH_DOC" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:4,1:4" NOVA_SCENE_SHOT=target/prefab-refresh.png ./target/nova/scene-gui)
+echo "$REFRESH_OUT"
+echo "$REFRESH_OUT" | grep -q "instance=0.00, 1.40, 1.00 scale=0.80, 1.70, 0.80 material=5 collider_kind=3 scripts=1"
+rm -rf scenes
+echo "shell: Update Prefabs refreshed components and scripts, keeping transform overrides"
+
+# The drawer's Prefabs tab lists the document's links, Update All refreshes
+# them and Unlink drops a link without deleting the entities it copied.
+rm -rf scenes
+PANEL_DOC=target/prefab-panel.nova
+rm -f "$PANEL_DOC"
+PANEL_SEED=$(NOVA_SCENE_FILE="$PANEL_DOC" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_BRANCH=Player NOVA_SCENE_INSTANCE=scenes/Player.nova NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/prefab-panel-seed.png ./target/nova/scene-gui)
+echo "$PANEL_SEED"
+echo "$PANEL_SEED" | grep -q "prefabs=1"
+PANEL_OUT=$(NOVA_SCENE_FILE="$PANEL_DOC" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_PREFAB_PANEL=unlink:0 NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/prefab-panel.png ./target/nova/scene-gui)
+echo "$PANEL_OUT"
+echo "$PANEL_OUT" | grep -q "prefabs=0"
+echo "$PANEL_OUT" | grep -q "entities=8"
+if grep -q "^prefab " "$PANEL_DOC"; then echo "shell: unlink left a prefab line in the document" >&2; exit 1; fi
+PANEL_OPEN=$(NOVA_SCENE_FILE="$PANEL_DOC" NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_SHOT=target/prefab-panel-open.png ./target/nova/scene-gui)
+echo "$PANEL_OPEN"
+echo "$PANEL_OPEN" | grep -q "prefabs=0"
+rm -rf scenes
+echo "shell: the Prefabs panel unlinked a link without deleting its entities"
+
 # The object explorer over the viewport lists the scene's objects, and a click
 # selects that row independently of the hierarchy.
 EXPLORER_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_SELECT=player NOVA_SCENE_EXPLORER=1 NOVA_SCENE_SHOT=target/explorer.png ./target/nova/scene-gui)
@@ -1120,4 +1173,4 @@ LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders, contact edges, trigger areas, prefab links and scene-of-anything checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders, contact edges, trigger areas, prefab links, the collider Inspector row, component/script refresh and the Prefabs panel checks passed"

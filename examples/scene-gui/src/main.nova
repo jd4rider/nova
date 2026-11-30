@@ -31,7 +31,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.24.0"
+    return "0.25.0"
 }
 
 fn menu_h() -> Int {
@@ -263,6 +263,58 @@ fn undo_x(p: Panels) -> Int {
 
 fn redo_x(p: Panels) -> Int {
     return inspector_x(p) + right_w(p) - 50
+}
+
+// The Inspector's Collider row: three chips that author collider kind 0 (off),
+// 2 (solid) or 3 (trigger area). They share the Entity card's middle line, so
+// a trigger area is one click from any selected entity.
+fn collider_chip_x(x: Int, kind: Int) -> Int {
+    if kind == 0 {
+        return x + 80
+    }
+    if kind == 3 {
+        return x + 168
+    }
+    return x + 118
+}
+
+fn collider_chip_w(kind: Int) -> Int {
+    if kind == 0 {
+        return 34
+    }
+    if kind == 3 {
+        return 58
+    }
+    return 46
+}
+
+// The drawer tabs are laid out once so the painter and the hit test agree.
+fn drawer_tab_x(index: Int) -> Int {
+    if index == 0 {
+        return 16
+    }
+    if index == 1 {
+        return 92
+    }
+    return 168
+}
+
+// The Prefabs tab's Update All button and one Unlink button per link; the same
+// helpers place the paint and the click target.
+fn prefab_update_x() -> Int {
+    return window_w() - 18 - 96
+}
+
+fn prefab_update_y(p: Panels) -> Int {
+    return drawer_y(p) + 42
+}
+
+fn prefab_panel_row_y(p: Panels, index: Int) -> Int {
+    return drawer_y(p) + 74 + index * 26
+}
+
+fn prefab_unlink_x() -> Int {
+    return window_w() - 18 - 48
 }
 
 // Panel visibility chips live in the menu bar so every panel can be restored
@@ -4494,14 +4546,18 @@ fn prefab_ref_list(items: List<ScenePrefab>) -> List<PrefabRef> {
 // The live side of a prefab: re-reads each recorded scene and refreshes the
 // transform columns the instance has not touched. An edited column stays put,
 // which is the per-instance override, and the snapshot follows the prefab so
-// the next refresh compares against the new baseline.
+// the next refresh compares against the new baseline. Orientation, components
+// and the prefab's own scripts follow the prefab as a whole.
 fn update_prefab_instances(app: App) -> App {
     if app.scene.prefabs.len() == 0 {
         return app_set_notice(app, "No prefab instances here · right-click an entity > Instance Scene first")
     }
     var world = app.world
     var refs = app.scene.prefabs
+    var slots = app.scene.scripts
     var refreshed = 0
+    var components = 0
+    var scripts_refreshed = 0
     var kept = 0
     var missing = 0
     var r = 0
@@ -4553,8 +4609,57 @@ fn update_prefab_instances(app: App) -> App {
                             kept = kept + 1
                         }
                         // Orientation and the copied components follow the
-                        // prefab as a whole.
+                        // prefab as a whole; only the three groups above keep
+                        // per-instance edits.
                         world = world_set_rotation(world, target, world_rotation(loaded.world, from))
+                        world = world_set_mesh(world, target, world_mesh(loaded.world, from))
+                        world = world_set_material(world, target, world_material(loaded.world, from))
+                        let box = world_collider_box(loaded.world, from)
+                        let offset = world_collider_offset(loaded.world, from)
+                        world = world_set_collider_box(world, target, world_coll_kind(loaded.world, from), world_coll_bounce(loaded.world, from), box.x, box.y, offset.x, offset.y)
+                        if world_has_camera(loaded.world, from) {
+                            world = world_set_camera(world, target, world_camera_fov(loaded.world, from))
+                        } else {
+                            world = world_clear_camera(world, target)
+                        }
+                        components = components + 1
+                        // Scripts the copy got from the prefab keep their
+                        // order and follow its source. Scripts added to the
+                        // copy after import are left alone.
+                        let target_uid = world_uid(world, target)
+                        var copy_at: List<Int> = []
+                        var s = 0
+                        while s < slots.len() {
+                            if slots[s].uid == target_uid {
+                                copy_at.push(s)
+                            }
+                            s = s + 1
+                        }
+                        var copy_script = 0
+                        var j = 0
+                        while j < loaded.scripts.len() {
+                            let source_script = loaded.scripts[j]
+                            if source_script.uid == world_uid(loaded.world, from) {
+                                if copy_script < copy_at.len() {
+                                    var slot = slots[copy_at[copy_script]]
+                                    if slot.source != source_script.source {
+                                        slot.source = source_script.source
+                                        slot.program = script_compile(source_script.source)
+                                        slot.state = script_state_new(slot.program)
+                                        slot.started = false
+                                        slot.note = ""
+                                        slots[copy_at[copy_script]] = slot
+                                        scripts_refreshed = scripts_refreshed + 1
+                                    }
+                                } else {
+                                    let program = script_compile(source_script.source)
+                                    slots.push(ScriptSlot { uid: target_uid, source: source_script.source, program: program, state: script_state_new(program), started: false, timer: 0, note: "", caret: 0, anchor: 0, scroll: 0, mode: 0, pending: "", undo: [], undo_at: 0 })
+                                    scripts_refreshed = scripts_refreshed + 1
+                                }
+                                copy_script = copy_script + 1
+                            }
+                            j = j + 1
+                        }
                         ref.positions = positions
                         ref.velocities = velocities
                         ref.scales = scales
@@ -4568,9 +4673,19 @@ fn update_prefab_instances(app: App) -> App {
     }
     var scene = app.scene
     scene.prefabs = refs
+    scene.scripts = slots
+    if scene.script_at >= slots.len() {
+        scene.script_at = slots.len() - 1
+    }
+    if scene.script_at < 0 {
+        scene.script_at = 0
+    }
     scene.dirty = true
     var next = app_set_scene(app_set_world(app, world), scene)
-    var notice = "Updated prefab instances · ${refreshed} columns refreshed · ${kept} instance edits kept"
+    // A refreshed model path may be new to this document; parse it once so the
+    // viewport draws the component the prefab just authored.
+    next = app_load_scene_models(next)
+    var notice = "Updated prefab instances · ${refreshed} columns refreshed · ${components} component sets · ${scripts_refreshed} scripts · ${kept} instance edits kept"
     if missing > 0 {
         notice = notice + " · ${missing} prefab files missing"
     }
@@ -4594,7 +4709,36 @@ fn prefab_copy_text(app: App) -> String {
     }
     let at = world_position(app.world, target)
     let scale = world_scale(app.world, target)
-    return "${fixed2(at.x)}, ${fixed2(at.y)}, ${fixed2(at.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)}"
+    var scripts = 0
+    var i = 0
+    while i < app.scene.scripts.len() {
+        if app.scene.scripts[i].uid == last.uids[0] {
+            scripts = scripts + 1
+        }
+        i = i + 1
+    }
+    return "${fixed2(at.x)}, ${fixed2(at.y)}, ${fixed2(at.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} material=${world_material(app.world, target)} collider_kind=${world_coll_kind(app.world, target)} scripts=${scripts}"
+}
+
+// The document forgets a link but keeps the entities it copied: unlinking is
+// an editor decision, never a scene edit.
+fn unlink_prefab(app: App, index: Int) -> App {
+    if index < 0 || index >= app.scene.prefabs.len() {
+        return app
+    }
+    let path = app.scene.prefabs[index].path
+    var kept: List<PrefabRef> = []
+    var i = 0
+    while i < app.scene.prefabs.len() {
+        if i != index {
+            kept.push(app.scene.prefabs[i])
+        }
+        i = i + 1
+    }
+    var scene = app.scene
+    scene.prefabs = kept
+    scene.dirty = true
+    return app_set_notice(app_set_scene(app, scene), "Unlinked ${scene_name_from_path(path)} · its entities stay in the scene")
 }
 
 fn prefab_path_text(app: App) -> String {
@@ -4749,7 +4893,10 @@ fn menu_apply(app: App, menu: Int, item: Int) -> App {
         if item == 2 {
             return duplicate_selected(next)
         }
-        return delete_selected(next)
+        if item == 3 {
+            return delete_selected(next)
+        }
+        return update_prefab_instances(next)
     }
     if menu == 2 {
         if item == 0 {
@@ -5821,6 +5968,29 @@ fn app_load_model(app: App, raw_path: String) -> App {
     return app_set_notice(next, "Model ${path} · ${mesh_triangles(mesh)} triangles · Scene units are metres")
 }
 
+// Inspector > Collider: author the collider kind without losing the box a
+// fitted model already has. 0 is no body, 2 a static body, 3 a trigger area
+// (a sensor the sweep ignores and `on area entered`/`exited` report).
+fn app_set_collider_kind(app: App, kind: Int) -> App {
+    if !has_selection(app) {
+        return app_set_notice(app, "Select an entity to change its collider")
+    }
+    let bounce = world_coll_bounce(app.world, app.selected)
+    let box = world_collider_box(app.world, app.selected)
+    let offset = world_collider_offset(app.world, app.selected)
+    let world = world_set_collider_box(app.world, app.selected, kind, bounce, box.x, box.y, offset.x, offset.y)
+    var scene = app.scene
+    scene.dirty = true
+    var note = "Collider off · bodies pass through"
+    if kind == 2 {
+        note = "Solid collider · a static body the sweep resolves"
+    }
+    if kind == 3 {
+        note = "Trigger area · on area entered / exited fire on this entity"
+    }
+    return app_set_notice(app_set_scene(app_set_world(app, world), scene), note)
+}
+
 // Component > Fit Mesh Collider: a static body sized from the imported model's
 // bounds rather than the entity scale, so a prop's body follows the object the
 // author sees. The box is authored data and travels with the scene.
@@ -6507,7 +6677,7 @@ fn menu_item_count(menu: Int) -> Int {
         return 8
     }
     if menu == 1 {
-        return 4
+        return 5
     }
     if menu == 3 {
         return 5
@@ -6565,7 +6735,10 @@ fn menu_item_label(menu: Int, item: Int) -> String {
         if item == 2 {
             return "Duplicate"
         }
-        return "Delete"
+        if item == 3 {
+            return "Delete"
+        }
+        return "Update Prefabs"
     }
     if menu == 2 {
         if item == 0 {
@@ -7556,6 +7729,31 @@ fn active_material(app: App, tag: Int) -> Int {
     return fallback
 }
 
+fn draw_collider_chip(x: Int, y: Int, w: Int, label: String, on: Bool, theme: gui.Theme) {
+    var fill = theme.bg_hard
+    var border = theme.border
+    var colour = theme.faint
+    if on {
+        fill = theme.selection
+        border = theme.border_strong
+        colour = theme.fg_bright
+    }
+    gui.round_rect(x, y + 2, w, 18, 3, fill)
+    gui.stroke(x, y + 2, w, 18, border)
+    gui.text(x + (w - gui.text_width(label, 9)) / 2, y + 6, label, 9, colour)
+}
+
+// Collider kind is authored data, not a view mode: Off writes 0, Solid writes
+// 2 and Trigger writes 3 (a sensor the sweep ignores).
+fn draw_collider_row(app: App, x: Int, y: Int, w: Int, theme: gui.Theme) {
+    let kind = world_coll_kind(app.world, app.selected)
+    gui.text(x + 11, y + 5, "Collider", 10, theme.faint)
+    draw_collider_chip(collider_chip_x(x, 0), y, collider_chip_w(0), "Off", kind == 0, theme)
+    draw_collider_chip(collider_chip_x(x, 2), y, collider_chip_w(2), "Solid", kind == 1 || kind == 2, theme)
+    draw_collider_chip(collider_chip_x(x, 3), y, collider_chip_w(3), "Trigger", kind == 3, theme)
+    gui.line(x + 11, y + 22, x + w - 11, y + 22, theme.border)
+}
+
 fn draw_material_row(app: App, x: Int, y: Int, w: Int, tag: Int, theme: gui.Theme) {
     gui.text(x + 11, y + 6, "Material", 10, theme.faint)
     let current = active_material(app, tag)
@@ -7625,6 +7823,43 @@ fn inspector_material_at(app: App, x: Int, y: Int) -> Int {
     return 0 - 1
 }
 
+fn inspector_collider_at(app: App, x: Int, y: Int) -> Int {
+    if entity_is_none(app.selected) || !world_has(app.world, app.selected) {
+        return 0 - 1
+    }
+    let inner_x = inspector_inner_x(app.panels)
+    let inner_w = inspector_inner_w(app.panels)
+    let row_y = inspector_identity_y() + 54
+    if x < inner_x || x >= inner_x + inner_w || y < row_y + 4 || y >= row_y + 22 {
+        return 0 - 1
+    }
+    if x >= collider_chip_x(inner_x, 0) && x < collider_chip_x(inner_x, 0) + collider_chip_w(0) {
+        return 0
+    }
+    if x >= collider_chip_x(inner_x, 2) && x < collider_chip_x(inner_x, 2) + collider_chip_w(2) {
+        return 2
+    }
+    if x >= collider_chip_x(inner_x, 3) && x < collider_chip_x(inner_x, 3) + collider_chip_w(3) {
+        return 3
+    }
+    return 0 - 1
+}
+
+fn prefab_unlink_at(app: App, x: Int, y: Int) -> Int {
+    if app.drawer != 2 {
+        return 0 - 1
+    }
+    var i = 0
+    while i < app.scene.prefabs.len() && i < 4 {
+        let ry = prefab_panel_row_y(app.panels, i)
+        if x >= prefab_unlink_x() && x < prefab_unlink_x() + 48 && y >= ry - 2 && y < ry + 14 {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
 fn inspector_model_at(app: App, x: Int, y: Int) -> Bool {
     if entity_is_none(app.selected) || !world_has(app.world, app.selected) {
         return false
@@ -7684,7 +7919,7 @@ fn draw_inspector(app: App, theme: gui.Theme) {
     component_card(inner_x, identity_y, inner_w, 102, theme)
     section_title(inner_x, identity_y, inner_w, "Entity", theme)
     field_row(inner_x, identity_y + 30, inner_w, "Tag", "${tag_name(tag)}  (${tag})", theme)
-    field_row(inner_x, identity_y + 54, inner_w, "Handle", "${app.selected.index} : ${app.selected.generation}", theme)
+    draw_collider_row(app, inner_x, identity_y + 54, inner_w, theme)
     draw_material_row(app, inner_x, identity_y + 78, inner_w, tag, theme)
 
     let world_y = inspector_world_y()
@@ -7708,19 +7943,52 @@ fn draw_inspector(app: App, theme: gui.Theme) {
 
 // ---------- drawer ----------
 
+// The Prefabs tab is the document's link list: each Instance Scene call with
+// its path and copy count, an Unlink button per link, and Update All. Unlink
+// drops the link only; the copied entities stay in the scene.
+fn draw_prefab_panel(app: App, y: Int, theme: gui.Theme) {
+    gui.mono(18, y + 44, "Prefab links   ${app.scene.prefabs.len()} scene(s) instanced", 11, theme.fg_bright)
+    let bx = prefab_update_x()
+    let by = prefab_update_y(app.panels)
+    gui.round_rect(bx, by, 96, 22, 4, theme.input)
+    gui.stroke(bx, by, 96, 22, theme.border_strong)
+    gui.text(bx + (96 - gui.text_width("Update All", 10)) / 2, by + 5, "Update All", 10, theme.fg)
+    if app.scene.prefabs.len() == 0 {
+        gui.mono(18, y + 74, "No prefab links · right-click an entity > Instance Scene", 11, theme.faint)
+        return
+    }
+    var i = 0
+    while i < app.scene.prefabs.len() && i < 4 {
+        let ref = app.scene.prefabs[i]
+        let ry = prefab_panel_row_y(app.panels, i)
+        gui.mono(18, ry, scene_name_from_path(ref.path), 11, theme.fg)
+        gui.mono(210, ry, "${ref.uids.len()} copies", 10, theme.muted)
+        gui.mono(300, ry, ref.path, 10, theme.faint)
+        gui.text(prefab_unlink_x(), ry, "Unlink", 10, theme.accent)
+        i = i + 1
+    }
+    if app.scene.prefabs.len() > 4 {
+        gui.mono(18, prefab_panel_row_y(app.panels, 4), "+ ${app.scene.prefabs.len() - 4} more links", 10, theme.faint)
+    }
+}
+
 fn draw_drawer(app: App, theme: gui.Theme) {
     let y = drawer_y(app.panels)
     gui.rect(0, y, window_w(), drawer_h(app.panels), theme.bg_hard)
     gui.line(0, y, window_w(), y, theme.border_strong)
 
-    let project_x = 16
-    let console_x = 92
+    let project_x = drawer_tab_x(0)
+    let console_x = drawer_tab_x(1)
+    let prefabs_x = drawer_tab_x(2)
     gui.text(project_x, y + 10, "Project", 12, if app.drawer == 0 { theme.fg_bright } else { theme.muted })
     gui.text(console_x, y + 10, "Console", 12, if app.drawer == 1 { theme.fg_bright } else { theme.muted })
+    gui.text(prefabs_x, y + 10, "Prefabs", 12, if app.drawer == 2 { theme.fg_bright } else { theme.muted })
     if app.drawer == 0 {
         gui.rect(project_x, y + 29, gui.text_width("Project", 12), 2, theme.accent)
-    } else {
+    } else if app.drawer == 1 {
         gui.rect(console_x, y + 29, gui.text_width("Console", 12), 2, theme.accent)
+    } else {
+        gui.rect(prefabs_x, y + 29, gui.text_width("Prefabs", 12), 2, theme.accent)
     }
     var mode = "edit"
     if app.playing {
@@ -7751,6 +8019,8 @@ fn draw_drawer(app: App, theme: gui.Theme) {
         }
         gui.mono(18, y + 98, shell_line + " · history ${app.history_at}/${app.history.len()}", 11, theme.muted)
         gui.mono(18, y + 116, "[input]    click selects · click a transform row to edit · ⌘Z undo · ⇧⌘Z redo · Space play · S step", 11, theme.faint)
+    } else if app.drawer == 2 {
+        draw_prefab_panel(app, y, theme)
     } else {
         gui.mono(18, y + 44, "Runtime", 11, theme.fg_bright)
         gui.mono(18, y + 64, "  World        Demo Scene        ${world_live_count(app.world)} entities", 11, theme.muted)
@@ -8736,6 +9006,19 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int, cl
         if inspector_model_at(app, x, y) {
             return edit_begin(app, 3)
         }
+        let collider_kind = inspector_collider_at(app, x, y)
+        if collider_kind >= 0 {
+            return app_set_collider_kind(app, collider_kind)
+        }
+        if app.drawer == 2 {
+            if x >= prefab_update_x() && x < prefab_update_x() + 96 && y >= prefab_update_y(app.panels) && y < prefab_update_y(app.panels) + 22 {
+                return update_prefab_instances(app)
+            }
+            let unlink = prefab_unlink_at(app, x, y)
+            if unlink >= 0 {
+                return unlink_prefab(app, unlink)
+            }
+        }
     }
     let field = inspector_field_at(app.panels, x, y)
     if field >= 0 {
@@ -8748,11 +9031,14 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int, cl
         return add_camera_component(app)
     }
     if y >= drawer_y(app.panels) + 4 && y < drawer_y(app.panels) + 30 {
-        if x >= 16 && x < 80 {
+        if x >= drawer_tab_x(0) && x < drawer_tab_x(0) + 64 {
             return app_set_drawer(app, 0)
         }
-        if x >= 92 && x < 172 {
+        if x >= drawer_tab_x(1) && x < drawer_tab_x(1) + 64 {
             return app_set_drawer(app, 1)
+        }
+        if x >= drawer_tab_x(2) && x < drawer_tab_x(2) + 70 {
+            return app_set_drawer(app, 2)
         }
     }
     let shift = (mods / 2) % 2 == 1
@@ -8983,6 +9269,21 @@ fn script_drag_test(app: App, spec: String) -> App {
     return handle_mouse_up(next, x1, y1)
 }
 
+// "update" or "unlink:<index>" opens the Prefabs drawer tab and presses the
+// panel button through the same hit tests a real click uses.
+fn prefab_panel_test(app: App, spec: String) -> App {
+    var next = handle_mouse_down(app, drawer_tab_x(2) + 20, drawer_y(app.panels) + 16)
+    if spec == "update" {
+        return handle_mouse_down(next, prefab_update_x() + 20, prefab_update_y(next.panels) + 10)
+    }
+    let parts = spec.split(":")
+    if parts.len() >= 2 && parts[0] == "unlink" {
+        let index = parse_int(parts[1])
+        return handle_mouse_down(next, prefab_unlink_x() + 10, prefab_panel_row_y(next.panels, index) + 6)
+    }
+    return next
+}
+
 // "col,line" clicks the text area through the real mouse hit test, so a click
 // that lands on the wrong character fails acceptance.
 fn script_click_test(app: App, spec: String) -> App {
@@ -9159,6 +9460,14 @@ fn main() {
             let index = parse_int(material_click)
             app = handle_mouse_down(app, material_swatch_x(inspector_inner_x(app.panels), index) + 10, inspector_identity_y() + 78 + 10)
         }
+        // The Collider row is a real click target too: 0 off, 2 solid, 3
+        // trigger area.
+        let collider_click = gui.env("NOVA_SCENE_COLLIDER_CLICK")
+        if collider_click.len() > 0 {
+            let kind = parse_int(collider_click)
+            let chip_x = collider_chip_x(inspector_inner_x(app.panels), kind)
+            app = handle_mouse_down(app, chip_x + 6, inspector_identity_y() + 60)
+        }
         let contact_mode = parse_int(gui.env("NOVA_SCENE_CONTACT"))
         if contact_mode > 0 {
             app = contact_probe(app, contact_mode)
@@ -9183,6 +9492,10 @@ fn main() {
         }
         if gui.env("NOVA_SCENE_PREFAB_UPDATE") == "1" {
             app = update_prefab_instances(app)
+        }
+        let prefab_panel = gui.env("NOVA_SCENE_PREFAB_PANEL")
+        if prefab_panel.len() > 0 {
+            app = prefab_panel_test(app, prefab_panel)
         }
         let paint_spec = gui.env("NOVA_SCENE_PAINT")
         if paint_spec.len() > 0 {
@@ -9351,7 +9664,7 @@ fn main() {
                 let ball_at = world_position(app.world, ball_entity)
                 ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
             }
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_half=${collider_half_text(app)} collider_offset=${collider_offset_text(app)} contacts=${contacts} areas=${world_area_pairs(app.world).len() / 4} prefab=${prefab_path} instance=${prefab_copy} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} prefabs=${app.scene.prefabs.len()} scene_path=${app.scene.path}")
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_kind=${world_coll_kind(app.world, app.selected)} collider_half=${collider_half_text(app)} collider_offset=${collider_offset_text(app)} contacts=${contacts} areas=${world_area_pairs(app.world).len() / 4} prefab=${prefab_path} instance=${prefab_copy} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} prefabs=${app.scene.prefabs.len()} scene_path=${app.scene.path}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }

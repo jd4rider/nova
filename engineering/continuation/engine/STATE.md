@@ -1,6 +1,6 @@
 # Nova Engine checkpoint
 
-Updated: 2026-11-30 (prefab links)
+Updated: 2026-11-30 (collider row and Prefabs panel)
 Branch: `main`
 Master directive: owner-supplied 2026-11-26; tracked by `ROADMAP.md`.
 Working tree: uncommitted. Unrelated browser/GUI changes were present before
@@ -67,7 +67,11 @@ fire from a trigger volume (collider kind 3) that reports overlaps without
 blocking, sweeping or falling, and the volume's own script runs with `other`
 naming the body); **ENG-04.014 DONE** (a document's Instance Scene links are
 saved as `prefab` lines in `nova-scene 9`, so Update Prefabs works after a
-reopen and an edited transform group stays an override). Studio 0.24.0.
+reopen and an edited transform group stays an override); **ENG-04.015 DONE**
+(the Inspector authors collider kind 0/2/3 with Off/Solid/Trigger chips, the
+
+drawer has a Prefabs tab with Unlink and Update All, and Update Prefabs also
+refreshes orientation, components and the prefab's own scripts). Studio 0.25.0.
 
 ## Verified this session
 
@@ -90,6 +94,7 @@ reopen and an edited transform group stays an override). Studio 0.24.0.
 | Contact edges | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `70 passed, 0 failed` with `contact_edges_fire_once_per_pair`; shell exit 0 with `contacts=0` and `position=30.00, 1.86, 1.00`, where the `on contact begin` counter reached 1, the probe's tick body moved it out and the `on contact end` counter reached 1 |
 | Trigger areas | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `71 passed, 0 failed` with `area_triggers_report_bodies_without_blocking`; shell exit 0 with `areas=0 contacts=0` and `position=20.00, 2.00, 2.00`, where the area's enter counter reached 1, the static runner crossed it, the exit counter reached 1, and the area pair is gone by the capture |
 | Prefab links | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `72 passed, 0 failed` with `prefab_links_survive_a_scene_roundtrip`; shell exit 0 with a save holding `nova-scene 9` and `prefab scenes/Player.nova 1`, `instance=2.00, 1.40, 1.00 scale=3.00, 3.00, 3.00`, then a fresh process reopening it (`prefabs=1`) with the prefab's x moved to 1.00 and reaching `instance=1.00, 1.40, 1.00 scale=3.00, 3.00, 3.00` |
+| Collider row, prefab panel and refresh | `sh examples/scene-gui/tests/shell.sh` | exit 0: a real click on the Inspector's Trigger chip reports `collider_kind=3` and reopens as kind 3; editing a prefab's material, collider and script then Edit > Update Prefabs reaches `instance=0.00, 1.40, 1.00 scale=0.80, 1.70, 0.80 material=5 collider_kind=3 scripts=1`; the Prefabs tab's Unlink saves `prefabs=0` with `entities=8` and no `prefab` line, and a fresh reopen is still `prefabs=0` |
 
 Rows for the Metal lab, soak and codegen are carried from earlier sessions;
 this session did not touch `runtime/metal.m`, `metal.nova` or the physics
@@ -139,7 +144,7 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   rects, bounded editor draw list, offscreen frame and shared BGRA buffer.
 - `examples/metal-lab` — quad, colour cube, lit cube and physics-camera
   acceptances with captures and sampled pixels.
-- `examples/scene-gui` — Studio 0.24.0: Unity-first panels plus a Godot-style
+- `examples/scene-gui` — Studio 0.25.0: Unity-first panels plus a Godot-style
   document strip (scene tabs with dirty dots and close boxes), per-tab World /
   selection / camera / history / scripts, Scene/Game/Script views, a real
   script editor (caret, ⇧ selection, ⌘A, click placement, PageUp/PageDown and
@@ -163,19 +168,21 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   model-space data and the tick scales them by the entity, so a scaled model
   keeps its body fitted to the drawn size. The showcase's player (head, hair, hands,
   backpack, boots), tripod camera and desk lamp are modelled OBJ assets kept as
-  text in `src/models.nova` and mirrored in `assets/models/`.
+  text in `src/models.nova` and mirrored in `assets/models/`. The Inspector's
+  Entity card authors collider kind with Off/Solid/Trigger chips, the drawer's
+  Prefabs tab lists Instance Scene links with Unlink and Update All, and Update
+  Prefabs also refreshes orientation, components and the prefab's own scripts.
 - `examples/engine-lab` — 72-test engine suite; `examples/engine-soak` — 10k
   measured run.
 
 ## Exact next action
 
-1. Give trigger areas an Inspector control (a "make trigger area" collider row)
-   and add tile painting erase/palette, then a 2D menu designer.
-3. Finish 3D asset import (ENG-07.001): triangle-level colliders. The fitted
+1. Add tile painting erase and a tile palette, then a 2D menu designer.
+2. Finish 3D asset import (ENG-07.001): triangle-level colliders. The fitted
    box now offsets to the bounds centre and follows the entity scale.
-4. 2D menu designer (ENG-08.001): panel/label/button component columns, a menu
+3. 2D menu designer (ENG-08.001): panel/label/button component columns, a menu
    scene kind and Game-view pointer routing.
-5. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
+4. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
    should cross the ABI.
 
 ## Limits
@@ -199,10 +206,13 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   document (the `prefab` lines of `nova-scene 9`), so Update Prefabs still
   works after a reopen; it refreshes the position, velocity and scale groups
   that still match the import snapshot, so a group the user edited is the
-  override and survives save and reopen. Only those three groups refresh (not
-  components or scripts), the override unit is a whole group rather than one
-  axis, and a copy whose prefab file has gone is reported but not dropped. A
-  2D menu designer is not implemented. Bindings are
+  override and survives save and reopen. Orientation, components (model,
+  material, collider and camera) and the prefab's own scripts follow the prefab
+  as a whole; extra scripts added to a copy are left alone, and the override
+  unit is a whole transform group rather than one axis. The drawer's Prefabs
+  tab lists the document's links with Update All and one Unlink per link
+  (unlinking forgets the link and keeps the entities); a copy whose prefab file
+  has gone is reported but not dropped. A 2D menu designer is not implemented. Bindings are
   position/velocity/scale plus read-only `time`, `step`, `dt`/`delta` and
   `gravity`; there is no rotation, tag or component write.
 - Tile painting places one 1 m collider tile per click on the 2D grid as an
@@ -252,11 +262,10 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   per-pair filtering beyond the two bodies' boxes (no layers or masks).
 - A trigger area is collider kind 3: `world_area_pairs` reports it against any
   other body, `on area entered`/`on area exited` run on the area's own script
-  with `other` naming the body, and the pair is never a contact. An area does
-  not sweep, resolve, block or fall, so a dynamic body crosses it. There is no
-  Inspector control for kind 3 yet (the surface is the API and the probe),
-  and areas have no layers, masks, stay event or list of bodies currently
-  inside.
+  with `other` naming the body, and the pair is never a contact. An area   does not sweep, resolve, block or fall, so a dynamic body crosses it. The
+  Inspector's Entity card authors kind 0/2/3 with Off/Solid/Trigger chips
+  (keeping a fitted box and its bounce), and areas have no layers, masks, stay
+  event or list of bodies currently inside.
 - One directional light and one texture slot; no shadows, multiple lights,
   smooth normals or material system.
 - The Metal host owns exactly one session; no MSAA, GPU timing, mipmaps or

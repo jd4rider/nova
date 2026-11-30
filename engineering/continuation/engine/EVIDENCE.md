@@ -1593,3 +1593,47 @@ Recorded limits: only the three transform groups refresh (not components,
 scripts or the material/model columns), the override unit is a whole group
 rather than one axis, and provenance is per document with no asset panel that
 lists every prefab a project uses (ENG-04.014 leaves those open).
+
+## Collider row, Prefabs panel and component refresh (2026-11-30)
+
+ENG-04.015. The Inspector's Entity card now carries a Collider row with Off /
+Solid / Trigger chips (`app_set_collider_kind`). A chip writes collider kind 0,
+2 or 3, keeps a fitted model box and its bounce, marks the document dirty and
+reports the meaning of the kind. The drawer gained a Prefabs tab: one row per
+Instance Scene link with its path and copy count, an Unlink button per link and
+an Update All button. Unlink removes the link and never deletes the copied
+entities. Edit > Update Prefabs became a real menu entry, matching the notice
+that had been advertising it while it was only reachable through
+`NOVA_SCENE_PREFAB_UPDATE`.
+
+Update Prefabs now also copies orientation, the authored components (model
+path, material, collider box and camera) and the prefab's own scripts from the
+saved scene. Position, velocity and scale remain the per-instance override
+groups, compared against the import snapshot as before. Scripts are refreshed
+in prefab order: the first N copy scripts follow the prefab, and scripts added
+to the copy after import are kept. The trace reports `collider_kind=` for the
+selection and the newest copy's `material=`, `collider_kind=` and `scripts=`
+after `instance=`.
+
+```
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: prefab links and instance overrides survived save and reopen
+shell: the Inspector made a trigger area that survived save and reopen
+shell: Update Prefabs refreshed components and scripts, keeping transform overrides
+shell: the Prefabs panel unlinked a link without deleting its entities
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| press the Trigger chip on the selected player | `collider_kind=3` |
+| save that scene and reopen it in a fresh process | the Player row is still `collider_kind=3` |
+| instance the player, then edit the prefab's material, collider and script, then Edit > Update Prefabs | `material=5 collider_kind=3 scripts=1` on the copy, position still following the prefab (snapshot) |
+| Prefabs tab > Unlink | `prefabs=0`, `entities=8`, no `prefab ` line in the saved document, still `prefabs=0` after reopen |
+
+Recorded limits: components and scripts follow the prefab as a whole, so there
+is no per-component override (only the three transform groups have one); the
+panel lists at most four links with a "+ N more" line and has no rename,
+replace or per-link refresh; Unlink is not undoable through the editor history;
+and prefab files are still read from the document's working directory.

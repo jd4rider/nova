@@ -482,6 +482,24 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   3.00, 3.00`, then reopens it in a second process with the prefab's x moved to
   1.00: `prefabs=1` and `instance=1.00, 1.40, 1.00 scale=3.00, 3.00, 3.00`
   means the position followed the prefab and the scale override stayed.
+- **ENG-04.015 — Collider row, Prefabs panel and refreshing components.** DONE.
+  The Inspector's Entity card carries a Collider row with Off / Solid / Trigger
+  chips: a chip writes collider kind 0, 2 or 3, keeps a fitted box and its
+  bounce, marks the document dirty and says what the kind does. The drawer
+  gains a Prefabs tab listing each Instance Scene link with its copy count, an
+  Unlink button per link and Update All; Unlink forgets the link and leaves the
+  copied entities in the scene. Edit > Update Prefabs is now a real menu entry
+  (the notice no longer points at a command that was only reachable by env
+  hook). Update Prefabs also refreshes orientation, the copied components
+  (model path, material, collider box and camera) and the prefab's own scripts,
+  while position, velocity and scale keep their per-instance overrides. The
+  trace reports `collider_kind=` and the newest copy's `material=`, `collider`
+  and `scripts=` alongside `instance=`. Acceptance: a real chip press reaches
+  `collider_kind=3` and survives save/reopen; editing a prefab's material,
+  collider and script and then choosing Edit > Update Prefabs gives
+  `material=5 collider_kind=3 scripts=1` on the copy while the transform
+  snapshot still governs position; and a Prefabs-tab Unlink saves a document
+  with no `prefab` line and `prefabs=0` while `entities=8`.
 - **ENG-04.011 — Scenes of anything: open, save and instance any entity.**
   DONE. Every hierarchy row is a scene document: double-clicking it, or
   right-click > Open Scene, opens a tab containing that entity with every
