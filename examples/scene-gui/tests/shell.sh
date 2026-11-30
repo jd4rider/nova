@@ -953,12 +953,15 @@ printf 'version=1\nleft=252\nright=304\ndrawer=196\nhierarchy=1\ninspector=1\ndr
 SHOWCASE_SHOT=target/showcase.png
 SHOWCASE_OUT=$(NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_SHOT="$SHOWCASE_SHOT" ./target/nova/scene-gui)
 echo "$SHOWCASE_OUT"
-echo "$SHOWCASE_OUT" | grep -q "meshes=3 mesh_assets=3 model=builtin:player.obj material=7"
+echo "$SHOWCASE_OUT" | grep -q "meshes=3 mesh_assets=3 model=builtin:player.obj material=0"
 echo "$SHOWCASE_OUT" | grep -q "scene=Blender Showcase"
-# The blue torso of the imported player and the wood crate beside it.
-expect_pixel_in "$SHOWCASE_SHOT" 1360 800 14 40 67 "showcase-player-model"
+# The imported player carries its OBJ part colours with material 0 (auto): the
+# blue shirt and the wood boots come from `usemtl blue` / `usemtl wood` in the
+# model, not from the entity. The crate beside it is the built-in shape.
+expect_pixel_in "$SHOWCASE_SHOT" 1360 740 14 40 67 "showcase-player-shirt"
+expect_pixel_in "$SHOWCASE_SHOT" 1360 890 42 27 13 "showcase-player-boots"
 expect_pixel_in "$SHOWCASE_SHOT" 1560 1010 90 58 27 "showcase-crate-wood"
-echo "shell: the showcase drew three imported OBJ models"
+echo "shell: the showcase drew three imported OBJ models with per-part colours"
 
 # The Inspector material swatches retexture the imported model: the same torso
 # pixel turns red when the red swatch is pressed.
@@ -966,7 +969,9 @@ SHOWCASE_RED=target/showcase-red.png
 RED_OUT=$(NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_MATERIAL_CLICK=4 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_SHOT="$SHOWCASE_RED" ./target/nova/scene-gui)
 echo "$RED_OUT"
 echo "$RED_OUT" | grep -q "material=5"
-expect_pixel_in "$SHOWCASE_RED" 1360 800 58 17 13 "showcase-player-red"
+expect_pixel_in "$SHOWCASE_RED" 1360 740 58 17 13 "showcase-player-red"
+# An authored material overrides every part, boots included.
+expect_pixel_in "$SHOWCASE_RED" 1360 890 58 17 13 "showcase-player-red-boots"
 echo "shell: the Inspector material swatch retextured the model"
 
 # The Model row takes a path, the loader parses it and the scene file keeps the
@@ -983,6 +988,31 @@ MODEL_OPEN=$(NOVA_SCENE_FILE="$MODEL_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT"
 echo "$MODEL_OPEN"
 echo "$MODEL_OPEN" | grep -q "mesh_assets=1 model=assets/models/camera.obj material=4"
 echo "shell: an OBJ path typed into the Model row survived save and reopen"
+
+# A picked file can live under a path with spaces: the scene token stores them
+# as %20, and the loader and the Inspector show the real path again.
+mkdir -p target/models
+cp assets/models/player.obj "target/models/player wide.obj"
+SPACE_SCENE=target/space-scene.nova
+rm -f "$SPACE_SCENE"
+SPACE_OUT=$(NOVA_SCENE_FILE="$SPACE_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_ENTITY=Player NOVA_SCENE_EDIT=model NOVA_SCENE_TEXT="target/models/player wide.obj" NOVA_SCENE_SAVE_AFTER=1 NOVA_SCENE_SHOT=target/space-import.png ./target/nova/scene-gui)
+echo "$SPACE_OUT"
+echo "$SPACE_OUT" | grep -q "model=target/models/player wide.obj"
+grep -q "target/models/player%20wide.obj" "$SPACE_SCENE"
+SPACE_OPEN=$(NOVA_SCENE_FILE="$SPACE_SCENE" NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_MENU="0:4" NOVA_SCENE_SHOT=target/space-open.png ./target/nova/scene-gui)
+echo "$SPACE_OPEN"
+echo "$SPACE_OPEN" | grep -q "mesh_assets=1 model=target/models/player wide.obj"
+echo "shell: a model path with spaces survived save and reopen"
+
+# Assets > Import OBJ… uses the native picker. The probe answers it without a
+# human, and cancel leaves the current model alone.
+PICK_OUT=$(NOVA_GUI_OPEN_PANEL_PROBE=assets/models/lamp.obj NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_MENU="2:4" NOVA_SCENE_SHOT=target/pick-import.png ./target/nova/scene-gui)
+echo "$PICK_OUT"
+echo "$PICK_OUT" | grep -q "mesh_assets=4 model=assets/models/lamp.obj"
+PICK_CANCEL=$(NOVA_GUI_OPEN_PANEL_PROBE=cancel NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_MENU="2:4" NOVA_SCENE_SHOT=target/pick-cancel.png ./target/nova/scene-gui)
+echo "$PICK_CANCEL"
+echo "$PICK_CANCEL" | grep -q "mesh_assets=3 model=builtin:player.obj"
+echo "shell: Assets > Import OBJ used the native picker"
 
 # The showcase's builtin models travel in the binary, so they also survive a
 # save/open cycle without the asset directory.
@@ -1001,4 +1031,4 @@ LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models and scene-of-anything checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours, OBJ picker and scene-of-anything checks passed"

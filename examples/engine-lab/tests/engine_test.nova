@@ -1449,3 +1449,24 @@ fn scene_file_keeps_material_and_model() {
     let mixed = "nova-scene 5\nscene ${uuid_new(33, 33)}\natlas builtin\ngravity 0\nentity 2 0 0 0 65536 0 0 0 65536 65536 65536 0 0 0 0 0 0 0 0 2 - ${world_uid(world, spawned.id)}\n"
     assert(!scene_read(mixed).ok)
 }
+
+@test
+fn mesh_obj_named_groups_pick_material_cells() {
+    // A Blender model names its materials; the eight names that match the host
+    // cells become part colours, and anything else falls back to the entity
+    // material (-1).
+    let text = "o Body\nusemtl Steel\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nusemtl Skin\nv 1 1 0\nf 2 3 4\nusemtl custom\nv 0 2 0\nf 1 3 5\n"
+    let mesh = mesh_parse_obj(text)
+    assert(mesh.ok)
+    same(mesh_triangles(mesh), 3)
+    same(mesh_group(mesh, 0), 0)
+    same(mesh_group(mesh, 1), 0 - 1)
+    same(mesh_group(mesh, 2), 0 - 1)
+    same(mesh_group(mesh, 9), 0 - 1)
+    // Names are matched case-insensitively, and a face before any group keeps
+    // the entity material.
+    let mixed = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nusemtl PALE\nf 1 2 3\n"
+    let named = mesh_parse_obj(mixed)
+    same(mesh_group(named, 0), 0 - 1)
+    same(mesh_group(named, 1), 7)
+}

@@ -576,16 +576,22 @@ draggable/reorderable scene tabs remain later editor work.
   `v/vt/vn` corners, negative indices, decimal/exponent numbers, computed face
   normals, a 4096-triangle cap and all-or-nothing errors; a `mesh` path column
   on `World`; `nova-scene 6` carrying that path next to an authored material
-  cell; and the Studio path — type a path into the Inspector Model row (or
-  Assets > Import Player/Camera/Lamp Model) to draw the model through the
-  host's mesh pass in world space with the entity's material. File > Blender
-  Showcase loads a starter scene whose player, camera and lamp are modelled OBJ
-  files kept in `src/models.nova` and `assets/models/`. Acceptance: engine
-  parser and scene round-trip tests, plus showcase probes, a material-swatch
-  repaint, a typed OBJ path surviving save/reopen and builtin models reloading.
-  Missing: a standalone `nova-mesh 1` cache asset with bounds, `usemtl` groups
-  (models are one material per entity), imported `vn` smooth normals, a native
-  file picker, and mesh colliders.
+  cell; and the Studio path — type a path into the Inspector Model row, press
+  Assets > Import OBJ… for the native `.obj` picker, or use Import
+  Player/Camera/Lamp Model, to draw the model through the host's mesh pass in
+  world space. OBJ `usemtl` names map to the eight host material cells
+  (`steel`, `wood`, `stone`, `gold`, `red`, `green`, `blue`, `pale`,
+  case-insensitive), so one model carries real part colours; an authored
+  entity material overrides every part. Paths with spaces are stored `%20` in
+  the scene token. File > Blender Showcase loads a starter scene whose player
+  (head, hair, hands, backpack, boots), tripod camera and desk lamp are
+  modelled OBJ files kept in `src/models.nova` and `assets/models/`.
+  Acceptance: engine parser/group/scene round-trip tests, showcase probes on
+  shirt and boots, a swatch repaint covering every part, a typed path (with
+  spaces) surviving save/reopen, the picker importing and cancelling through
+  `NOVA_GUI_OPEN_PANEL_PROBE`, and builtin models reloading. Missing: a
+  standalone `nova-mesh 1` cache asset with bounds, imported `vn` smooth
+  normals, and mesh colliders.
 - **ENG-08.001 — Menu designer in the 2D scene.** OPEN. Scope: 2D UI components
   (panel, label, button) as World component columns with rects in Q16.16, a
   `menu` scene kind whose template is a NovaScript menu controller, a designer

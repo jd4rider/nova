@@ -1,49 +1,31 @@
 # Blender 4.2.0 material library
-# units: metres, +Y up, +Z forward
-newmtl Torso
-Kd 0.200000 0.360000 0.620000
+# names match the eight Nova material cells
+newmtl blue
+Kd 0.180000 0.530000 0.870000
 Ns 8
 d 1.0
 illum 2
 
-newmtl Head
-Kd 0.920000 0.720000 0.520000
+newmtl green
+Kd 0.150000 0.680000 0.380000
 Ns 8
 d 1.0
 illum 2
 
-newmtl ArmLeft
-Kd 0.200000 0.360000 0.620000
+newmtl pale
+Kd 0.950000 0.950000 0.950000
 Ns 8
 d 1.0
 illum 2
 
-newmtl ArmRight
-Kd 0.200000 0.360000 0.620000
+newmtl steel
+Kd 0.690000 0.710000 0.720000
 Ns 8
 d 1.0
 illum 2
 
-newmtl LegLeft
-Kd 0.120000 0.160000 0.240000
-Ns 8
-d 1.0
-illum 2
-
-newmtl LegRight
-Kd 0.120000 0.160000 0.240000
-Ns 8
-d 1.0
-illum 2
-
-newmtl FootLeft
-Kd 0.080000 0.080000 0.100000
-Ns 8
-d 1.0
-illum 2
-
-newmtl FootRight
-Kd 0.080000 0.080000 0.100000
+newmtl wood
+Kd 0.550000 0.350000 0.170000
 Ns 8
 d 1.0
 illum 2

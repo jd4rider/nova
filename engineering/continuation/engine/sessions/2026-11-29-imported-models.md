@@ -58,5 +58,37 @@ for OBJ import, a material picker and a Blender-friendly starter scene.
 
 ## Open
 
-- `nova-mesh 1` cache asset with bounds; `usemtl` groups; `vn` smooth normals;
-  a native file picker; mesh colliders; prefab provenance still unsaved.
+- `nova-mesh 1` cache asset with bounds; `vn` smooth normals; mesh colliders;
+  prefab provenance still unsaved.
+
+## Followups (same day)
+
+- **Per-part colours.** `mesh.nova` tracks the last `usemtl` and records a cell
+  per triangle (`mesh_group`), mapping `steel wood stone gold red green blue
+  pale` case-insensitively and leaving other names at -1. `draw_model` samples
+  the group's cell unless the entity has an authored material, which overrides
+  the whole model. The generated OBJ files now name their materials after the
+  cells (`o Torso` + `usemtl blue`), and the showcase entities use auto
+  material 0. Engine test `mesh_obj_named_groups_pick_material_cells`.
+- **Native picker.** `nova_gui_panel(2)` filters `.obj` and a new
+  `NOVA_GUI_OPEN_PANEL_PROBE` answers it without a modal (it is checked before
+  `NSApp`, because the offscreen capture has no app). `gui.pick_model()` wraps
+  it; Assets gains Import OBJ… as item 4 and Clear Model moves to 5.
+  `import_model_dialog` calls the same loader a typed path uses.
+- **Paths with spaces.** `app_load_model` stores the path with spaces as `%20`
+  and decodes for reading, the Inspector row and the summary, so a picked file
+  under `Application Support` works; the typed field accepts spaces again.
+- **Better models.** Player: separate hips/chest/backpack, upper and lower
+  arms, hands, upper/lower legs, boots, neck, head and hair (18 parts, 108
+  triangles). Camera: body, top plate, two-stage lens with hood, handle,
+  record light, viewfinder, dial and a three-leg tripod whose feet sit at the
+  showroom floor (13 parts, 150 triangles, lens down -Z so Game looks through
+  it). Lamp: base, stem, gold joint, angled arm, shade and bulb (6 parts, 126
+  triangles).
+
+## Verification (followups)
+
+- Engine: 63 passed, 0 failed.
+- Studio acceptance: exit 0; the showcase probes are now `1360,740` blue shirt
+  and `1360,890` wood boots (both from `usemtl`), red override covers both, and
+  the new space-path and picker groups pass.

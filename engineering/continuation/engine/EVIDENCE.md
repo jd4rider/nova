@@ -1327,12 +1327,14 @@ no erase or palette.
 
 ```
 $ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test
-62 passed, 0 failed
+63 passed, 0 failed
 
 $ cd examples/scene-gui && sh tests/shell.sh
-shell: the showcase drew three imported OBJ models
+shell: the showcase drew three imported OBJ models with per-part colours
 shell: the Inspector material swatch retextured the model
 shell: an OBJ path typed into the Model row survived save and reopen
+shell: a model path with spaces survived save and reopen
+shell: Assets > Import OBJ used the native picker
 shell: builtin models survived save and reopen
 ... checks passed
 exit 0
@@ -1346,12 +1348,15 @@ exit 0
 | material 3 + `assets/models/player.obj` saved | `nova-scene 6` line `4 assets/models/player.obj`, byte-identical rewrite |
 | version 5 file | loads with material 0 and no model |
 | version 5 header + version 6 columns | rejected |
-| File > Blender Showcase | `meshes=3 mesh_assets=3 model=builtin:player.obj material=7` |
-| showcase player torso / crate | `14,40,67` / `90,58,27` |
-| press material swatch 4 | `material=5`, torso `58,17,13` |
+| File > Blender Showcase | `meshes=3 mesh_assets=3 model=builtin:player.obj material=0` |
+| showcase player shirt / boots / crate | `14,40,67` / `42,27,13` / `90,58,27` (first two from `usemtl`) |
+| press material swatch 4 | `material=5`, shirt and boots `58,17,13` |
 | type `assets/models/camera.obj` in Model + swatch 3, Save, Open | `mesh_assets=1 model=assets/models/camera.obj material=4` |
+| type `target/models/player wide.obj`, Save, Open | scene token `player%20wide.obj`; reopen `model=target/models/player wide.obj` |
+| Assets > Import OBJ with `NOVA_GUI_OPEN_PANEL_PROBE=assets/models/lamp.obj` | `mesh_assets=4 model=assets/models/lamp.obj` |
+| same with probe `cancel` | `mesh_assets=3 model=builtin:player.obj` |
 | save showcase, reopen | `meshes=3 mesh_assets=3` from builtin paths |
 
-Limits recorded in STATE: OBJ positions/faces only (`usemtl`, `vn` ignored),
-one material per entity, 4096-triangle cap, no `nova-mesh 1` asset, typed path
-instead of a file picker, and no mesh collider.
+Limits recorded in STATE: `vn` ignored (flat normals from faces), one material
+per named group, 4096-triangle cap, no `nova-mesh 1` asset, the picker filters
+`.obj`, and no mesh collider.

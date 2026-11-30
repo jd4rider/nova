@@ -50,9 +50,10 @@ handles end in chevrons, rotate mode draws draggable rings); **ENG-04.013 DONE**
 (right-hand object explorer, 2D tile painting, and Update Prefabs refreshing
 untouched columns of instanced scenes); **ENG-07.001 PARTIAL** (Wavefront OBJ
 import: `mesh.nova`, a `mesh` column in `World`, the Metal mesh pass drawing
-world-space triangles with per-vertex material UVs, an Inspector Model row, an
-Assets menu and a Blender showcase scene; no `nova-mesh 1` asset, `usemtl` or
-per-face materials, or arbitrary-polygon colliders); **ENG-11.006 DONE**
+world-space triangles with per-vertex material UVs, `usemtl` groups mapped to
+the eight material cells, an Inspector Model row with a native `.obj` picker,
+an Assets menu and a Blender showcase scene; no `nova-mesh 1` asset or
+arbitrary-polygon colliders); **ENG-11.006 DONE**
 (authored material column and the Inspector swatch picker, `nova-scene 6`).
 Studio 0.17.0.
 
@@ -70,8 +71,8 @@ Studio 0.17.0.
 | Script highlighting, completion, Vim | `sh examples/scene-gui/tests/shell.sh` | exit 0: coloured and plain captures differ; `se` reports `script_suggest=se` and Tab plus `speed = 1` compiles at `script_line=16 script_col=13`; Vim NORMAL reaches `0:0` with `g,g`, `x` deletes `#` (`script_ok=0`, `undo=1/1`), `u` restores (`script_ok=1`, `undo=0/1`), `dd` leaves 16 lines and `i Z Esc` returns to NORMAL |
 | Scenes of anything | `sh examples/scene-gui/tests/shell.sh` | exit 0: double-click and right-click > Open Scene on `Player`/`Crate 1` open `docs=2 active=1` at `scenes/Player.nova` with 1 entity; Save Branch as Scene writes a `nova-scene 5` file with an `entity` line; Instance Scene adds one entity (`entities=8`) through both the env hook and the context-menu hit test |
 | Studio install | `sh examples/scene-gui/install-macos.sh` | `/Applications/Nova Engine Studio.app` 0.17.0, `codesign --verify --strict` clean; the installed binary renders a 2880×1800 capture of the coloured Script view |
-| Imported models | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` | `62 passed, 0 failed`, including quad fan-triangulation, `v/vt/vn` corners, negative indices, decimal/exponent numbers, whole-file rejection, and material+model round trips through `nova-scene 6` |
-| Blender showcase | `sh examples/scene-gui/tests/shell.sh` | exit 0: `meshes=3 mesh_assets=3 model=builtin:player.obj`, blue torso and wood-crate probes on the showcase capture, a pressed material swatch turning the same torso pixel red (`material=5`), a typed `assets/models/camera.obj` surviving save/reopen (`mesh_assets=1 material=4`), and builtin model paths reloading as `meshes=3` |
+| Imported models | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` | `63 passed, 0 failed`, including quad fan-triangulation, `v/vt/vn` corners, negative indices, decimal/exponent numbers, whole-file rejection, `usemtl` name-to-cell mapping (case-insensitive, unknown names fall back), and material+model round trips through `nova-scene 6` |
+| Blender showcase | `sh examples/scene-gui/tests/shell.sh` | exit 0: `meshes=3 mesh_assets=3 model=builtin:player.obj material=0`, a blue shirt pixel and a wood boot pixel from the OBJ's `usemtl` groups, a wood-crate probe, a pressed material swatch turning shirt and boots red (`material=5`), a typed `assets/models/camera.obj` surviving save/reopen (`mesh_assets=1 material=4`), a `player wide.obj` path stored as `%20` and reopening, the native picker importing `assets/models/lamp.obj` (`mesh_assets=4`) and cancelling without a change, and builtin models reloading as `meshes=3` |
 
 Rows for the Metal lab, soak and codegen are carried from earlier sessions;
 this session did not touch `runtime/metal.m`, `metal.nova` or the physics
@@ -128,9 +129,12 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   workspace, tilemap, sprite atlas, persisted layout, offscreen Metal viewport
   and signed installer. 3D objects can carry an imported OBJ model (Model row
   in the Inspector, Assets menu, or the File > Blender Showcase scene) and an
-  authored material picked from eight Inspector swatches; the showcase's
-  player, camera and lamp are modelled OBJ assets kept as text in
-  `src/models.nova` and mirrored in `assets/models/`.
+  authored material picked from eight Inspector swatches. OBJ `usemtl` names
+  become per-part material cells (auto material 0) and an authored material
+  overrides them; Assets > Import OBJ… uses the native `.obj` picker and model
+  paths with spaces are stored `%20`. The showcase's player (head, hair,
+  hands, backpack, boots), tripod camera and desk lamp are modelled OBJ assets
+  kept as text in `src/models.nova` and mirrored in `assets/models/`.
 - `examples/engine-lab` — 41-test engine suite; `examples/engine-soak` — 10k
   measured run.
 
@@ -140,8 +144,7 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
    then prefab references and overrides on top of Instance Scene, and tile
    painting.
 3. Extend 3D asset import (ENG-07.001): a `nova-mesh 1` cache asset with
-   bounds, OBJ `usemtl` groups mapping to material cells, smooth `vn` normals,
-   and a file picker instead of a typed path.
+   bounds, smooth `vn` normals, and mesh colliders.
 4. 2D menu designer (ENG-08.001): panel/label/button component columns, a menu
    scene kind and Game-view pointer routing.
 5. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
@@ -177,11 +180,14 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
 - The 3D pass samples eight host-built material cells. An entity's authored
   material cell wins, then the older sprite-slot convention, then the tag
   default; there is no material asset or texture assignment. OBJ import reads
-  positions and faces only: `usemtl` and `vn` are ignored, so an imported model
-  is one material per entity and is flat-shaded from computed face normals.
-  Models are capped at 4096 triangles and cannot be authored as a standalone
-  `nova-mesh 1` asset. Player, camera and light still compose boxes at draw
-  time when they carry no model. The Script view's pills do not scroll when a
+  positions, faces and `usemtl` group names: the eight standard names select
+  material cells and any other name uses the entity material, but `vn` is
+  ignored, so imported models are flat-shaded from computed face normals, and
+  there is one material per named group rather than per Blender material
+  definition. Models are capped at 4096 triangles and cannot be authored as a
+  standalone `nova-mesh 1` asset. Paths travel as one scene token (spaces as
+  `%20`) and the picker filters `.obj`. Player, camera and light still compose
+  boxes at draw time when they carry no model. The Script view's pills do not scroll when a
   scene has more scripts than fit the header.
 - The script editor has no save-as-asset and no horizontal scrolling for very
   long lines. Scripts run only while Play is on; there is no per-script enable

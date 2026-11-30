@@ -957,6 +957,13 @@ fn pick_file() -> String {
     return nova_gui_panel(0)
 }
 
+// Native picker limited to `.obj` files, for the 3D importer. Returns "" on
+// cancel. NOVA_GUI_OPEN_PANEL_PROBE answers it without a human (a path, or
+// "cancel").
+fn pick_model() -> String {
+    return nova_gui_panel(2)
+}
+
 fn pick_folder() -> String {
     return nova_gui_panel(1)
 }

@@ -27,7 +27,9 @@
 //
 // Version 6 adds the authored material cell and the imported model path. A
 // model path is written as one token (`-` means none), so it may not contain
-// spaces; the host owns the file and resolves it, the World only carries it.
+// spaces; Studio stores a picked path with its spaces as `%20` and decodes
+// them at the file system. The host owns the file and resolves it, the World
+// only carries the token.
 //
 // Version 5 adds NovaScript blocks: `script <entity uid> begin`, the raw
 // script lines exactly as authored, then `script end`. The text is not escaped

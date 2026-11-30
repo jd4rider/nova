@@ -3388,13 +3388,32 @@ void nova_gui_clipboard_set(nova_str text) {
 
 nova_str nova_gui_panel(int64_t mode) {
     @autoreleasepool {
+        /* Tests, scripted import and the offscreen capture run cannot answer a
+         * modal panel. The probe answers it directly: a path is returned as if
+         * chosen, "cancel" returns the cancel result, and the real panel never
+         * opens. It is checked before NSApp because capture has no app. */
+        const char *probe = getenv("NOVA_GUI_OPEN_PANEL_PROBE");
+        if (probe && probe[0]) {
+            if (strcmp(probe, "cancel") == 0) return nova_gui_empty();
+            size_t len = strlen(probe);
+            char *copy = (char *)malloc(len + 1);
+            if (!copy) return nova_gui_empty();
+            memcpy(copy, probe, len + 1);
+            nova_str picked = {copy, (int64_t)len};
+            return picked;
+        }
         if (!NSApp) return nova_gui_empty();
         NSOpenPanel *panel = [NSOpenPanel openPanel];
-        [panel setCanChooseFiles:mode == 0];
+        [panel setCanChooseFiles:mode == 0 || mode == 2];
         [panel setCanChooseDirectories:mode == 1];
         [panel setAllowsMultipleSelection:NO];
         [panel setCanCreateDirectories:YES];
-        [panel setTitle:(mode == 1 ? @"Open Folder" : @"Open File")];
+        if (mode == 2) {
+            [panel setAllowedFileTypes:@[@"obj"]];
+            [panel setTitle:@"Import OBJ Model"];
+        } else {
+            [panel setTitle:(mode == 1 ? @"Open Folder" : @"Open File")];
+        }
         /* A borderless Nova window can leave the app inactive, and an inactive
          * app's modal panel never comes forward: activate first. */
         [NSApp activateIgnoringOtherApps:YES];

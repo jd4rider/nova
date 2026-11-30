@@ -1,25 +1,19 @@
 # Blender 4.2.0 material library
-# units: metres, +Y up, +Z forward
-newmtl Base
-Kd 0.340000 0.350000 0.370000
+# names match the eight Nova material cells
+newmtl gold
+Kd 0.830000 0.690000 0.220000
 Ns 8
 d 1.0
 illum 2
 
-newmtl Stem
-Kd 0.580000 0.590000 0.610000
+newmtl pale
+Kd 0.950000 0.950000 0.950000
 Ns 8
 d 1.0
 illum 2
 
-newmtl Shade
-Kd 0.940000 0.920000 0.840000
-Ns 8
-d 1.0
-illum 2
-
-newmtl Bulb
-Kd 1.000000 0.860000 0.360000
+newmtl steel
+Kd 0.690000 0.710000 0.720000
 Ns 8
 d 1.0
 illum 2
