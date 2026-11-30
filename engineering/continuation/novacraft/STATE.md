@@ -1,26 +1,44 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-30 (per-vertex smooth light and ambient occlusion; mesher 3x faster)
+Updated: 2026-11-30 (survival loop: hunger drain, apples, starvation, respawn)
 Branch: `main`
-Working tree: sessions 2–6 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
-`a46cc00` and `f28e67c`; session 7 is committed directly on top of `f28e67c`
-(see `git log -1 -- libraries/nova-voxel/src/mesh.nova`). Nothing NovaCraft is
-left uncommitted (`games/novacraft/dist/` is build output). Unrelated website,
-browser, engine and supabase changes were present before this work and were not
-touched.
+Working tree: sessions 2–7 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
+`a46cc00`, `f28e67c` and `0dd6c59`; session 8 is committed directly on top of
+`68ff815` (see `git log -1 -- libraries/nova-voxel/src/survival.nova`). Nothing
+NovaCraft is left uncommitted (`games/novacraft/dist/` is build output).
+Unrelated website, browser, engine and supabase changes were present before
+this work and were not touched.
 
-Active milestone: **NC-04 streaming** (eviction added) and **NC-08 lighting**
-(sky occlusion, a block-light flood fill, per-vertex interpolation and ambient
-occlusion), with NC-01 menus and NC-11 inventory done.
+Active milestone: **NC-12 survival** (hunger drain, food, death and respawn),
+with NC-04 streaming and NC-08 lighting (sky occlusion, block-light flood fill,
+per-vertex interpolation and ambient occlusion) already working.
 Status: NC-00, NC-01 (menus, capture, fullscreen, settings), NC-02, NC-03,
 NC-04 (generate/mesh/evict, scripted walk), NC-05 (step-up, swimming,
 shore-safe spawn),
 NC-06 (mine/place, hold-to-mine), NC-10, NC-11 (inventory, crafting list,
-creative palette) are working; NC-08 is PARTIAL (sky occlusion, torches with
-falloff interpolated per vertex, ambient occlusion; no fog and no sideways sky
-propagation); NC-07 (Blender) is READY and unstarted.
+creative palette) and NC-12.01.01 (hunger/food/respawn) are working; NC-12 is
+PARTIAL (no creatures, combat, drowning or farming); NC-08 is PARTIAL (sky
+occlusion, torches with falloff interpolated per vertex, ambient occlusion; no
+fog and no sideways sky propagation); NC-07 (Blender) is READY and unstarted.
 
-## Verified this session (7)
+## Verified this session (8)
+
+| Check | Command (from `games/novacraft`) | Result |
+|---|---|---|
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `40 passed, 0 failed` (7 new survival tests) |
+| Hunger drain | `hunger_drains_slower_at_rest_than_sprinting` | 120 s of 50 ms steps: rest 100 → 98, sprint 100 → 85; mining effort is the highest |
+| Starvation | `an_empty_hunger_bar_costs_health` | 12 s at hunger 0 costs 3 health (1 per 4 s) |
+| Regeneration | `a_fed_player_heals_slowly` | 20 s at hunger 90 heals 4 (1 per 5 s), hunger stays ≥ 90 |
+| Food | `eating_an_apple_restores_hunger_and_uses_one` | apple +25 hunger, count 2 → 1; a full player refuses and keeps it |
+| Respawning | `a_respawned_player_is_whole_and_on_land` | full bars, feet at y=41 on the flat store, no box overlap, grounded after 40 ticks |
+| Renewable food | `leaves_drop_an_apple_sometimes` | coordinate-hashed leaf drops one apple; the neighbouring leaf drops none |
+| Items cannot build | `a_food_item_cannot_be_placed` | right click with an apple changes nothing and keeps the stack |
+| Play capture | `NOVACRAFT_CAPTURE=/tmp/nc-survival.png NOVACRAFT_WORLD=/tmp/nc-survival.world` | `ready chunks=25 vertices=457290`; health/hunger bars full, apple x2 in hotbar slot 8 with a red icon |
+| Death screen | `NOVACRAFT_CAPTURE=/tmp/nc-dead.png NOVACRAFT_CAPTURE_SCREEN=dead …` | `screen=dead saved=true`; inspected: red overlay, "You died", subtitle and a legible Respawn button |
+| Build | `../../examples/nova-tool/target/nova/nova-tool build` | `built target/nova/novacraft` (0.3.6) |
+| Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.3.6)`, 60-frame run quit cleanly |
+
+## Verified in session 7
 
 | Check | Command (from `games/novacraft`) | Result |
 |---|---|---|
@@ -79,6 +97,11 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 - `libraries/nova-voxel/src/mesh.nova` (`mesh_vertex_shade`, `mesh_ao_shade`,
   `mesh_sky_grid`/`mesh_surface_at`, `mesh_block_at`, `mesh_cell_light`)
+- `libraries/nova-voxel/src/survival.nova` (new: hunger/effort, starvation,
+  regeneration, eating, respawn), `voxel.nova` (`item_apple`, `block_food`,
+  `block_item`), `interaction.nova` (leaf drops, items cannot be placed),
+  `player.nova` (`player_with_vitals`, `player_restore`), `world.nova`
+  (`world_spawn_search` shared by spawn and respawn, starter apples)
 
 - `libraries/nova-voxel/src/{voxel,noise,worldgen,mesh,player,world,png}.nova`
 - `libraries/nova-render/src/metal.nova` (mesh arena, sky, texture FFI)
@@ -101,9 +124,10 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 1. NC-08.02.01: the clear colour already follows the time of day; the distance
    fade needs fragment-shader source, so record the exception and get approval
    before touching `runtime/metal.m`'s shader string.
-2. NC-07: author `hand_arm_right.blend` plus one rigged creature in Blender,
+2. NC-12.02.01: damage sources beside hunger — cactus contact, lava, drowning —
+   and a respawn that keeps the run's inventory.
+3. NC-07: author `hand_arm_right.blend` plus one rigged creature in Blender,
    export GLB, and add the `nova-mesh 1` reader and Metal mesh draw.
-3. NC-12: hunger drain, food items, respawn on death.
 
 ## Known limits
 
@@ -127,3 +151,8 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 - Movement is stepped at 20 Hz and drawn at the display rate through
   interpolation; a frame that generates and uploads a chunk can still cost
   ~30 ms, which reads as a short slowdown, not a positional jump.
+- Survival: one food item (apple, +25 hunger) from leaf drops and the starter
+  kit; hunger drains at 1 point a minute at rest and 8 a minute sprinting, so a
+  run is long. Starvation costs 1 health per 4 s and feeding heals 1 per 5 s
+  above 70 hunger. There are no other damage sources yet (cactus, lava, water)
+  and no item drops on death. Creative mode skips the survival tick.

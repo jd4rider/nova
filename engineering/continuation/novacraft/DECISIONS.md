@@ -108,4 +108,16 @@
   further along the in-plane axes, so [-1, 16] is the whole range. Nine chunks
   went from 617–666 ms to 190–196 ms for identical geometry, and the first
   play-ready frame fell from 3039 ms to 753 ms.
+- **D24 — Hunger is effort-based; food is an item id.** `survival_tick` drains
+  0.017/0.05/0.133/0.167 hunger points per second for rest/walk/sprint/mine. The
+  fractional part is kept as `effort × milliseconds` (one point costs 1,000,000)
+  because a 50 ms step of the resting rate rounds to zero in any smaller unit.
+  At zero hunger 1 health is lost every 4 s; at 70+ hunger 1 health is regained
+  every 5 s. Items share the block id space (`item_apple() == 30`,
+  `block_food` 25) so the inventory and save format needed no second table,
+  and `block_item` refuses placement. Leaves drop an apple when
+  `floor_mod(x*31 + y*17 + z*13, 3) == 0`: a coordinate hash, so the same leaf
+  always answers the same and a test can name one. Death opens a screen rather
+  than leaving a corpse save, and respawn calls `world_spawn_search`, the same
+  search a new world uses, so both agree on where the world starts.
 

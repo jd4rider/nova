@@ -317,6 +317,29 @@ fn atlas_pixel(tile: Int, x: Int, y: Int) -> Int {
         }
         return rgb(44, 78, 40)
     }
+    if tile == 36 {
+        // Apple: round red body, a dark crease, a brown stem and a leaf. Never
+        // sampled by a world face (items are not placeable); it is here so the
+        // item has the same atlas provenance as every block.
+        if y <= 2 && x >= 7 && x <= 8 {
+            return rgb(102, 70, 42)
+        }
+        if y >= 1 && y <= 4 && x >= 9 && x <= 13 {
+            return pick(rgb(92, 158, 66), rgb(74, 134, 54), tile, x, y, 20)
+        }
+        let cx = x - 8
+        let cy = y - 9
+        if cy > 0 - 7 && cx * cx + cy * cy < 34 {
+            if x <= 5 && y <= 9 {
+                return rgb(232, 96, 92)
+            }
+            if x >= 10 || y >= 12 {
+                return rgb(148, 32, 42)
+            }
+            return rgb(196, 50, 56)
+        }
+        return rgb(24, 24, 28)
+    }
     // Unused cells are a magenta checker so a wrong tile index is visible.
     if (x / 4 + y / 4) % 2 == 0 {
         return rgb(236, 74, 210)

@@ -47,7 +47,7 @@ fn place_block(world: GameWorld, p: Player, inv: Inventory, creative: Bool) -> A
         return action_none(world, inv, p)
     }
     let id = inv_selected_id(inv)
-    if id == 0 || (!creative && inv_count(inv, id) < 1) {
+    if id == 0 || block_item(id) || (!creative && inv_count(inv, id) < 1) {
         return action_none(world, inv, p)
     }
     if !block_replaceable(world_block(world, tx, ty, tz)) {
@@ -77,7 +77,15 @@ fn break_block(world: GameWorld, p: Player, inv: Inventory, hit: RayHit, creativ
     }
     let next = world_set_block(world, hit.x, hit.y, hit.z, block_air())
     var next_inv = inv
-    let drop = block_drop(hit.block)
+    var drop = block_drop(hit.block)
+    // Leaves are the renewable food source: one in three drops an apple. The
+    // hash is over the block's own coordinates, so the same leaf always gives
+    // the same answer and a test can name one.
+    if drop == 0 && hit.block == block_leaves() {
+        if vox_floor_mod(hit.x * 31 + hit.y * 17 + hit.z * 13, 3) == 0 {
+            drop = item_apple()
+        }
+    }
     if !creative && drop > 0 {
         next_inv = inv_add(inv, drop, 1)
     }

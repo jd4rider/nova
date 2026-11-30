@@ -1,0 +1,155 @@
+// NovaCraft survival loop: hunger drain by activity, starvation and
+// regeneration, eating, and respawn.
+//
+// Everything here is a pure function over Player/Inventory/Store, so tests run
+// the same numbers the app's fixed 20 Hz step runs. Hunger and health are
+// percentages 0..100, the bars the HUD already draws.
+//
+// Effort is thousandths of a hunger point per second: 17 is roughly one point
+// a minute at rest, 133 is eight a minute sprinting.
+
+import "voxel.nova"
+import "world.nova"
+import "player.nova"
+
+fn survival_idle_effort() -> Int { return 17 }
+fn survival_walk_effort() -> Int { return 50 }
+fn survival_sprint_effort() -> Int { return 133 }
+fn survival_mine_effort() -> Int { return 167 }
+
+// Mining outranks sprinting, sprinting outranks walking. Standing still is the
+// slowest drain, so a player reading the screen does not starve mid-session.
+fn survival_effort(moving: Bool, sprinting: Bool, mining: Bool) -> Int {
+    if mining {
+        return survival_mine_effort()
+    }
+    if sprinting {
+        return survival_sprint_effort()
+    }
+    if moving {
+        return survival_walk_effort()
+    }
+    return survival_idle_effort()
+}
+
+// Fractional hunger plus the two timers that are slower than one step.
+struct SurvivalState {
+    // effort * milliseconds not yet spent. One hunger point costs 1,000,000,
+    // so a 50 ms step keeps its fraction instead of rounding down to zero.
+    hunger_units: Int,
+    // Milliseconds at zero hunger since the last starvation damage.
+    starve_ms: Int,
+    // Milliseconds above the regeneration threshold since the last heal.
+    regen_ms: Int,
+}
+
+fn survival_new() -> SurvivalState {
+    return SurvivalState { hunger_units: 0, starve_ms: 0, regen_ms: 0 }
+}
+
+fn survival_point_units() -> Int { return 1000000 }
+
+struct SurvivalTick {
+    player: Player,
+    state: SurvivalState,
+}
+
+fn survival_starve_interval_ms() -> Int { return 4000 }
+fn survival_regen_interval_ms() -> Int { return 5000 }
+fn survival_regen_hunger() -> Int { return 70 }
+
+fn survival_tick(p: Player, state: SurvivalState, effort: Int, dt_ms: Int) -> SurvivalTick {
+    var hunger = p.hunger
+    var units = state.hunger_units + effort * dt_ms
+    while units >= survival_point_units() && hunger > 0 {
+        hunger = hunger - 1
+        units = units - survival_point_units()
+    }
+    if hunger <= 0 {
+        hunger = 0
+        // Nothing accumulates at zero; the starvation clock takes over.
+        if units > survival_point_units() - 1 {
+            units = survival_point_units() - 1
+        }
+    }
+
+    var health = p.health
+    var starve = state.starve_ms
+    var regen = state.regen_ms
+    if hunger <= 0 && health > 0 {
+        starve = starve + dt_ms
+        while starve >= survival_starve_interval_ms() && health > 0 {
+            health = health - 1
+            starve = starve - survival_starve_interval_ms()
+        }
+    } else {
+        starve = 0
+    }
+    if hunger >= survival_regen_hunger() && health > 0 && health < 100 {
+        regen = regen + dt_ms
+        while regen >= survival_regen_interval_ms() && health < 100 {
+            health = health + 1
+            regen = regen - survival_regen_interval_ms()
+        }
+    } else {
+        regen = 0
+    }
+
+    return SurvivalTick {
+        player: player_with_vitals(p, health, hunger),
+        state: SurvivalState { hunger_units: units, starve_ms: starve, regen_ms: regen },
+    }
+}
+
+struct EatResult {
+    player: Player,
+    inventory: Inventory,
+    ate: Bool,
+}
+
+fn survival_eat_slot(p: Player, inv: Inventory, slot: Int) -> EatResult {
+    if slot < 0 || slot >= inv.slots.len() {
+        return EatResult { player: p, inventory: inv, ate: false }
+    }
+    let stack = inv.slots[slot]
+    let food = block_food(stack.id)
+    if food <= 0 || stack.count <= 0 || p.hunger >= 100 {
+        return EatResult { player: p, inventory: inv, ate: false }
+    }
+    var hunger = p.hunger + food
+    if hunger > 100 {
+        hunger = 100
+    }
+    return EatResult {
+        player: player_with_vitals(p, p.health, hunger),
+        inventory: inv_remove_at(inv, slot, 1),
+        ate: true,
+    }
+}
+
+// The selected stack eats first; otherwise the first food anywhere in the bag.
+// A full player never spends food by accident.
+fn survival_eat(p: Player, inv: Inventory) -> EatResult {
+    if p.hunger >= 100 {
+        return EatResult { player: p, inventory: inv, ate: false }
+    }
+    let selected = survival_eat_slot(p, inv, inv.selected)
+    if selected.ate {
+        return selected
+    }
+    var slot = 0
+    while slot < inv.slots.len() {
+        if block_food(inv.slots[slot].id) > 0 && inv.slots[slot].count > 0 {
+            return survival_eat_slot(p, inv, slot)
+        }
+        slot = slot + 1
+    }
+    return EatResult { player: p, inventory: inv, ate: false }
+}
+
+// Respawn at the most open land column near the origin, the same rule a new
+// world uses for its first spawn. The caller keeps the inventory.
+fn survival_respawn(store: Store) -> Player {
+    let column = world_spawn_search(store)
+    return player_restore(player_spawn(store, column.x, column.z))
+}

@@ -6,11 +6,27 @@ Format: `ID — scope — status — acceptance — evidence`.
 
 - **NC-07.01.01** Blender hand/creature asset + `nova-mesh 1` import — READY —
   GLB imported and drawn in game.
-- **NC-12.01.01** Hunger drain, food, respawn — READY.
+- **NC-12.02.01** Damage sources and death consequences — READY — cactus, lava
+  and drowning hurt; death drops or keeps items deliberately.
 - **NC-08.01.01** Skylight column pass — READY — a covered cave is dark and an
   open field is bright in a capture.
 - **NC-10.02.01** Interrupted write recovery — READY — kill during save, reopen,
   no partial world, temp file cleaned.
+
+## VERIFIED (session 8)
+
+- **NC-12.01.01** Hunger drain, food and respawn — VERIFIED — hunger drains
+  faster with effort, an apple restores it and is consumed, zero hunger costs
+  health, a fed player heals, and death offers a respawn that restores both
+  bars at a safe land column. Acceptance: 120 s of fixed steps leaves rest at
+  98 and sprinting at 85; 12 s at zero hunger costs 3 health; 20 s fed heals 4;
+  eating an apple goes 40 → 65 and 2 → 1; a respawned player has 100/100, feet
+  at y=41 and no box overlap; a leaf drops an apple only where the coordinate
+  hash says so; an apple in hand cannot be placed. Evidence: 40 tests pass,
+  including the seven `survival_test.nova` cases; the play capture shows both
+  bars and the apple stack in slot 8, and the death screen capture shows the
+  overlay and Respawn button. Eating and respawn are driven through the app's
+  own right-click and click paths, which share the tested functions.
 
 ## VERIFIED (session 7)
 

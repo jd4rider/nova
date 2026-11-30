@@ -460,3 +460,69 @@ Sky light is still yes/no per cell (100% open, 46% under a column), averaged
 across four cells rather than propagated sideways, so a cave mouth is lit only
 by its own column test and the torch fill. No shadows, no fog (shader exception
 still unapproved), and AO is a corner effect rather than a shadow.
+
+## NC-12.01.01 — hunger, food and respawn
+
+```
+$ ../../examples/nova-tool/target/nova/nova-tool test
+… hunger_drains_slower_at_rest_than_sprinting ... ok
+… an_empty_hunger_bar_costs_health ... ok
+… a_fed_player_heals_slowly ... ok
+… eating_an_apple_restores_hunger_and_uses_one ... ok
+… a_respawned_player_is_whole_and_on_land ... ok
+… leaves_drop_an_apple_sometimes ... ok
+… a_food_item_cannot_be_placed ... ok
+40 passed, 0 failed
+```
+
+The rates are asserted against the fixed 50 ms step, not a wall clock: 2,400
+steps (120 s) take hunger from 100 to 98 at rest and to 85 sprinting; 240 steps
+at zero hunger take health 100 → 97; 400 steps fed at hunger 90 take health
+40 → 44. Eating an apple at hunger 40 gives 65 and consumes one of two; at
+hunger 100 nothing is consumed. The flat store respawn has feet at y=41, full
+bars and no box overlap, and settles grounded at exactly y=41 after 40 ticks.
+
+Leaf drops come from `floor_mod(x*31 + y*17 + z*13, 3)`: the test searches for a
+qualifying x, breaks that leaf and gets one apple, then breaks the neighbour
+whose hash does not qualify and gets none. A right click with an apple selected
+returns `changed=false` and leaves the stack alone, so food cannot be built.
+
+### Captures
+
+```
+$ NOVACRAFT_CAPTURE=/tmp/nc-survival.png NOVACRAFT_WORLD=/tmp/nc-survival.world ./target/nova/novacraft
+novacraft: ready chunks=25 vertices=457290 world_seed=1059657057
+novacraft: capture=true composited=true frame=0 verts=457290 chunks=25
+novacraft: headless=done seed=1059657057 chunks=25
+```
+
+Inspected: the health and hunger bars are both full at the lower left, and the
+starter kit's apple stack (2) sits in hotbar slot 8 with a red item icon; the
+terrain and the rest of the HUD are unchanged.
+
+```
+$ NOVACRAFT_CAPTURE=/tmp/nc-dead.png NOVACRAFT_CAPTURE_SCREEN=dead NOVACRAFT_WORLD=/tmp/nc-survival.world ./target/nova/novacraft
+novacraft: screen=dead saved=true
+```
+
+Inspected: the world is tinted red behind a centred "You died" title, a
+one-line explanation and a high-contrast Respawn button.
+
+### Install
+
+```
+$ ./install-macos.sh
+installed /Applications/NovaCraft.app (0.3.6)
+$ NOVACRAFT_FRAMES=60 /Applications/NovaCraft.app/Contents/MacOS/NovaCraft
+novacraft: atlas=…/Application Support/NovaCraft/worlds/blocks.png texture=1 light=1 scale=2
+novacraft: loaded world name=World_437 seed=437579 chunks=25
+novacraft: quit saved=true frames=60 ticks=0 seed=437579
+```
+
+### Known limits
+
+Eating and respawning are covered by unit tests and the death screen by a
+rendered capture, but no hand or scripted click has yet eaten an apple or
+pressed Respawn inside a live window; the click handlers call the same tested
+functions. Hunger pacing is deliberately slow (about 12 minutes of sprinting to
+empty), and the only damage source besides starvation is still fall damage.

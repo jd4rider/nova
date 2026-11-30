@@ -9,6 +9,7 @@ import "../../../libraries/nova-voxel/src/mesh.nova"
 import "../../../libraries/nova-voxel/src/player.nova"
 import "../../../libraries/nova-voxel/src/world.nova"
 import "../../../libraries/nova-voxel/src/interaction.nova"
+import "../../../libraries/nova-voxel/src/survival.nova"
 
 // NovaCraft — first-person voxel sandbox, written in Nova.
 //
@@ -26,6 +27,7 @@ fn screen_settings() -> Int { return 2 }
 fn screen_play() -> Int { return 3 }
 fn screen_pause() -> Int { return 4 }
 fn screen_inventory() -> Int { return 5 }
+fn screen_dead() -> Int { return 6 }
 
 // ---------- input helpers ----------
 
@@ -201,6 +203,7 @@ fn block_colour(id: Int) -> Int {
     if id == block_ice() { return gui.rgb(168, 208, 230) }
     if id == block_cactus() { return gui.rgb(74, 140, 70) }
     if id == block_flower() { return gui.rgb(214, 96, 120) }
+    if id == item_apple() { return gui.rgb(196, 54, 58) }
     if id == block_tall_grass() { return gui.rgb(96, 156, 74) }
     if id == block_snowy_grass() { return gui.rgb(214, 226, 224) }
     if id == block_bedrock() { return gui.rgb(52, 52, 58) }
@@ -784,6 +787,11 @@ fn draw_status(player: Player, world: GameWorld, width: Int, height: Int) {
     draw_bar(x, y + 14, player.hunger, 100, gui.rgb(214, 170, 84), 120)
     gui.text(x + 126, y - 2, "health", 10, gui.rgb(238, 232, 220))
     gui.text(x + 126, y + 12, "hunger", 10, gui.rgb(238, 232, 220))
+    if player.hunger <= 0 {
+        gui.text(x + 126, y + 26, "starving", 11, gui.rgb(238, 132, 120))
+    } else if player.health < 30 {
+        gui.text(x + 126, y + 26, "hurt", 11, gui.rgb(238, 132, 120))
+    }
     let minutes = world.time / 20 / 60
     let phase = world.time % 14400
     var clock = "day"
@@ -1035,6 +1043,22 @@ fn draw_pause(width: Int, height: Int, mx: Int, my: Int) {
     gui.text(width / 2 - 120, height / 2 - 140, "PAUSED", 34, gui.rgb(246, 226, 168))
 }
 
+fn dead_button(width: Int, height: Int) -> Rect {
+    return rect_at(width / 2 - 110, height / 2 + 24, 220, 48)
+}
+
+fn draw_dead(width: Int, height: Int, mx: Int, my: Int) {
+    gui.rect_alpha(0, 0, width, height, gui.rgb(86, 12, 16), 180)
+    let title = "You died"
+    let tw = gui.text_width(title, 48)
+    gui.text(width / 2 - tw / 2, height / 2 - 132, title, 48, gui.rgb(246, 226, 168))
+    let line = "Hunger, falls and the dark can end a run."
+    let lw = gui.text_width(line, 14)
+    gui.text(width / 2 - lw / 2, height / 2 - 52, line, 14, gui.rgb(226, 214, 208))
+    let r = dead_button(width, height)
+    draw_button(r, "Respawn", rect_hit(r, mx, my), true, true)
+}
+
 fn inventory_slot(index: Int, width: Int, height: Int) -> Rect {
     let panel_left = width / 2 - 400
     let panel_top = height / 2 - 232
@@ -1144,7 +1168,7 @@ fn draw_inventory(width: Int, height: Int, inv: Inventory, held: Stack, world: G
 fn main() {
     let capture = gui.env("NOVACRAFT_CAPTURE")
     let headless = capture.len() > 0
-    var version = "0.3.5"
+    var version = "0.3.6"
     var settings = settings_load()
     var world = empty_world()
     var player = world.player
@@ -1177,6 +1201,7 @@ fn main() {
     // previous step, both used to interpolate the render camera.
     var sim_accum = 0
     var sim_prev = player
+    var survival = survival_new()
     var last_frame_ms = now_ms()
     var last_space_ms = -1000
     var save_ms = now_ms()
@@ -1315,6 +1340,9 @@ fn main() {
             if shot_screen == "inventory" {
                 gui.rect_alpha(0, 0, metal_w, metal_h, gui.rgb(8, 10, 14), 150)
                 draw_inventory(metal_w, metal_h, inventory, stack_empty(), world, player, true, 900, 500, "")
+            }
+            if shot_screen == "dead" {
+                draw_dead(metal_w, metal_h, 700, 430)
             }
             let saved = gui.save_png(capture)
             println("novacraft: screen=${shot_screen} saved=${saved}")
@@ -1595,8 +1623,17 @@ fn main() {
                                 start_world_path = default_world_path()
                             }
                             start_new_world = false
-                            screen = screen_play()
-                            gui.set_mouse_captured(true)
+                            player = world.player
+                            inventory = world.inventory
+                            if player.health <= 0 {
+                                // A save from the moment of death resumes on
+                                // the death screen instead of a corpse walk.
+                                screen = screen_dead()
+                                gui.set_mouse_captured(false)
+                            } else {
+                                screen = screen_play()
+                                gui.set_mouse_captured(true)
+                            }
                         }
                         if i == 1 {
                             let stamp = now_ms()
@@ -1744,6 +1781,34 @@ fn main() {
                     i = i + 1
                 }
             }
+            if screen == screen_dead() {
+                if rect_hit(dead_button(width, height), click_x, click_y) {
+                    let spawn = world_spawn_search(world.store)
+                    player = survival_respawn(world.store)
+                    world = world_set_player(world, player)
+                    survival = survival_new()
+                    sim_accum = 0
+                    sim_prev = player
+                    println("novacraft: respawn x=${spawn.x} z=${spawn.z}")
+                    reset_arena(handle, atlas)
+                    meshed = []
+                    var guard = 0
+                    while !stream_ready(world, settings.distance) && guard < 16 {
+                        world = stream_generate(world, settings.distance, 8)
+                        guard = guard + 1
+                    }
+                    mesh_chunks = rebuild_meshes(handle, world, settings.distance)
+                    var ci = 0
+                    while ci < world.store.chunks.len() {
+                        let held = world.store.chunks[ci]
+                        meshed.push(vox_chunk_key(held.cx, held.cz))
+                        ci = ci + 1
+                    }
+                    verts = mesh_info(handle, 0)
+                    screen = screen_play()
+                    gui.set_mouse_captured(true)
+                }
+            }
             if screen == screen_inventory() {
                 var i = 0
                 while i < 36 {
@@ -1889,12 +1954,28 @@ fn main() {
             while sim_accum >= sim_step_ms() && stepped < 5 {
                 let previous = player
                 player = player_tick(world.store, player, input, fx_ratio(1, 20), fx(0 - 28))
+                if !creative {
+                    let working = forward != 0 || strafe != 0
+                    let surv = survival_tick(player, survival, survival_effort(working, input.sprint && forward > 0, left_down), sim_step_ms())
+                    player = surv.player
+                    survival = surv.state
+                }
                 sim_prev = previous
                 sim_accum = sim_accum - sim_step_ms()
                 ticks = ticks + 1
                 stepped = stepped + 1
                 world = world_tick_time(world, 1)
                 world = world_set_player(world, player)
+
+                if player.health <= 0 && screen == screen_play() {
+                    screen = screen_dead()
+                    gui.set_mouse_captured(false)
+                    left_down = false
+                    mining_progress = 0
+                    mining_active = false
+                    println("novacraft: died x=${fx_floor_int(player.x)} y=${fx_floor_int(player.y)} z=${fx_floor_int(player.z)} hunger=${player.hunger}")
+                    stepped = 5
+                }
 
                 let hit = target_block(world.store, player)
                 if left_down && hit.hit {
@@ -1933,22 +2014,38 @@ fn main() {
                     // One placement per click, even when a slow frame ran
                     // several simulation steps.
                     right_click = false
-                    let action = place_block(world, player, inventory, creative)
-                    if !action.changed {
-                        let hit2 = target_block(world.store, player)
-                        println("novacraft: place refused id=${inv_selected_id(inventory)} creative=${creative} hit=${hit2.hit} block=${block_name(hit2.block)} n=${hit2.nx},${hit2.ny},${hit2.nz}")
-                    }
-                    if action.changed {
-                        world = action.world
-                        inventory = action.inventory
-                        player = action.player
-                        dirty = true
-                        swing_until = now_ms() + 220
-                        println("novacraft: placed ${action.x},${action.z}")
-                        if !remesh_edit(handle, world, action.x, action.z) {
-                            mesh_chunks = rebuild_meshes(handle, world, settings.distance)
+                    let held_id = inv_selected_id(inventory)
+                    if block_food(held_id) > 0 {
+                        // Food in hand: the same button eats instead of building.
+                        let eaten = survival_eat(player, inventory)
+                        if eaten.ate {
+                            player = eaten.player
+                            inventory = eaten.inventory
+                            world = world_set_player(world, player)
+                            swing_until = now_ms() + 220
+                            message = "ate ${block_name(held_id)}"
+                        } else {
+                            message = "not hungry"
                         }
-                        verts = mesh_info(handle, 0)
+                        message_until = now_ms() + 1600
+                    } else {
+                        let action = place_block(world, player, inventory, creative)
+                        if !action.changed {
+                            let hit2 = target_block(world.store, player)
+                            println("novacraft: place refused id=${inv_selected_id(inventory)} creative=${creative} hit=${hit2.hit} block=${block_name(hit2.block)} n=${hit2.nx},${hit2.ny},${hit2.nz}")
+                        }
+                        if action.changed {
+                            world = action.world
+                            inventory = action.inventory
+                            player = action.player
+                            dirty = true
+                            swing_until = now_ms() + 220
+                            println("novacraft: placed ${action.x},${action.z}")
+                            if !remesh_edit(handle, world, action.x, action.z) {
+                                mesh_chunks = rebuild_meshes(handle, world, settings.distance)
+                            }
+                            verts = mesh_info(handle, 0)
+                        }
                     }
                 }
 
@@ -2075,6 +2172,9 @@ fn main() {
         if screen == screen_pause() {
             draw_pause(width, height, mouse_x, mouse_y)
         }
+        if screen == screen_dead() {
+            draw_dead(width, height, mouse_x, mouse_y)
+        }
         if screen == screen_inventory() {
             // Keep the 3D frame visible behind the panel.
             gui.rect_alpha(0, 0, width, height, gui.rgb(8, 10, 14), 150)
@@ -2100,7 +2200,7 @@ fn main() {
                     gui.text(width / 2 - 70, 96, message, 14, gui.rgb(250, 240, 214))
                 }
                 if frames < 400 {
-                    gui.text(width / 2 - 330, height - 118, "WASD move · mouse look · LMB mine · RMB place · E inventory · Esc pause", 11, gui.rgb(240, 240, 232))
+                    gui.text(width / 2 - 360, height - 118, "WASD move · mouse look · LMB mine · RMB place or eat · E inventory · Esc pause", 11, gui.rgb(240, 240, 232))
                 }
             } else {
                 gui.rect_alpha(0, 0, width, height, gui.rgb(8, 10, 14), 110)

@@ -614,6 +614,68 @@ fn player_overlaps_block(p: Player, bx: Int, by: Int, bz: Int) -> Bool {
     return overlaps_x && overlaps_y && overlaps_z
 }
 
+// Sets health and hunger together, clamped to 0..100. Survival drives both
+// from one place so a starvation tick cannot leave an out-of-range bar.
+fn player_with_vitals(p: Player, health: Int, hunger: Int) -> Player {
+    var hp = health
+    if hp < 0 {
+        hp = 0
+    }
+    if hp > 100 {
+        hp = 100
+    }
+    var food = hunger
+    if food < 0 {
+        food = 0
+    }
+    if food > 100 {
+        food = 100
+    }
+    return Player {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        vx: p.vx,
+        vy: p.vy,
+        vz: p.vz,
+        yaw: p.yaw,
+        pitch: p.pitch,
+        grounded: p.grounded,
+        flying: p.flying,
+        crouching: p.crouching,
+        sprinting: p.sprinting,
+        in_water: p.in_water,
+        health: hp,
+        hunger: food,
+        fall_start: p.fall_start,
+        speed: p.speed,
+    }
+}
+
+// A fresh run after death: full bars, no fall in progress. Position is kept;
+// the caller supplies a spawn.
+fn player_restore(p: Player) -> Player {
+    return Player {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw: p.yaw,
+        pitch: p.pitch,
+        grounded: false,
+        flying: false,
+        crouching: false,
+        sprinting: false,
+        in_water: false,
+        health: 100,
+        hunger: 100,
+        fall_start: 0,
+        speed: 0,
+    }
+}
+
 // Applies fall damage explicitly (creative/flying and peaceful difficulty skip
 // it in the app).
 fn player_damage(p: Player, amount: Int) -> Player {

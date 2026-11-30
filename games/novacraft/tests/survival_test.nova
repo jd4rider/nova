@@ -1,0 +1,220 @@
+import "../../../libraries/nova-voxel/src/voxel.nova"
+import "../../../libraries/nova-voxel/src/world.nova"
+import "../../../libraries/nova-voxel/src/player.nova"
+import "../../../libraries/nova-voxel/src/interaction.nova"
+import "../../../libraries/nova-voxel/src/survival.nova"
+
+// NC-12 acceptance: hunger drains with activity, food restores it, an empty
+// bar costs health, a fed player heals, and death respawns whole.
+
+fn same(actual: Int, expected: Int) {
+    if actual != expected {
+        panic("expected ${expected}, got ${actual}")
+    }
+}
+
+fn is_true(value: Bool) {
+    if !value {
+        panic("expected true")
+    }
+}
+
+fn is_false(value: Bool) {
+    if value {
+        panic("expected false")
+    }
+}
+
+fn flat_store() -> Store {
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, x, 40, z, block_stone())
+            z = z + 1
+        }
+        x = x + 1
+    }
+    var store = store_new()
+    return store_put(store, chunk)
+}
+
+// 120 seconds of 50 ms steps: rest loses two points, sprinting fifteen.
+@test
+fn hunger_drains_slower_at_rest_than_sprinting() {
+    var idle = player_new()
+    var idle_state = survival_new()
+    var sprint = player_new()
+    var sprint_state = survival_new()
+    var i = 0
+    while i < 2400 {
+        let calm = survival_tick(idle, idle_state, survival_effort(false, false, false), 50)
+        idle = calm.player
+        idle_state = calm.state
+        let run = survival_tick(sprint, sprint_state, survival_effort(true, true, false), 50)
+        sprint = run.player
+        sprint_state = run.state
+        i = i + 1
+    }
+    same(idle.hunger, 98)
+    same(sprint.hunger, 85)
+    is_true(sprint.hunger < idle.hunger)
+    // Mining is the most expensive activity, faster than a sprint.
+    is_true(survival_effort(false, false, true) > survival_effort(true, true, false))
+}
+
+@test
+fn an_empty_hunger_bar_costs_health() {
+    var p = player_with_vitals(player_new(), 100, 0)
+    var state = survival_new()
+    var i = 0
+    while i < 240 {
+        let step = survival_tick(p, state, survival_effort(false, false, false), 50)
+        p = step.player
+        state = step.state
+        i = i + 1
+    }
+    // One point per four seconds at zero hunger: twelve seconds is three.
+    same(p.health, 97)
+    same(p.hunger, 0)
+}
+
+@test
+fn a_fed_player_heals_slowly() {
+    var p = player_with_vitals(player_new(), 40, 90)
+    var state = survival_new()
+    var i = 0
+    while i < 400 {
+        let step = survival_tick(p, state, survival_effort(false, false, false), 50)
+        p = step.player
+        state = step.state
+        i = i + 1
+    }
+    // One point per five seconds over twenty seconds.
+    same(p.health, 44)
+    is_true(p.hunger >= 90)
+}
+
+@test
+fn eating_an_apple_restores_hunger_and_uses_one() {
+    same(block_food(item_apple()), 25)
+    is_true(block_item(item_apple()))
+    is_false(block_item(block_stone()))
+    var p = player_with_vitals(player_new(), 80, 40)
+    var inv = inv_new()
+    inv = inv_add(inv, item_apple(), 2)
+    let eaten = survival_eat(p, inv)
+    is_true(eaten.ate)
+    same(eaten.player.hunger, 65)
+    same(inv_count(eaten.inventory, item_apple()), 1)
+    // A full player refuses food instead of wasting it.
+    let full = survival_eat(player_with_vitals(player_new(), 100, 100), eaten.inventory)
+    is_false(full.ate)
+    same(inv_count(full.inventory, item_apple()), 1)
+}
+
+@test
+fn a_respawned_player_is_whole_and_on_land() {
+    let store = flat_store()
+    let revived = survival_respawn(store)
+    same(revived.health, 100)
+    same(revived.hunger, 100)
+    same(fx_floor_int(revived.y), 41)
+    is_false(player_box_hits(store, revived.x, revived.y, revived.z, player_height(revived)))
+    // The feet settle onto the ground once the simulation runs.
+    var p = revived
+    var i = 0
+    while i < 40 {
+        p = player_tick(store, p, player_no_input(), fx_ratio(1, 20), fx(0 - 28))
+        i = i + 1
+    }
+    is_true(p.grounded)
+    same(p.y, fx(41))
+}
+
+// Leaves are the renewable food source: one leaf in three drops an apple, and
+// the answer depends only on the block's coordinates.
+@test
+fn leaves_drop_an_apple_sometimes() {
+    var x = 2
+    while vox_floor_mod(x * 31 + 50 * 17 + 3 * 13, 3) != 0 {
+        x = x + 1
+    }
+    var chunk = chunk_new(0, 0)
+    chunk = chunk_set_block(chunk, x, 50, 3, block_leaves())
+    chunk = chunk_set_block(chunk, x + 1, 50, 3, block_leaves())
+    var store = store_new()
+    store = store_put(store, chunk)
+    let world = GameWorld {
+        name: "leaves",
+        seed: 1,
+        store: store,
+        player: player_new(),
+        inventory: inv_new(),
+        time: 0,
+        mode: 0,
+        generator: 1,
+    }
+    let hit = RayHit {
+        hit: true,
+        x: x,
+        y: 50,
+        z: 3,
+        nx: 0,
+        ny: 1,
+        nz: 0,
+        distance: fx(2),
+        block: block_leaves(),
+    }
+    let lucky = break_block(world, world.player, world.inventory, hit, false)
+    is_true(lucky.changed)
+    same(inv_count(lucky.inventory, item_apple()), 1)
+    let other = RayHit {
+        hit: true,
+        x: x + 1,
+        y: 50,
+        z: 3,
+        nx: 0,
+        ny: 1,
+        nz: 0,
+        distance: fx(2),
+        block: block_leaves(),
+    }
+    let plain = break_block(world, world.player, world.inventory, other, false)
+    same(inv_count(plain.inventory, item_apple()), 0)
+}
+
+@test
+fn a_food_item_cannot_be_placed() {
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, x, 40, z, block_stone())
+            z = z + 1
+        }
+        x = x + 1
+    }
+    var store = store_new()
+    store = store_put(store, chunk)
+    var inv = inv_new()
+    inv = inv_add(inv, item_apple(), 1)
+    let p = player_spawn(store, 8, 8)
+    let world = GameWorld {
+        name: "apple",
+        seed: 1,
+        store: store,
+        player: p,
+        inventory: inv,
+        time: 0,
+        mode: 0,
+        generator: 1,
+    }
+    // Looking straight down at the floor with the apple selected.
+    let looking = player_with_look(player_spawn(store, 8, 8), 0, 0 - 100672)
+    let result = place_block(world, looking, inv, false)
+    is_false(result.changed)
+    same(inv_count(result.inventory, item_apple()), 1)
+}

@@ -18,7 +18,7 @@ BLOCKED, DEFERRED.
 | NC-09 | World generation expansion | PARTIAL | Biomes, caves, ores, trees, plants; no structures, rivers or biome blending |
 | NC-10 | Save/load | PARTIAL | Versioned manifest, atomic temp+rename, edited chunks and inventory round-trip; no interrupted-write test yet |
 | NC-11 | Inventory and crafting | PARTIAL | Stacks, hotbar, pick-up/put logic, recipe table and tests; no crafting UI |
-| NC-12 | Survival loop | TODO | Depends on NC-08, NC-11 |
+| NC-12 | Survival loop | PARTIAL | Hunger drains by effort, apples feed and are renewable from leaves, starvation/regen and death/respawn verified in NC-12.01.01; no other damage sources, creatures, combat or farming |
 | NC-13 | Creatures and combat | TODO | Depends on NC-07, NC-12 |
 | NC-14 | Fluids and farming | TODO | |
 | NC-15 | Creative mode | TODO | Flight exists; palette UI does not |
