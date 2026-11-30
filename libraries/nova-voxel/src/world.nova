@@ -291,6 +291,40 @@ fn world_generator_version(world: GameWorld) -> Int {
     return world.generator % 1000
 }
 
+// A usable spawn column: solid land clear of the waterline, with a 3x3 patch
+// of four open cells above it. Without this check an all-ocean seed placed the
+// player on the seabed, under the waves.
+fn world_spawn_column_ok(store: Store, x: Int, z: Int) -> Bool {
+    let surface = store_surface_y(store, x, z)
+    if surface < vox_sea_level() + 1 {
+        return false
+    }
+    var oz = 0 - 1
+    while oz <= 1 {
+        var ox = 0 - 1
+        while ox <= 1 {
+            let column = store_surface_y(store, x + ox, z + oz)
+            var h = 1
+            while h <= 4 {
+                let above = store_block(store, x + ox, column + h, z + oz)
+                if block_solid(above) || above == block_log() || above == block_leaves() {
+                    return false
+                }
+                h = h + 1
+            }
+            ox = ox + 1
+        }
+        oz = oz + 1
+    }
+    return true
+}
+
+fn world_spawn_score(store: Store, x: Int, z: Int) -> Int {
+    let surface = store_surface_y(store, x, z)
+    let probe = player_with_position(player_new(), fx(x) + 32768, fx(surface + 1), fx(z) + 32768)
+    return world_openness(store, probe)
+}
+
 fn world_new(name: String, seed: Int, preset: Int) -> GameWorld {
     var world = GameWorld {
         name: name,
@@ -324,39 +358,50 @@ fn world_new(name: String, seed: Int, preset: Int) -> GameWorld {
     while scan_x <= 12 {
         var scan_z = 0 - 12
         while scan_z <= 12 {
-            let surface = store_surface_y(world.store, scan_x, scan_z)
-            if surface > vox_sea_level() + 1 && world.store.chunks.len() > 0 {
-                var clear = true
-                var oz = 0 - 1
-                while oz <= 1 {
-                    var ox = 0 - 1
-                    while ox <= 1 {
-                        let column = store_surface_y(world.store, scan_x + ox, scan_z + oz)
-                        var h = 1
-                        while h <= 4 {
-                            let above = store_block(world.store, scan_x + ox, column + h, scan_z + oz)
-                            if block_solid(above) || above == block_log() || above == block_leaves() {
-                                clear = false
-                            }
-                            h = h + 1
-                        }
-                        ox = ox + 1
-                    }
-                    oz = oz + 1
-                }
-                if clear {
-                    let probe = player_with_position(player_new(), fx(scan_x) + 32768, fx(surface + 1), fx(scan_z) + 32768)
-                    let score = world_openness(world.store, probe)
-                    if score > best_score {
-                        best_score = score
-                        spawn_x = scan_x
-                        spawn_z = scan_z
-                    }
+            if world_spawn_column_ok(world.store, scan_x, scan_z) {
+                let score = world_spawn_score(world.store, scan_x, scan_z)
+                if score > best_score {
+                    best_score = score
+                    spawn_x = scan_x
+                    spawn_z = scan_z
                 }
             }
             scan_z = scan_z + 1
         }
         scan_x = scan_x + 1
+    }
+    // A wide sea can fill the whole 25x25 square. Walk rings outwards, still
+    // inside the generated neighbourhood, and take the most open land column
+    // in the first ring that has any.
+    var radius = 13
+    while radius <= 32 && best_score < 0 {
+        var ring_best = 0 - 1
+        var ring_x = 0
+        var ring_z = 0
+        var ring_dx = 0 - radius
+        while ring_dx <= radius {
+            var ring_dz = 0 - radius
+            while ring_dz <= radius {
+                if fx_abs(ring_dx) == radius || fx_abs(ring_dz) == radius {
+                    if world_spawn_column_ok(world.store, ring_dx, ring_dz) {
+                        let score = world_spawn_score(world.store, ring_dx, ring_dz)
+                        if score > ring_best {
+                            ring_best = score
+                            ring_x = ring_dx
+                            ring_z = ring_dz
+                        }
+                    }
+                }
+                ring_dz = ring_dz + 1
+            }
+            ring_dx = ring_dx + 1
+        }
+        if ring_best >= 0 {
+            best_score = ring_best
+            spawn_x = ring_x
+            spawn_z = ring_z
+        }
+        radius = radius + 1
     }
     world = GameWorld {
         name: world.name,
@@ -925,7 +970,27 @@ fn world_parse(text: String) -> WorldLoad {
 // regeneration puts the body inside a block, find the nearest open column
 // instead of leaving the camera inside stone.
 fn world_safe_player(world: GameWorld) -> GameWorld {
-    if !player_box_hits(world.store, world.player.x, world.player.y, world.player.z, player_height(world.player)) {
+    let height = player_height(world.player)
+    let feet = store_block(world.store, fx_floor_int(world.player.x), fx_floor_int(world.player.y), fx_floor_int(world.player.z))
+    // A save from before shore-safe spawn can hold the player on the seabed.
+    // Lift them to the waterline, but only below sea level so a mountain lake
+    // is left alone.
+    if feet == block_water() && !world.player.flying && world.player.y < fx(vox_sea_level() + 1) {
+        let lifted = player_with_position(world.player, world.player.x, fx(vox_sea_level() + 1), world.player.z)
+        if !player_box_hits(world.store, lifted.x, lifted.y, lifted.z, height) {
+            return GameWorld {
+                name: world.name,
+                seed: world.seed,
+                store: world.store,
+                player: lifted,
+                inventory: world.inventory,
+                time: world.time,
+                mode: world.mode,
+                generator: world.generator,
+            }
+        }
+    }
+    if !player_box_hits(world.store, world.player.x, world.player.y, world.player.z, height) {
         return world
     }
     let base_x = fx_floor_int(world.player.x)

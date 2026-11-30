@@ -70,4 +70,12 @@
   One click still places one block even when a slow frame ran several steps,
   and the frame loop sleeps only the rest of a 16 ms budget instead of a flat
   14 ms on top of the previous frame's cost.
+- **D21 — Shore-safe spawn and surface swimming.** Spawn candidates must be
+  land at or above `sea_level + 1` with a 3×3 clear patch; the search scores the
+  25×25 square and then walks rings to radius 32 (the generated neighbourhood)
+  instead of silently falling back to (0,0). `player_spawn` lifts any flooded
+  column to the waterline, so even an all-ocean seed starts above the waves.
+  In water, Space rises, Ctrl dives, and a player whose head cell is air floats
+  at the surface instead of sinking; step assist runs while `in_water` so
+  forward climbs a block-high beach.
 

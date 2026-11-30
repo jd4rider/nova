@@ -250,3 +250,45 @@ and that yaw and pitch stay on the newest step.
 $ ../../examples/nova-tool/target/nova/nova-tool test
 22 passed, 0 failed
 ```
+
+## Session 5 — swimming and shore-safe spawn (2026-11-29)
+
+### Tests
+
+```
+$ ../../examples/nova-tool/target/nova/nova-tool test
+… a_flooded_column_spawns_the_player_at_the_waterline ... ok
+… a_new_world_never_starts_the_player_under_water ... ok
+… swimming_rises_with_space_from_the_seabed ... ok
+… an_idle_swimmer_floats_at_the_surface ... ok
+… swimming_climbs_onto_a_one_block_shore ... ok
+27 passed, 0 failed
+```
+
+The flooded store is stone at y=10 with water up to sea level (38).
+`player_spawn` returns feet at y=39 with a clear box; an idle swimmer at 38.25
+holds that height instead of sinking; Space over 20 ticks moves from 20 to
+22.5; and holding forward in water next to a one-block sand ledge ends grounded
+at y=40 with x past the shore.
+
+### Normal-terrain runtime
+
+```
+$ NOVACRAFT_AUTOWALK=420 NOVACRAFT_FRAMES=420 ./target/nova/novacraft
+novacraft: autowalk start x=0 z=-12 chunks=25
+novacraft: play ready chunks=25 vertices=497604 seed=1059657057
+novacraft: walk t=60  x=6 y=50 z=-17 grounded=true water=false
+novacraft: walk t=120 x=6 y=50 z=-17 grounded=true water=false
+novacraft: walk t=180 x=6 y=50 z=-17 grounded=true water=false
+novacraft: quit saved=true frames=420 ticks=188 seed=1059657057
+```
+
+Ground stays under the player for the whole walk and no water is entered; the
+stop is a hillside taller than the two-block step assist.
+
+### Spawn search cost
+
+The ring pass only runs when the 25×25 square has no land. Its first test is the
+centre column surface, so an all-ocean square costs one surface scan per
+candidate; the 3×3 headroom check and openness rays only run for land columns,
+and the walk stops at the first ring that has any.

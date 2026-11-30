@@ -20,6 +20,21 @@ Format: `ID — scope — status — acceptance — evidence`.
 - **NC-07.01.01** Blender tool asset + `nova-mesh 1` import — READY — GLB
   imported and drawn in game.
 
+## VERIFIED (session 5)
+
+- **NC-05.02.01** Shore-safe spawn — VERIFIED — a new world never puts the
+  player's feet under water. Acceptance: spawn candidates are land above the
+  waterline, the search expands in rings beyond the 25×25 square, and
+  `player_spawn` lifts a flooded column to the surface. Evidence: 27 tests pass,
+  including `a_new_world_never_starts_the_player_under_water` (seeds 12345 and
+  777) and `a_flooded_column_spawns_the_player_at_the_waterline`.
+- **NC-05.03.01** Swimming — VERIFIED — Space rises, Ctrl dives, an idle player
+  floats at the surface, and forward climbs a one-block shore. Evidence:
+  `swimming_rises_with_space_from_the_seabed`,
+  `an_idle_swimmer_floats_at_the_surface`, and
+  `swimming_climbs_onto_a_one_block_shore` (ends grounded at y=40 past the
+  ledge); normal-terrain autowalk stays grounded with `water=false`.
+
 ## VERIFIED (session 4)
 
 - **NC-01.04.01** Smooth movement — VERIFIED — walking and looking stay smooth

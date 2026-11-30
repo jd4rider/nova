@@ -1,21 +1,33 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-29 (movement smoothed: real-time fixed step + interpolated camera)
+Updated: 2026-11-29 (swimming and shore-safe spawn; NC-05 complete)
 Branch: `main`
-Working tree: sessions 2 and 3 shipped as `7a054ec` and `225a7f5`; this
-session's movement smoothing is staged for its own commit. Unrelated website,
-browser and supabase changes were present before this work and were not
-touched.
+Working tree: sessions 2–4 shipped as `7a054ec`, `225a7f5` and `2eeb635`; this
+session's swimming and shore-safe spawn are staged for their own commit.
+Unrelated website, browser and supabase changes were present before this work
+and were not touched.
 
 Active milestone: **NC-04 streaming** (eviction added) and **NC-08 lighting**
 (v1 in the mesher), with NC-01 menus and NC-11 inventory done.
 Status: NC-00, NC-01 (menus, capture, fullscreen, settings), NC-02, NC-03,
-NC-04 (generate/mesh/evict, scripted walk), NC-05 (step-up to two blocks),
+NC-04 (generate/mesh/evict, scripted walk), NC-05 (step-up, swimming,
+shore-safe spawn),
 NC-06 (mine/place, hold-to-mine), NC-10, NC-11 (inventory, crafting list,
 creative palette) are working; NC-08 is PARTIAL (sky occlusion + emissive, no
 propagation); NC-07 (Blender) is READY and unstarted.
 
-## Verified this session
+## Verified this session (5)
+
+| Check | Command (from `games/novacraft`) | Result |
+|---|---|---|
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `27 passed, 0 failed` (5 new spawn/swim tests) |
+| Shore-safe spawn | tests + `world_new` | flooded column starts at y=39 (sea level+1); seeds 12345 and 777 start on land, clear of the waterline |
+| Swimming | tests driving `player_tick` | Space rises 2.5 blocks/s from the seabed; idle feet stay in the top water cell; forward climbs a one-block shore and ends grounded at y=40 |
+| Normal-terrain walk | `NOVACRAFT_AUTOWALK=420 NOVACRAFT_FRAMES=420` | `t=60 x=6 y=50 z=-17 grounded=true water=false`, `quit saved=true ticks=188` |
+| Build | `../../examples/nova-tool/target/nova/nova-tool build` | `built target/nova/novacraft` (0.3.3) |
+| Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.3.3)`, plist 0.3.3, 60-frame run quit cleanly |
+
+## Verified in session 4
 
 | Check | Command (from `games/novacraft`) | Result |
 |---|---|---|
@@ -52,6 +64,8 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
   capture and look deltas, fullscreen, stroke_rect)
 - `libraries/nova-voxel/src/interaction.nova` (mine/place rules, so tests drive
   the same code the mouse drives)
+- `libraries/nova-voxel/src/player.nova` (waterline spawn, surface float, dive,
+  water step assist), `world.nova` (spawn column check, ring search, load lift)
 - `games/novacraft/{src/main.nova,tests/*.nova,tools/atlas/*,assets/*,install-macos.sh,VERSION}`
 - `apps/website/` (project carousel, NovaCraft docs page, screenshot)
 - `engineering/continuation/novacraft/*`
@@ -76,8 +90,9 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
   and the manifest carries a generator version.
 - Pointer capture is window-level; the cursor is hidden while playing and Esc
   releases it. Menus use ordinary clicks.
-- Movement in water is still weak: a spawn over the sea sinks to the floor, so
-  swimming and shore-safe spawn are the next gameplay fix.
+- Water is a static block: no flow or level propagation, and no oxygen or
+  underwater tint. Swimming is Space up and Ctrl down; a column with no land in
+  range starts at the waterline rather than being terraformed.
 - Movement is stepped at 20 Hz and drawn at the display rate through
   interpolation; a frame that generates and uploads a chunk can still cost
   ~30 ms, which reads as a short slowdown, not a positional jump.

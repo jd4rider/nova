@@ -378,6 +378,11 @@ fn player_spawn(store: Store, x: Int, z: Int) -> Player {
     if y < vox_min_y() + 1 {
         y = vox_min_y() + 1
     }
+    // A flooded column has its solid top on the seabed. Lift the feet to the
+    // waterline so an ocean start sees the surface instead of the bottom.
+    if y < vox_sea_level() + 1 {
+        y = vox_sea_level() + 1
+    }
     var p = player_new()
     p = player_with_position(p, fx(x) + 32768, fx(y), fx(z) + 32768)
     var guard = 0
@@ -416,6 +421,10 @@ fn player_tick(store: Store, p: Player, input: PlayerInput, dt: Int, gravity: In
 
     let feet_block = store_block(store, fx_floor_int(work.x), fx_floor_int(work.y), fx_floor_int(work.z))
     let water = block_fluid(feet_block) && feet_block == block_water()
+    // Submerged means the head cell is water too. At the waterline the player
+    // floats instead of sliding under whenever no swim input is held.
+    let head_block = store_block(store, fx_floor_int(work.x), fx_floor_int(work.y) + 1, fx_floor_int(work.z))
+    let submerged = head_block == block_water()
 
     // Horizontal velocity is set directly rather than accelerated: first-person
     // voxel movement reads better responsive, and a fixed step keeps it stable.
@@ -481,8 +490,14 @@ fn player_tick(store: Store, p: Player, input: PlayerInput, dt: Int, gravity: In
             if input.jump {
                 vy = 163840
             }
-            if vy < 0 - 98304 {
-                vy = 0 - 98304
+            if input.down {
+                vy = 0 - 163840
+            }
+            if !submerged && !input.jump && !input.down {
+                vy = 0
+            }
+            if vy < 0 - 196608 {
+                vy = 0 - 196608
             }
         } else if input.jump && work.grounded {
             vy = 288358
@@ -518,7 +533,7 @@ fn player_tick(store: Store, p: Player, input: PlayerInput, dt: Int, gravity: In
     let before_x = work.x
     let before_z = work.z
     var moved = player_sweep(store, work, dx, dy, dz)
-    if (moved.x == before_x && moved.z == before_z) && (dx != 0 || dz != 0) && work.grounded {
+    if (moved.x == before_x && moved.z == before_z) && (dx != 0 || dz != 0) && (work.grounded || work.in_water) {
         moved = player_step_up(store, moved, dx, dz)
     }
     if !moved.flying && moved.y < start_y && moved.grounded {

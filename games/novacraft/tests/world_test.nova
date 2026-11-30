@@ -288,3 +288,141 @@ fn place_and_break_along_the_look_ray() {
     is_true(broke.changed)
     same(world_block(broke.world, hit.x, hit.y, hit.z), block_air())
 }
+
+// A chunk with stone at y=10 and water up to sea level: a flooded seabed.
+fn flooded_store() -> Store {
+    var store = store_new()
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, x, 10, z, block_stone())
+            var y = 11
+            while y <= vox_sea_level() {
+                chunk = chunk_set_block(chunk, x, y, z, block_water())
+                y = y + 1
+            }
+            z = z + 1
+        }
+        x = x + 1
+    }
+    store = store_put(store, chunk)
+    return store
+}
+
+// Regression: a seed whose 25x25 spawn square was all ocean put the feet on
+// the seabed. Spawning on a flooded column now lifts to the waterline.
+@test
+fn a_flooded_column_spawns_the_player_at_the_waterline() {
+    let store = flooded_store()
+    let p = player_spawn(store, 4, 4)
+    same(p.y, fx(vox_sea_level() + 1))
+    is_false(player_box_hits(store, p.x, p.y, p.z, player_height(p)))
+}
+
+fn is_shore_safe(w: GameWorld) {
+    let feet = store_block(w.store, fx_floor_int(w.player.x), fx_floor_int(w.player.y), fx_floor_int(w.player.z))
+    is_true(feet != block_water())
+    is_true(w.player.y >= fx(vox_sea_level() + 1))
+    is_false(player_box_hits(w.store, w.player.x, w.player.y, w.player.z, player_height(w.player)))
+}
+
+@test
+fn a_new_world_never_starts_the_player_under_water() {
+    is_shore_safe(world_new("spawn first", 12345, 0))
+    is_shore_safe(world_new("spawn second", 777, 0))
+}
+
+// Space held under water rises toward the surface; it no longer just damps
+// the fall and leaves the player on the seabed.
+@test
+fn swimming_rises_with_space_from_the_seabed() {
+    let store = flooded_store()
+    let start = player_with_position(player_new(), fx(8) + 32768, fx(20), fx(8) + 32768)
+    let input = PlayerInput {
+        forward: 0,
+        strafe: 0,
+        jump: true,
+        sprint: false,
+        crouch: false,
+        up: true,
+        down: false,
+    }
+    var p = start
+    var i = 0
+    while i < 20 {
+        p = player_tick(store, p, input, fx_ratio(1, 20), fx(0 - 28))
+        i = i + 1
+    }
+    is_true(p.in_water)
+    is_true(p.y > start.y + fx(2))
+}
+
+// Idle at the waterline the player floats; the old rule kept sinking at
+// 1.5 blocks per second even with the eyes above the waves.
+@test
+fn an_idle_swimmer_floats_at_the_surface() {
+    let store = flooded_store()
+    let start = player_with_position(player_new(), fx(8) + 32768, fx(vox_sea_level()) + 16384, fx(8) + 32768)
+    let input = player_no_input()
+    var p = start
+    var i = 0
+    while i < 40 {
+        p = player_tick(store, p, input, fx_ratio(1, 20), fx(0 - 28))
+        i = i + 1
+    }
+    is_true(p.y > fx(vox_sea_level() - 2))
+    is_true(p.y <= fx(vox_sea_level() + 1))
+}
+
+// Swimming into a one-block beach used to stop dead because step assist only
+// ran for a grounded player. Holding forward now climbs out onto the sand.
+@test
+fn swimming_climbs_onto_a_one_block_shore() {
+    var store = store_new()
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            if x < 8 {
+                chunk = chunk_set_block(chunk, x, 10, z, block_stone())
+                var y = 11
+                while y <= vox_sea_level() {
+                    chunk = chunk_set_block(chunk, x, y, z, block_water())
+                    y = y + 1
+                }
+            } else {
+                var y = 10
+                while y <= 39 {
+                    chunk = chunk_set_block(chunk, x, y, z, block_sand())
+                    y = y + 1
+                }
+            }
+            z = z + 1
+        }
+        x = x + 1
+    }
+    store = store_put(store, chunk)
+    var p = player_with_position(player_new(), fx(5) + 32768, fx(vox_sea_level()) + 16384, fx(8) + 32768)
+    // Forward is (-sin yaw, -cos yaw), so -pi/2 looks toward +x.
+    p = player_with_look(p, 0 - 102944, 0)
+    let input = PlayerInput {
+        forward: 65536,
+        strafe: 0,
+        jump: false,
+        sprint: false,
+        crouch: false,
+        up: false,
+        down: false,
+    }
+    var i = 0
+    while i < 40 {
+        p = player_tick(store, p, input, fx_ratio(1, 20), fx(0 - 28))
+        i = i + 1
+    }
+    is_true(fx_floor_int(p.x) >= 8)
+    same(p.y, fx(40))
+    is_true(p.grounded)
+}
