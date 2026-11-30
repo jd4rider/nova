@@ -31,7 +31,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.21.0"
+    return "0.22.0"
 }
 
 fn menu_h() -> Int {
@@ -526,6 +526,9 @@ struct SceneState {
     // which file is open.
     script_at: Int,
     script_log: String,
+    // Collider pairs the last tick reported, so `on contact begin` and `on
+    // contact end` can fire on the edge of a pair instead of every tick.
+    contacts: List<Int>,
     // Authored scene kind: 0 is 3D, 1 is the 2D plate workspace and 2 is a
     // tilemap. It selects the Attach Script template; it is not inferred from
     // the live entity count, because a 2D Breakout scene also has colliders.
@@ -953,6 +956,7 @@ fn blank_doc(app: App) -> SceneDoc {
             meshes: [],
             script_at: 0,
             script_log: "",
+            contacts: [],
             kind: app_workspace_kind(app),
         },
         tool: tool,
@@ -2322,10 +2326,52 @@ fn app_script_error(app: App) -> String {
     return app.scene.scripts[at].program.error
 }
 
-// `on contact` runs once per overlapping collider pair a script is part of.
-// The pairs come from the engine, so the signal measures the same scaled,
-// fitted and offset boxes the sweep and the pair pass resolve: a script sees
-// the body the author sees, not the entity's bare scale.
+// Contact sections run once per collider pair a script is part of. The pairs
+// come from the engine, so the signal measures the same scaled, fitted and
+// offset boxes the sweep and the pair pass resolve: a script sees the body the
+// author sees, not the entity's bare scale. `on contact` runs on every
+// overlapping tick, while `on contact begin` and `on contact end` run on the
+// edge of a pair, so a resting body reports once instead of every step.
+
+struct ContactRun {
+    world: World,
+    slot: ScriptSlot,
+    log: String,
+}
+
+// Runs one contact section (4 contact, 5 enter, 6 exit) for every pair that
+// involves `id`, seeding `other` with the other entity's name so a handler can
+// tell a crate from a wall.
+fn contact_run_pairs(world: World, slot: ScriptSlot, id: EntityId, pairs: List<Int>, section: Int) -> ContactRun {
+    var next_world = world
+    var next_slot = slot
+    var log = ""
+    var p = 0
+    while p + 3 < pairs.len() {
+        var other = entity_none()
+        if pairs[p] == id.index && pairs[p + 1] == id.generation {
+            other = EntityId { index: pairs[p + 2], generation: pairs[p + 3] }
+        } else if pairs[p + 2] == id.index && pairs[p + 3] == id.generation {
+            other = EntityId { index: pairs[p], generation: pairs[p + 1] }
+        }
+        if !entity_is_none(other) && world_has(next_world, other) {
+            var seeded = next_slot.state
+            seeded = script_bind_text(seeded, "other", entity_name(next_world, other))
+            let touched = script_run(next_slot.program, seeded, next_world, id, section)
+            next_world = touched.world
+            next_slot.state = touched.state
+            if !touched.ok {
+                next_slot.note = touched.error
+                log = touched.error
+            } else if touched.log.len() > 0 {
+                next_slot.note = touched.log
+                log = touched.log
+            }
+        }
+        p = p + 4
+    }
+    return ContactRun { world: next_world, slot: next_slot, log: log }
+}
 
 // One fixed step: the World ticks, then every script component runs `on start`
 // once, `on tick` every step, `on timer` when its interval passes and
@@ -2345,6 +2391,8 @@ fn tool_toggle_paint(app: App) -> App {
 fn app_tick(app: App) -> App {
     var world = world_tick(app.world, fx_ratio(1, 60))
     let contacts = world_contact_pairs(world)
+    let begun = world_contact_begun(app.scene.contacts, contacts)
+    let ended = world_contact_ended(app.scene.contacts, contacts)
     var slots = app.scene.scripts
     var log = app.scene.script_log
     var i = 0
@@ -2400,29 +2448,27 @@ fn app_tick(app: App) -> App {
                     }
                 }
                 if script_has_section(slot.program, 4) {
-                    var p = 0
-                    while p + 3 < contacts.len() {
-                        var other = entity_none()
-                        if contacts[p] == id.index && contacts[p + 1] == id.generation {
-                            other = EntityId { index: contacts[p + 2], generation: contacts[p + 3] }
-                        } else if contacts[p + 2] == id.index && contacts[p + 3] == id.generation {
-                            other = EntityId { index: contacts[p], generation: contacts[p + 1] }
-                        }
-                        if !entity_is_none(other) && world_has(world, other) {
-                            var seeded = slot.state
-                            seeded = script_bind_text(seeded, "other", entity_name(world, other))
-                            let touched = script_run(slot.program, seeded, world, id, 4)
-                            world = touched.world
-                            slot.state = touched.state
-                            if !touched.ok {
-                                slot.note = touched.error
-                                log = touched.error
-                            } else if touched.log.len() > 0 {
-                                slot.note = touched.log
-                                log = touched.log
-                            }
-                        }
-                        p = p + 4
+                    let touched = contact_run_pairs(world, slot, id, contacts, 4)
+                    world = touched.world
+                    slot = touched.slot
+                    if touched.log.len() > 0 {
+                        log = touched.log
+                    }
+                }
+                if script_has_section(slot.program, 5) {
+                    let entered = contact_run_pairs(world, slot, id, begun, 5)
+                    world = entered.world
+                    slot = entered.slot
+                    if entered.log.len() > 0 {
+                        log = entered.log
+                    }
+                }
+                if script_has_section(slot.program, 6) {
+                    let left = contact_run_pairs(world, slot, id, ended, 6)
+                    world = left.world
+                    slot = left.slot
+                    if left.log.len() > 0 {
+                        log = left.log
                     }
                 }
             }
@@ -2436,6 +2482,9 @@ fn app_tick(app: App) -> App {
     var scene = app.scene
     scene.scripts = slots
     scene.script_log = log
+    // Saved after the scripts ran, but measured before they moved anything: the
+    // edge next tick is against the pairs this tick's sweep found.
+    scene.contacts = contacts
     let next = app_set_scene(app, scene)
     return app_set_world(next, world)
 }
@@ -3921,6 +3970,9 @@ fn open_scene_in(app: App, previous_uid: String) -> App {
     scene.dirty = false
     scene.scripts = app_load_scripts(next, loaded.scripts)
     scene.script_log = ""
+    // A freshly opened document has no pair history, so the first tick reports
+    // enters for the bodies it finds rather than exits for the ones it left.
+    scene.contacts = []
     var sheet = "builtin"
     if atlas_path.len() > 0 {
         sheet = atlas_path
@@ -4220,6 +4272,7 @@ fn entity_branch(app: App, id: EntityId) -> SceneDoc {
             meshes: app.scene.meshes,
             script_at: 0,
             script_log: "",
+            contacts: [],
             kind: app.scene.kind,
         },
         tool: tool,
@@ -4786,6 +4839,7 @@ fn default_scene_state() -> SceneState {
         meshes: [],
         script_at: 0,
         script_log: "",
+        contacts: [],
         kind: 0,
     }
 }
@@ -5676,10 +5730,12 @@ fn fit_mesh_collider(app: App) -> App {
 }
 
 // Contact acceptance: put a second static body inside the selected entity's
-// physics box and give it an `on contact` script. A fitted model's body is
-// centred on its bounds, not on the entity origin, so the script only runs
-// when the pair is measured the way the sweep measures it.
-fn contact_probe(app: App) -> App {
+// physics box and give it a contact script. A fitted model's body is centred on
+// its bounds, not on the entity origin, so the script only runs when the pair
+// is measured the way the sweep measures it. Mode 2 uses the edges: the pair is
+// entered once, the tick body moves the probe out, and the exit fires once, so
+// each handler's counter in the position proves it ran a single time.
+fn contact_probe(app: App, mode: Int) -> App {
     if !has_selection(app) {
         return app
     }
@@ -5702,11 +5758,16 @@ fn contact_probe(app: App) -> App {
     world = world_set_collider(world, probe.id, 2, 0)
     var next = app_set_selected(app_set_world(app, world), probe.id)
     var loaded: List<SceneScript> = []
-    loaded.push(SceneScript { uid: world_uid(world, probe.id), source: "on contact\n  set self.z = 9\nend" })
+    var source = "on contact\n  set self.z = 9\nend"
+    if mode == 2 {
+        source = "on tick\n  if time > 0.05\n    set self.x = 30\n  end\nend\non contact begin\n  set self.z = self.z + 1\nend\non contact end\n  set self.y = self.y + 1\nend"
+    }
+    loaded.push(SceneScript { uid: world_uid(world, probe.id), source: source })
     var scene = next.scene
     scene.scripts = app_load_scripts(next, loaded)
     scene.script_at = 0
     scene.script_log = ""
+    scene.contacts = []
     return app_set_scene(next, scene)
 }
 
@@ -8954,8 +9015,9 @@ fn main() {
             let index = parse_int(material_click)
             app = handle_mouse_down(app, material_swatch_x(inspector_inner_x(app.panels), index) + 10, inspector_identity_y() + 78 + 10)
         }
-        if gui.env("NOVA_SCENE_CONTACT") == "1" {
-            app = contact_probe(app)
+        let contact_mode = parse_int(gui.env("NOVA_SCENE_CONTACT"))
+        if contact_mode > 0 {
+            app = contact_probe(app, contact_mode)
         }
         let prefab_edit = gui.env("NOVA_SCENE_PREFAB_EDIT")
         if prefab_edit.len() > 0 && app.scene.prefabs.len() > 0 {

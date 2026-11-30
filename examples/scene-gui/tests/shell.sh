@@ -88,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.21.0"
+echo "$OUT" | grep -q "version=0.22.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -1063,6 +1063,16 @@ echo "$CONTACT_OUT" | grep -q "collider_offset=0.00, 0.00"
 echo "$CONTACT_OUT" | grep -q "position=0.00, 0.86, 9.00"
 echo "shell: on contact saw the fitted collider box and ran its script"
 
+# `on contact begin` and `on contact end` are the edges of a pair. The probe
+# enters once (z 0 -> 1), a tick body moves it out at step 4, the exit fires
+# once (y 0.86 -> 1.86), and the pair is gone by the capture, so a per-tick
+# signal would leave a different position and no exit.
+CONTACT_EDGE_OUT=$(NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_ENTITY=Player NOVA_SCENE_MENU="5:4" NOVA_SCENE_CONTACT=2 NOVA_SCENE_TICKS=8 NOVA_SCENE_SHOT=target/contact-edge.png ./target/nova/scene-gui)
+echo "$CONTACT_EDGE_OUT"
+echo "$CONTACT_EDGE_OUT" | grep -q "contacts=0"
+echo "$CONTACT_EDGE_OUT" | grep -q "position=30.00, 1.86, 1.00"
+echo "shell: on contact begin/end fired once each and the pair ended"
+
 # The showcase's builtin models travel in the binary, so they also survive a
 # save/open cycle without the asset directory.
 SHOWCASE_SCENE=target/showcase-scene.nova
@@ -1080,4 +1090,4 @@ LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders and scene-of-anything checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders, contact edges and scene-of-anything checks passed"

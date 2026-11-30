@@ -1479,3 +1479,36 @@ box. The trace gained `contacts=` (overlapping pairs) beside `collider_offset=`.
 Recorded limit: contact is still per tick, not an enter/exit edge, so a resting
 pair reports every step; triangle-level colliders remain the only recorded
 ENG-07.001 gap.
+
+## `on contact begin` and `on contact end` (2026-11-30)
+
+```
+$ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test
+70 passed, 0 failed
+
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: on contact begin/end fired once each and the pair ended
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| `on contact`, `on contact begin`, `on contact end` | section kinds 4, 5 and 6; `entered`/`began` and `exited`/`left` map to the edges; `on collision begin` is accepted |
+| `on contact being` | rejected, so a typo is a bad header rather than per-tick contact |
+| each of the three sections | writes only its own amount (1, 10, 100), so a wrong start offset cannot pass |
+| one overlap held for four ticks | no enter after the first, no exit while it stays overlapped, and no edge at all from a pair to itself |
+| probe moved out of the box | no enter, one exit; the same pair listed with its slots reversed is still one pair |
+| fitted showcase player plus a probe with the edge script | the enter counter reaches 1, the tick body moves the probe to x 30, the exit counter reaches 1: `position=30.00, 1.86, 1.00 contacts=0` after eight ticks |
+| installed 0.22.0 binary with the same hooks | `version=0.22.0 position=30.00, 1.86, 1.00 contacts=0` |
+
+`on contact` was the only contact section, so a resting pair ran its body every
+step and a script could not tell "arrived" from "still there". `starts` has two
+more slots and `script_contact_level` reads the word after `contact`; the Studio
+keeps the tick's `world_contact_pairs` in the document and hands
+`world_contact_begun`/`world_contact_ended` to sections 5 and 6. Plain `on
+contact` is unchanged for scripts that want every step.
+
+Recorded limit: the edge is between consecutive ticks, so a pair that is
+already overlapping when a scene opens reports no enter; contacts have no layers
+or masks, and triangle-level colliders remain the only recorded ENG-07.001 gap.

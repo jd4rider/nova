@@ -391,6 +391,22 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   `sh tests/shell.sh` puts a static probe with an `on contact` script at the
   fitted showcase player's bounds centre and requires `contacts=1` with the
   script's `set self.z = 9` (`position=0.00, 0.86, 9.00`). Studio 0.21.0.
+- **ENG-06.007 — `on contact begin` and `on contact end` edges.** DONE. The
+  section table grew two slots (5 enter, 6 exit) and `script_contact_level`
+  reads the word after `contact`, so `on contact begin`, `entered` or `began`
+  is an enter edge and `end`, `exited` or `left` is an exit edge; an unknown
+  word there is a bad header instead of a silently per-tick handler. Plain `on
+  contact` keeps its every-tick meaning. The edge state lives in the document
+  (`SceneState.contacts`), and `world_contact_begun`/`world_contact_ended`
+  compare the tick's `world_contact_pairs` against it, so a resting pair
+  informs a script once instead of on every step. Acceptance: engine suite `70
+  passed, 0 failed`, including `::contact_edges_fire_once_per_pair` (the three
+  headers map to 4/5/6 and a typo is rejected, each section runs only its own
+  body, one overlap is one enter and no exit, moving out is one exit, and pair
+  order does not change the pair), and `sh tests/shell.sh` requires `contacts=0`
+  with `position=30.00, 1.86, 1.00` after eight ticks: the probe's enter
+  counter reached `1`, its tick body moved it out, and its exit counter reached
+  `1`. Studio 0.22.0.
 - **ENG-04.012 — The Script view belongs to the open scene.** DONE. The editor
   tracks a per-document `script_at` instead of the hierarchy selection: header
   pills list every script in the scene (red dot on a compile error), a pill or

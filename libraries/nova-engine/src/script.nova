@@ -333,7 +333,8 @@ struct ScriptFn {
 
 struct ScriptProgram {
     ops: List<ScriptOp>,
-    // Start offset per section kind (1 start, 2 tick, 3 timer, 4 contact); -1
+    // Start offset per section kind (1 start, 2 tick, 3 timer, 4 contact, 5
+    // contact begin, 6 contact end); -1
     // means the script has no such section. A section runs until the next
     // section's start or `code_end`, so sections never fall into each other.
     starts: List<Int>,
@@ -349,7 +350,7 @@ struct ScriptProgram {
 }
 
 fn script_no_starts() -> List<Int> {
-    return [0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1]
+    return [0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1]
 }
 
 fn script_program_invalid(reason: String) -> ScriptProgram {
@@ -862,6 +863,37 @@ fn script_has_name(names: List<String>, name: String) -> Bool {
 // GDScript node: `_ready` runs once, `_process`/`_physics_process` run on the
 // fixed tick. `on start` and `on tick` are the short spellings. An optional
 // `(delta)` parameter is accepted and `delta` is the same value as `dt`.
+// `on contact begin` and `on contact end` are the enter and exit edges of a
+// collider pair, so a resting body informs a script once instead of every
+// tick. `enter`/`entered`/`began` and `exit`/`exited`/`left` are accepted
+// spellings. 1 means enter, 2 means exit, 0 means the word is not an edge.
+fn script_contact_edge(word: String) -> Int {
+    if word == "begin" || word == "enter" || word == "entered" || word == "began" {
+        return 1
+    }
+    if word == "end" || word == "exit" || word == "exited" || word == "left" {
+        return 2
+    }
+    return 0
+}
+
+// 4 is the per-tick `on contact`, 5 is the enter edge and 6 the exit edge. An
+// unknown word after `contact` is a bad header, not a silently per-tick one, so
+// a typo cannot turn an edge handler into a signal that fires every step.
+fn script_contact_level(words: List<String>) -> Int {
+    if words.len() < 3 {
+        return 4
+    }
+    let edge = script_contact_edge(words[2])
+    if edge == 1 {
+        return 5
+    }
+    if edge == 2 {
+        return 6
+    }
+    return 0 - 1
+}
+
 fn script_header_level(line: String) -> Int {
     // Brackets and a return annotation become spaces, so `_process(delta)` and
     // `_process(delta) -> void` both read as `_process delta`.
@@ -891,7 +923,7 @@ fn script_header_level(line: String) -> Int {
         return 3
     }
     if words[1] == "contact" || words[1] == "_contact" || words[1] == "collision" {
-        return 4
+        return script_contact_level(words)
     }
     var name = words[1]
     if words.len() > 2 {
@@ -1041,9 +1073,9 @@ fn script_compile_body(lines: List<String>, from: Int, to: Int, seed: ScriptComp
             let raw = script_strip_comment(lines[i]).trim()
             let level = script_header_level(raw)
             if level == 0 - 1 && !in_fn {
-                state = script_compile_fail(state, "unknown section on line ${i + 1} · use on start, on tick, on timer(0.5) or on contact")
+                state = script_compile_fail(state, "unknown section on line ${i + 1} · use on start, on tick, on timer(0.5), on contact or on contact begin/end")
                 i = to
-            } else if level >= 1 && level <= 4 {
+            } else if level >= 1 && level <= 6 {
                 if in_fn || kinds.len() > 0 {
                     state = script_compile_fail(state, if in_fn { "on section inside fn on line ${i + 1}" } else { "unclosed block before line ${i + 1}" })
                     i = to
@@ -1685,7 +1717,8 @@ fn script_push_value(values: List<Int>, kinds: List<Int>, value: Int, kind: Int)
     return ScriptPopped { ok: true, value: value, kind: kind, values: next_values, kinds: next_kinds }
 }
 
-// Runs one section: 1 `on start`, 2 `on tick`, 3 `on timer`, 4 `on contact`.
+// Runs one section: 1 `on start`, 2 `on tick`, 3 `on timer`, 4 `on contact`,
+// 5 `on contact begin` and 6 `on contact end`.
 // A section stops at the next section's start or at `code_end`, so a function
 // body is only entered through a call.
 fn script_run(program: ScriptProgram, state: ScriptState, world: World, id: EntityId, section: Int) -> ScriptRun {

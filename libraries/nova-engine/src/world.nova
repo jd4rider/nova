@@ -945,6 +945,55 @@ fn world_contact_pairs(world: World) -> List<Int> {
     return pairs
 }
 
+// Whether a pair list already holds one unordered pair. Generations take part,
+// so a slot reused by a different entity is a different pair.
+fn world_contact_pair_at(pairs: List<Int>, ai: Int, ag: Int, bi: Int, bg: Int) -> Bool {
+    var p = 0
+    while p + 3 < pairs.len() {
+        if pairs[p] == ai && pairs[p + 1] == ag && pairs[p + 2] == bi && pairs[p + 3] == bg {
+            return true
+        }
+        if pairs[p] == bi && pairs[p + 1] == bg && pairs[p + 2] == ai && pairs[p + 3] == ag {
+            return true
+        }
+        p = p + 4
+    }
+    return false
+}
+
+// Pairs that appeared since `before`, so a script's `on contact begin` runs once
+// when a body arrives instead of every tick it rests there.
+fn world_contact_begun(before: List<Int>, now: List<Int>) -> List<Int> {
+    var begun: List<Int> = []
+    var p = 0
+    while p + 3 < now.len() {
+        if !world_contact_pair_at(before, now[p], now[p + 1], now[p + 2], now[p + 3]) {
+            begun.push(now[p])
+            begun.push(now[p + 1])
+            begun.push(now[p + 2])
+            begun.push(now[p + 3])
+        }
+        p = p + 4
+    }
+    return begun
+}
+
+// Pairs that were present in `before` and are gone now: `on contact end`.
+fn world_contact_ended(before: List<Int>, now: List<Int>) -> List<Int> {
+    var ended: List<Int> = []
+    var p = 0
+    while p + 3 < before.len() {
+        if !world_contact_pair_at(now, before[p], before[p + 1], before[p + 2], before[p + 3]) {
+            ended.push(before[p])
+            ended.push(before[p + 1])
+            ended.push(before[p + 2])
+            ended.push(before[p + 3])
+        }
+        p = p + 4
+    }
+    return ended
+}
+
 fn world_clear_collider(world: World, id: EntityId) -> World {
     return world_set_collider(world, id, 0, 0)
 }

@@ -1356,6 +1356,65 @@ fn contact_pairs_use_the_physics_boxes() {
 }
 
 @test
+fn contact_edges_fire_once_per_pair() {
+    // `on contact begin` and `on contact end` are the enter and exit edges, so a
+    // resting pair informs a script once instead of on every tick. They get
+    // their own slots in the section table (5 and 6), and an unknown word after
+    // `contact` is rejected instead of quietly becoming per-tick contact.
+    same(script_header_level("on contact"), 4)
+    same(script_header_level("on contact begin"), 5)
+    same(script_header_level("on contact end"), 6)
+    same(script_header_level("on contact entered"), 5)
+    same(script_header_level("on contact exited"), 6)
+    same(script_header_level("on collision begin"), 5)
+    assert(!script_compile("on contact being\n  print 1\nend").ok)
+
+    let program = script_compile("on contact\n  set self.z = self.z + 1\nend\non contact begin\n  set self.z = self.z + 10\nend\non contact end\n  set self.z = self.z + 100\nend")
+    if !program.ok {
+        panic("edge compile: ${program.error}")
+    }
+    assert(script_has_section(program, 5))
+    assert(script_has_section(program, 6))
+
+    var world = world_new(0)
+    let a = world_spawn(world, 2)
+    world = a.world
+    world = world_set_collider(world, a.id, 2, 0)
+    let b = world_spawn(world, 2)
+    world = b.world
+    world = world_set_collider(world, b.id, 2, 0)
+    world = world_set_position(world, b.id, vec3(fx_ratio(1, 4), 0, 0))
+
+    // Each section runs its own body, so a wrong start offset shows up as
+    // another section's amount.
+    let plain = script_run(program, script_state_new(program), world, a.id, 4)
+    same(world_position(plain.world, a.id).z, fx(1))
+    let enter = script_run(program, script_state_new(program), world, a.id, 5)
+    same(world_position(enter.world, a.id).z, fx(10))
+    let exit = script_run(program, script_state_new(program), world, a.id, 6)
+    same(world_position(exit.world, a.id).z, fx(100))
+
+    // One pair, one enter edge and one exit edge, with nothing in between while
+    // the boxes stay overlapped.
+    let touching = world_contact_pairs(world)
+    same(touching.len(), 4)
+    same(world_contact_begun([], touching).len(), 4)
+    same(world_contact_ended([], touching).len(), 0)
+    same(world_contact_begun(touching, touching).len(), 0)
+    same(world_contact_ended(touching, touching).len(), 0)
+    world = world_set_position(world, b.id, vec3(fx(4), 0, 0))
+    let apart = world_contact_pairs(world)
+    same(apart.len(), 0)
+    same(world_contact_begun(touching, apart).len(), 0)
+    same(world_contact_ended(touching, apart).len(), 4)
+    // A pair is unordered, so the same two bodies stay one pair when the slots
+    // are listed the other way round.
+    let flipped = [touching[2], touching[3], touching[0], touching[1]]
+    same(world_contact_begun(flipped, touching).len(), 0)
+    same(world_contact_ended(flipped, touching).len(), 0)
+}
+
+@test
 fn dynamic_pair_separates_and_exchanges() {
     // Two 1 m boxes overlapping by 0.5 m on X. Equal mass at 100% restitution
     // swaps the normal velocities, and the pair ends exactly touching.
