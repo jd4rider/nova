@@ -94,4 +94,18 @@
   cell — 70 ms per chunk. With torches and lava as the only sources, generated
   terrain skips the scan on a palette comparison and the pass costs nothing
   measurable (612 ms vs 620 ms for nine chunks with the fill disabled).
+- **D23 — Shade the vertex, and cache the columns.** A face used to take one
+  brightness, so torch falloff stepped once per block and every corner looked
+  pasted on. `mesh_vertex_shade` now averages the light of the four cells that
+  share a corner (the cell in front of the face plus the same offsets along the
+  face's two in-plane axes), skipping opaque cells, and multiplies by an
+  ambient-occlusion factor from those same three surrounding cells (100/85/72/58,
+  with two solid sides pinching hardest). Emissive blocks stay flat at 130%.
+  The sky test was the expensive part: `store_surface_y` scans a column from
+  y=255 down, and it used to run once per emitted face. `mesh_sky_grid` now
+  computes the chunk's 18x18 columns once per chunk, which is safe because a
+  face cell is already outside its block and a corner reaches exactly one block
+  further along the in-plane axes, so [-1, 16] is the whole range. Nine chunks
+  went from 617–666 ms to 190–196 ms for identical geometry, and the first
+  play-ready frame fell from 3039 ms to 753 ms.
 

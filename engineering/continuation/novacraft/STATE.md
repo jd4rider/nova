@@ -1,24 +1,38 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-29 (block light with torch falloff; NC-08 propagation done)
+Updated: 2026-11-30 (per-vertex smooth light and ambient occlusion; mesher 3x faster)
 Branch: `main`
-Working tree: sessions 2–5 shipped as `7a054ec`, `225a7f5`, `2eeb635` and
-`a46cc00`; this session's block light is staged for its own commit.
-Unrelated website, browser and supabase changes were present before this work
-and were not touched.
+Working tree: sessions 2–7 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
+`a46cc00`, `f28e67c` and `2209dcb`; nothing NovaCraft is left uncommitted
+(`games/novacraft/dist/` is build output). Unrelated website, browser, engine
+and supabase changes were present before this work and were not touched.
 
 Active milestone: **NC-04 streaming** (eviction added) and **NC-08 lighting**
-(sky occlusion plus a block-light flood fill), with NC-01 menus and NC-11
-inventory done.
+(sky occlusion, a block-light flood fill, per-vertex interpolation and ambient
+occlusion), with NC-01 menus and NC-11 inventory done.
 Status: NC-00, NC-01 (menus, capture, fullscreen, settings), NC-02, NC-03,
 NC-04 (generate/mesh/evict, scripted walk), NC-05 (step-up, swimming,
 shore-safe spawn),
 NC-06 (mine/place, hold-to-mine), NC-10, NC-11 (inventory, crafting list,
-creative palette) are working; NC-08 is PARTIAL (sky occlusion plus torches with
-falloff, no fog and no per-vertex smoothing); NC-07 (Blender) is READY and
-unstarted.
+creative palette) are working; NC-08 is PARTIAL (sky occlusion, torches with
+falloff interpolated per vertex, ambient occlusion; no fog and no sideways sky
+propagation); NC-07 (Blender) is READY and unstarted.
 
-## Verified this session (6)
+## Verified this session (7)
+
+| Check | Command (from `games/novacraft`) | Result |
+|---|---|---|
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `33 passed, 0 failed` (2 new lighting tests) |
+| Per-vertex falloff | `mesh_shade_varies_across_one_face` | near and far corners of one floor quad differ by more than 1000/Q16; the face used to be one flat 55705 |
+| Ambient occlusion | `mesh_ambient_occlusion_darkens_a_corner` | pinched floor corner darker than an open one, open corner exactly 65536, pinched still above 80%; AO table 100/85/72/58 asserted directly |
+| Geometry unchanged | test culling counts | same `quads=37559 verts=225354` on the nine-chunk bench as the committed tree |
+| Mesh cost | `debug/target/nova/novacraft-debug` | 190/196/194 ms for nine chunks against 617/625/666 ms at `f28e67c` (same generator) |
+| Frame pacing | `NOVA_GUI_TRACE=/tmp/nc-trace.log NOVACRAFT_AUTOCLICK="640,356" NOVACRAFT_FRAMES=240` | `play ready chunks=25 vertices=596208`; spacing min 6 ms, median 17 ms, p95 21 ms, three frames over 25 ms, longest 753 ms (down from 3039 ms) |
+| Headless render | `NOVACRAFT_CAPTURE=/tmp/nc-smooth.png NOVACRAFT_WORLD=/tmp/nc-smooth.world` | `ready chunks=25 vertices=457290`; terrain/sky/water/hotbar unchanged, no black faces |
+| Build | `../../examples/nova-tool/target/nova/nova-tool build` | `built target/nova/novacraft` (0.3.5) |
+| Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.3.5)`, 60-frame run quit cleanly, headless capture from the bundle `composited=true verts=457290` |
+
+## Verified in session 6
 
 | Check | Command (from `games/novacraft`) | Result |
 |---|---|---|
@@ -61,6 +75,9 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 ## Changed files
 
+- `libraries/nova-voxel/src/mesh.nova` (`mesh_vertex_shade`, `mesh_ao_shade`,
+  `mesh_sky_grid`/`mesh_surface_at`, `mesh_block_at`, `mesh_cell_light`)
+
 - `libraries/nova-voxel/src/{voxel,noise,worldgen,mesh,player,world,png}.nova`
 - `libraries/nova-render/src/metal.nova` (mesh arena, sky, texture FFI)
 - `runtime/metal.m` (mesh arena + sky host code)
@@ -90,10 +107,12 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 - Render radius 2 chunks; one host arena of 800k vertices; greedy meshing
   deferred pending a texture-array sampling decision.
-- Lighting: sky occlusion (faces below their column surface are 46%) plus a
-  radius-13 block-light flood fill from torches and lava. Light is sampled per
-  face, so falloff steps once per block; no AO, no shadows, no fog, and crystal
-  ore no longer glows because it only generates inside stone (D22).
+- Lighting: sky occlusion (cells below their column surface are 46%), a
+  radius-13 block-light flood fill from torches and lava, and per-vertex
+  interpolation with ambient occlusion (100/85/72/58). Sky light is still
+  yes/no per cell and does not propagate sideways, so a cave mouth is lit by its
+  own column test and the torch fill; no shadows, no fog, and crystal ore no
+  longer glows because it only generates inside stone (D22, D23).
 - Water is a static surface, no flow; no entities, creatures, crafting UI,
   farming, multiplayer or dedicated server yet.
 - Only modified chunks are persisted; untouched chunks regenerate from the seed

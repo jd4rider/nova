@@ -387,3 +387,76 @@ Light is sampled per face, not per vertex, so the falloff steps once per block
 instead of interpolating inside a quad. Smooth lighting needs a per-corner
 sample and would triple the lookup count; it is the natural follow-up if the
 block steps read badly in play.
+
+## NC-08.03.01 — per-vertex smooth light and ambient occlusion
+
+```
+$ ../../examples/nova-tool/target/nova/nova-tool test
+… mesh_shade_falls_off_away_from_a_torch ... ok
+… mesh_shade_varies_across_one_face ... ok
+… mesh_ambient_occlusion_darkens_a_corner ... ok
+33 passed, 0 failed
+```
+
+In the session-6 torch room the four corners of a single floor quad are no
+longer one flat colour: at the quad whose block sits at x=12, the corner nearest
+the flame is more than 1000/Q16 brighter than the far corner (the whole face
+used to be 55705). On a lit plain with one stone block standing on the floor —
+so sky light is a flat 100% and only occlusion can differ — the floor vertex
+against the block reads darker than the open one, the open vertex is exactly
+65536, and the pinched one stays above 80% instead of going black. The AO table
+is asserted directly: `mesh_ao_shade` gives 100/85/72/58 for open, one solid
+neighbour, a pocket, and two solid sides.
+
+### Mesh cost, A/B on the same generator
+
+```
+$ git worktree add /tmp/nc-base HEAD        # f28e67c
+$ cd /tmp/nc-base/games/novacraft/debug && ... -tool build && ./target/nova/novacraft-debug
+bench: generate9_ms=188 mesh9_ms=617 quads=37559 verts=225354
+bench: generate9_ms=177 mesh9_ms=625 quads=37559 verts=225354
+bench: generate9_ms=184 mesh9_ms=666 quads=37559 verts=225354
+
+$ cd games/novacraft/debug && ./target/nova/novacraft-debug
+bench: generate9_ms=176 mesh9_ms=190 quads=37559 verts=225354
+bench: generate9_ms=176 mesh9_ms=196 quads=37559 verts=225354
+bench: generate9_ms=177 mesh9_ms=194 quads=37559 verts=225354
+```
+
+The geometry is byte-identical (`quads=37559 verts=225354` in both trees), so
+this is the shading change alone: four corner samples cost less than the
+per-face `store_surface_y` column scans that `mesh_sky_grid` replaces.
+
+### Runtime
+
+```
+$ NOVA_GUI_TRACE=/tmp/nc-trace.log NOVACRAFT_AUTOCLICK="640,356" NOVACRAFT_FRAMES=240 ./target/nova/novacraft
+novacraft: screen=3 (was 0)
+novacraft: play ready chunks=25 vertices=596208 seed=437579
+novacraft: quit saved=true frames=240 ticks=76 seed=437579
+
+present spacing: frames=239 min=6.0ms median=17.0ms p95=21.0ms max=753ms over25ms=3
+```
+
+The 753 ms frame is the first play-ready frame that builds all 25 meshes; it was
+3039 ms in session 6.
+
+### Capture and install
+
+```
+$ NOVACRAFT_CAPTURE=/tmp/nc-smooth.png NOVACRAFT_WORLD=/tmp/nc-smooth.world ./target/nova/novacraft
+novacraft: ready chunks=25 vertices=457290 world_seed=1059657057
+novacraft: headless=done seed=1059657057 chunks=25
+$ ./install-macos.sh
+installed /Applications/NovaCraft.app (0.3.5)
+```
+
+Inspected: identical terrain, sky, water, flowers and hotbar to the session-6
+capture, at the same 457290 vertices; no black, inverted or tinted faces.
+
+### Known limits
+
+Sky light is still yes/no per cell (100% open, 46% under a column), averaged
+across four cells rather than propagated sideways, so a cave mouth is lit only
+by its own column test and the torch fill. No shadows, no fog (shader exception
+still unapproved), and AO is a corner effect rather than a shadow.

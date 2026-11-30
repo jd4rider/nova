@@ -14,7 +14,7 @@ BLOCKED, DEFERRED.
 | NC-05 | Player physics | PARTIAL | AABB collision, step-up, jump, gravity, fall damage; crouch/sprint exist as speed states, no swim or knockback |
 | NC-06 | Mining and building | PARTIAL | DDA raycast, break/place, neighbour remesh, hotbar; no crack progress, no reach/among-inventory rules beyond basics |
 | NC-07 | Blender pipeline | READY | Needs one original tool and one rigged creature exported to GLB, plus `nova-mesh 1` import |
-| NC-08 | Lighting and atmosphere | READY | Skylight/block light propagation, AO, fog, day/night sky |
+| NC-08 | Lighting and atmosphere | PARTIAL | Per-vertex torch falloff, ambient occlusion and day/night sky colour done; AO/smooth light verified in NC-08.03.01, fog gated on a shader exception |
 | NC-09 | World generation expansion | PARTIAL | Biomes, caves, ores, trees, plants; no structures, rivers or biome blending |
 | NC-10 | Save/load | PARTIAL | Versioned manifest, atomic temp+rename, edited chunks and inventory round-trip; no interrupted-write test yet |
 | NC-11 | Inventory and crafting | PARTIAL | Stacks, hotbar, pick-up/put logic, recipe table and tests; no crafting UI |

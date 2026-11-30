@@ -231,16 +231,11 @@ fn mesh_light_shade(level: Int) -> Int {
     return shade
 }
 
-// Light for the cell in front of a face: the brighter of the sky (a cell below
-// the column surface is 46%) and the block light that reached it. An emissive
-// block's own faces are always bright.
-fn mesh_light_at(store: Store, grid: LightGrid, x: Int, y: Int, z: Int, id: Int) -> Int {
-    if block_light(id) > 0 {
-        return 130
-    }
-    let surface = store_surface_y(store, x, z)
+// Brightness of one cell in front of a face: the brighter of the sky (a cell
+// below its column surface is 46%) and the block light that reached it.
+fn mesh_cell_light(store: Store, grid: LightGrid, sky: SkyGrid, x: Int, y: Int, z: Int) -> Int {
     var light = 100
-    if y <= surface {
+    if y <= mesh_surface_at(sky, x, z) {
         light = 46
     }
     let block = mesh_light_shade(light_at(grid, x, y, z))
@@ -250,9 +245,181 @@ fn mesh_light_at(store: Store, grid: LightGrid, x: Int, y: Int, z: Int, id: Int)
     return light
 }
 
+// Ambient occlusion for a face corner from the three cells that touch it: open
+// ground keeps full brightness, one solid neighbour softens the edge, two or
+// three pinch the corner into a contact shadow. This is what makes a block set
+// into a corner read as recessed instead of painted on.
+fn mesh_ao_shade(open_a: Bool, open_b: Bool, open_c: Bool) -> Int {
+    if !open_a && !open_b {
+        return 58
+    }
+    var occluded = 0
+    if !open_a { occluded = occluded + 1 }
+    if !open_b { occluded = occluded + 1 }
+    if !open_c { occluded = occluded + 1 }
+    if occluded == 0 { return 100 }
+    if occluded == 1 { return 85 }
+    return 72
+}
+
+// ---------- per-corner shading ----------
+
+// The two in-plane axes of a face, as 0 x, 1 y, 2 z. A corner offset runs along
+// these; the face normal is the third axis and is already applied by the cell
+// the face looks into.
+fn mesh_face_u_axis(face: Int) -> Int {
+    if face == 2 || face == 3 { return 0 }
+    if face == 0 || face == 1 { return 2 }
+    return 0
+}
+
+fn mesh_face_v_axis(face: Int) -> Int {
+    if face == 2 || face == 3 { return 2 }
+    return 1
+}
+
+fn mesh_corner_bit(index: Int, axis: Int) -> Int {
+    if axis == 0 { return mesh_corner_x(index) }
+    if axis == 1 { return mesh_corner_y(index) }
+    return mesh_corner_z(index)
+}
+
+struct Cell {
+    x: Int,
+    y: Int,
+    z: Int,
+}
+
+fn mesh_cell_step(x: Int, y: Int, z: Int, axis: Int, d: Int) -> Cell {
+    if axis == 0 { return Cell { x: x + d, y: y, z: z } }
+    if axis == 1 { return Cell { x: x, y: y + d, z: z } }
+    return Cell { x: x, y: y, z: z + d }
+}
+
+fn mesh_block_at(chunk: Chunk, store: Store, x: Int, y: Int, z: Int) -> Int {
+    if y < vox_min_y() || y > vox_max_y() {
+        return 0
+    }
+    if vox_chunk_of(x) == chunk.cx && vox_chunk_of(z) == chunk.cz {
+        return chunk_block(chunk, vox_local_of(x), y, vox_local_of(z))
+    }
+    return store_block(store, x, y, z)
+}
+
+// One corner of a face: the average light of the four cells that share that
+// corner, scaled by ambient occlusion. Taking the average instead of the cell
+// straight in front of the face is what turns the per-block falloff into a
+// gradient across a single quad. Opaque cells are left out of the average so a
+// wall darkens the corner through occlusion, not by dropping its light to zero.
+fn mesh_vertex_shade(
+    store: Store,
+    grid: LightGrid,
+    sky: SkyGrid,
+    chunk: Chunk,
+    bx: Int,
+    by: Int,
+    bz: Int,
+    base_light: Int,
+    face: Int,
+    index: Int,
+    id: Int,
+) -> Int {
+    let face_shade = vox_face_shade(face)
+    if block_light(id) > 0 {
+        return face_shade * 130 / 100
+    }
+    let ua = mesh_face_u_axis(face)
+    let va = mesh_face_v_axis(face)
+    var du = 0 - 1
+    if mesh_corner_bit(index, ua) == 1 {
+        du = 1
+    }
+    var dv = 0 - 1
+    if mesh_corner_bit(index, va) == 1 {
+        dv = 1
+    }
+    let a = mesh_cell_step(bx, by, bz, ua, du)
+    let b = mesh_cell_step(bx, by, bz, va, dv)
+    let c = mesh_cell_step(a.x, a.y, a.z, va, dv)
+    let open_a = !block_opaque(mesh_block_at(chunk, store, a.x, a.y, a.z))
+    let open_b = !block_opaque(mesh_block_at(chunk, store, b.x, b.y, b.z))
+    let open_c = !block_opaque(mesh_block_at(chunk, store, c.x, c.y, c.z))
+    var sum = base_light
+    var cells = 1
+    if open_a {
+        sum = sum + mesh_cell_light(store, grid, sky, a.x, a.y, a.z)
+        cells = cells + 1
+    }
+    if open_b {
+        sum = sum + mesh_cell_light(store, grid, sky, b.x, b.y, b.z)
+        cells = cells + 1
+    }
+    if open_c {
+        sum = sum + mesh_cell_light(store, grid, sky, c.x, c.y, c.z)
+        cells = cells + 1
+    }
+    let light = sum / cells
+    let ao = mesh_ao_shade(open_a, open_b, open_c)
+    return face_shade * light / 100 * ao / 100
+}
+
+// ---------- sky columns ----------
+
+// Column heights for the chunk plus a one-block margin. A face cell is already
+// one block outside the block it belongs to, and a corner sample reaches one
+// block past that along the two in-plane axes, so [-1, 16] covers every column
+// a corner can ask about. Caching them costs 324 column scans per chunk instead
+// of one per emitted face.
+fn mesh_sky_margin() -> Int {
+    return 1
+}
+
+struct SkyGrid {
+    x0: Int,
+    z0: Int,
+    sx: Int,
+    sz: Int,
+    ys: List<Int>,
+}
+
+fn mesh_sky_grid(store: Store, cx: Int, cz: Int) -> SkyGrid {
+    let margin = mesh_sky_margin()
+    let width = 16 + margin * 2
+    var ys: List<Int> = []
+    var lz = 0 - margin
+    while lz < 16 + margin {
+        var lx = 0 - margin
+        while lx < 16 + margin {
+            ys.push(store_surface_y(store, cx * 16 + lx, cz * 16 + lz))
+            lx = lx + 1
+        }
+        lz = lz + 1
+    }
+    return SkyGrid {
+        x0: cx * 16 - margin,
+        z0: cz * 16 - margin,
+        sx: width,
+        sz: width,
+        ys: ys,
+    }
+}
+
+// A column outside the grid has no solid block above it in range, so every
+// cell reads as open sky, the same answer `store_surface_y` gives for an
+// unloaded column.
+fn mesh_surface_at(sky: SkyGrid, x: Int, z: Int) -> Int {
+    let lx = x - sky.x0
+    let lz = z - sky.z0
+    if lx < 0 || lx >= sky.sx || lz < 0 || lz >= sky.sz {
+        return vox_min_y() - 1
+    }
+    return sky.ys[lz * sky.sx + lx]
+}
+
 fn mesh_chunk(store: Store, cx: Int, cz: Int) -> Mesh {
     let chunk = store_chunk(store, cx, cz)
     let grid = light_grid_build(store, cx, cz)
+    let sky = mesh_sky_grid(store, cx, cz)
     var verts: List<MeshVertex> = []
     var quads = 0
     var min_x = 0
@@ -288,8 +455,7 @@ fn mesh_chunk(store: Store, cx: Int, cz: Int) -> Mesh {
                                 let light_y = wy + vox_face_dy(face)
                                 let light_x = wx + vox_face_dx(face)
                                 let light_z = wz + vox_face_dz(face)
-                                let light = mesh_light_at(store, grid, light_x, light_y, light_z, id)
-                                let shade = vox_face_shade(face) * light / 100
+                                let base_light = mesh_cell_light(store, grid, sky, light_x, light_y, light_z)
                                 let x0 = wx * 65536
                                 let y0 = wy * 65536
                                 let z0 = wz * 65536
@@ -300,9 +466,35 @@ fn mesh_chunk(store: Store, cx: Int, cz: Int) -> Mesh {
                                 let nx = vox_face_dx(face) * 65536
                                 let ny = vox_face_dy(face) * 65536
                                 let nz = vox_face_dz(face) * 65536
+                                // Corners 3 and 4 repeat corners 0 and 2, so
+                                // each of the quad's four corners is shaded once.
+                                var shade_a = 0
+                                var shade_c = 0
                                 var corner = 0
                                 while corner < 6 {
                                     let index = mesh_corner_index(face, corner)
+                                    var shade = 0
+                                    if corner == 3 {
+                                        shade = shade_a
+                                    } else if corner == 4 {
+                                        shade = shade_c
+                                    } else {
+                                        shade = mesh_vertex_shade(
+                                            store,
+                                            grid,
+                                            sky,
+                                            chunk,
+                                            light_x,
+                                            light_y,
+                                            light_z,
+                                            base_light,
+                                            face,
+                                            index,
+                                            id,
+                                        )
+                                        if corner == 0 { shade_a = shade }
+                                        if corner == 2 { shade_c = shade }
+                                    }
                                     let px = x0 + mesh_corner_x(index) * 65536
                                     let py = y0 + mesh_corner_y(index) * 65536
                                     let pz = z0 + mesh_corner_z(index) * 65536

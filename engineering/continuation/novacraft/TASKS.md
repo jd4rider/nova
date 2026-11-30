@@ -12,6 +12,18 @@ Format: `ID — scope — status — acceptance — evidence`.
 - **NC-10.02.01** Interrupted write recovery — READY — kill during save, reopen,
   no partial world, temp file cleaned.
 
+## VERIFIED (session 7)
+
+- **NC-08.03.01** Per-vertex smooth lighting and ambient occlusion — VERIFIED —
+  a face interpolates between its four corners instead of taking one brightness,
+  and a corner with solid neighbours darkens. Acceptance: in the session-6 torch
+  room the near and far corners of the same floor quad differ (the face used to
+  be one flat 55705); on a lit plain a floor vertex against a stone block is
+  darker than an open one (100% → 85%); quads/vertices unchanged. Evidence: 33
+  tests pass, including `mesh_shade_varies_across_one_face` and
+  `mesh_ambient_occlusion_darkens_a_corner`; the mesher's per-chunk sky columns
+  are cached, taking nine chunks from 617–666 ms to 190–196 ms.
+
 ## VERIFIED (session 6)
 
 - **NC-08.02.02** Torch falloff — VERIFIED — a placed torch darkens smoothly
