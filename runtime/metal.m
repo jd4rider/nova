@@ -1083,6 +1083,31 @@ int64_t nova_metal_mesh_commit(int64_t handle) {
     return 1;
 }
 
+/* Copies one chunk's range from the CPU arena into the shared vertex buffer
+ * after it was rewritten in place. The arena is already on the GPU, so a
+ * per-frame viewmodel (or any small animated chunk) does not need a full
+ * commit and its whole-arena copy. */
+int64_t nova_metal_mesh_chunk_upload(int64_t handle, int64_t key) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    if (nova_mesh_active || !nova_mesh_buffer || !nova_mesh_vertices) return 0;
+    int chunk = 0;
+    while (chunk < nova_mesh_chunks) {
+        if (nova_mesh_chunk_key[chunk] == key) {
+            int start = nova_mesh_chunk_start[chunk];
+            int count = nova_mesh_chunk_count[chunk];
+            if (count <= 0 || start < 0) return 0;
+            if (start + count > nova_mesh_buffer_capacity) return 0;
+            memcpy((char *)nova_mesh_buffer.contents + (size_t)start * sizeof(NovaMetalVertex),
+                   nova_mesh_vertices + start,
+                   (size_t)count * sizeof(NovaMetalVertex));
+            nova_mesh_uploaded = 1;
+            return 1;
+        }
+        chunk++;
+    }
+    return 0;
+}
+
 /* Removes a chunk's mesh from the draw list (streaming unload). */
 int64_t nova_metal_mesh_chunk_drop(int64_t handle, int64_t key) {
     if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;

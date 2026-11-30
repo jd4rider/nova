@@ -1,0 +1,308 @@
+import "../../../libraries/nova-voxel/src/model.nova"
+import "../../../libraries/nova-voxel/src/glb.nova"
+
+// NC-07 acceptance: Blender's GLB exports import into `nova-mesh 1` models and
+// a model places its triangles in the world with the right tint.
+
+extern "C" fn nova_fs_read_bytes(path: String) -> String
+extern "C" fn nova_fs_exists(path: String) -> Int
+
+struct ByteBuffer {
+    bytes: List<Int>,
+}
+
+fn same_int(actual: Int, expected: Int) {
+    if actual != expected {
+        panic("expected ${expected}, got ${actual}")
+    }
+}
+
+fn is_true(value: Bool) {
+    if !value {
+        panic("expected true")
+    }
+}
+
+fn is_false(value: Bool) {
+    if value {
+        panic("expected false")
+    }
+}
+
+fn u32_bytes(value: Int) -> List<Int> {
+    var out: List<Int> = []
+    out.push(value % 256)
+    out.push((value / 256) % 256)
+    out.push((value / 65536) % 256)
+    out.push((value / 16777216) % 256)
+    return out
+}
+
+fn ascii_bytes(text: String) -> List<Int> {
+    return text.bytes()
+}
+
+fn padded(bytes: List<Int>, padding: Int, to_multiple: Int) -> List<Int> {
+    var out = bytes
+    while out.len() % to_multiple != 0 {
+        out.push(padding)
+    }
+    return out
+}
+
+// Three little-endian float32 positions ((0,0,0), (1,0,0), (0,1,0)) followed
+// by the uint16 index triple 0,1,2 and two pad bytes.
+fn triangle_bin() -> List<Int> {
+    var out: List<Int> = []
+    var i = 0
+    while i < 12 {
+        out.push(0)
+        i = i + 1
+    }
+    out.push(0)
+    out.push(0)
+    out.push(128)
+    out.push(63)
+    i = 0
+    while i < 8 {
+        out.push(0)
+        i = i + 1
+    }
+    i = 0
+    while i < 4 {
+        out.push(0)
+        i = i + 1
+    }
+    out.push(0)
+    out.push(0)
+    out.push(128)
+    out.push(63)
+    i = 0
+    while i < 4 {
+        out.push(0)
+        i = i + 1
+    }
+    out.push(0)
+    out.push(0)
+    out.push(1)
+    out.push(0)
+    out.push(2)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    return out
+}
+
+// One triangle (0,0,0) (1,0,0) (0,1,0) with no NORMAL accessor, material "fur".
+fn triangle_glb() -> List<Int> {
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{\"name\":\"fur\"}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}]}"
+    let json_bytes = padded(ascii_bytes(json), 32, 4)
+    let bin = triangle_bin()
+    let json_length = json_bytes.len()
+    let total = 12 + 8 + json_length + 8 + bin.len()
+    var out: List<Int> = []
+    out.push(103)
+    out.push(108)
+    out.push(84)
+    out.push(70)
+    let version = u32_bytes(2)
+    var i = 0
+    while i < version.len() {
+        out.push(version[i])
+        i = i + 1
+    }
+    let length = u32_bytes(total)
+    i = 0
+    while i < length.len() {
+        out.push(length[i])
+        i = i + 1
+    }
+    let json_size = u32_bytes(json_length)
+    i = 0
+    while i < json_size.len() {
+        out.push(json_size[i])
+        i = i + 1
+    }
+    out.push(74)
+    out.push(83)
+    out.push(79)
+    out.push(78)
+    i = 0
+    while i < json_bytes.len() {
+        out.push(json_bytes[i])
+        i = i + 1
+    }
+    let bin_size = u32_bytes(bin.len())
+    i = 0
+    while i < bin_size.len() {
+        out.push(bin_size[i])
+        i = i + 1
+    }
+    out.push(66)
+    out.push(73)
+    out.push(78)
+    out.push(0)
+    i = 0
+    while i < bin.len() {
+        out.push(bin[i])
+        i = i + 1
+    }
+    return out
+}
+
+@test
+fn glb_floats_decode_to_fixed_point() {
+    // 0.5, -1.0 and 0.075 as little-endian IEEE-754 singles.
+    var half: List<Int> = [0, 0, 0, 63]
+    same_int(glb_f32(half, 0), 32768)
+    var negative: List<Int> = [0, 0, 128, 191]
+    same_int(glb_f32(negative, 0), 0 - 65536)
+    var small: List<Int> = [154, 153, 153, 61]
+    same_int(glb_f32(small, 0), 4915)
+    var zero: List<Int> = [0, 0, 0, 0]
+    same_int(glb_f32(zero, 0), 0)
+}
+
+@test
+fn glb_reader_takes_a_triangle_out_of_the_file() {
+    let bytes = triangle_glb()
+    same_int(glb_animation_count(bytes), 0)
+    let model = glb_parse(bytes, "triangle")
+    if !model.ok {
+        panic("triangle did not parse: ${model.error}")
+    }
+    same_int(model.count, 1)
+    same_int(model.positions.len(), 9)
+    // The material name picks the group, which picks the tint.
+    same_int(model.groups[0], model_group_from_name("fur"))
+    same_int(model.positions[0], 0)
+    same_int(model.positions[3], 65536)
+    same_int(model.positions[4], 0)
+    same_int(model.positions[7], 65536)
+    // No NORMAL accessor: the face normal is computed from the winding.
+    same_int(model.normals[6], 0)
+    same_int(model.normals[7], 0)
+    same_int(model.normals[8], 65536)
+    let written = model_write(model)
+    let again = model_parse(written)
+    if !again.ok {
+        panic("baked text did not parse: ${again.error}")
+    }
+    same_int(again.count, 1)
+    same_int(again.positions[3], 65536)
+    same_int(again.groups[0], model.groups[0])
+    // A file cut short is rejected rather than half loaded.
+    var truncated: List<Int> = []
+    var i = 0
+    while i < 40 {
+        truncated.push(bytes[i])
+        i = i + 1
+    }
+    is_false(glb_parse(truncated, "cut").ok)
+    is_false(glb_parse([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], "junk").ok)
+}
+
+@test
+fn model_placement_puts_triangles_in_the_world() {
+    var positions: List<Int> = [0, 0, 0, 65536, 0, 0, 0, 65536, 0]
+    var normals: List<Int> = [0, 65536, 0, 0, 65536, 0, 0, 65536, 0]
+    var groups: List<Int> = [0]
+    let model = Model {
+        ok: true,
+        name: "probe",
+        count: 1,
+        positions: positions,
+        normals: normals,
+        groups: groups,
+        error: "",
+    }
+    let verts = model_place(model, vec3(fx(2), fx(3), fx(4)), vec3(65536, 0, 0), vec3(0, 65536, 0), vec3(0, 0, 65536), 65536, 65536)
+    same_int(verts.len(), 3)
+    same_int(verts[0].x, fx(2))
+    same_int(verts[0].y, fx(3))
+    same_int(verts[0].z, fx(4))
+    same_int(verts[1].x, fx(3))
+    same_int(verts[2].y, fx(4))
+    // A face turned up keeps its full tint; the skin tint is the group 0 one.
+    let tint = model_tint(0)
+    same_int(verts[0].r, model_channel(tint, 0))
+    same_int(verts[0].g, model_channel(tint, 1))
+    same_int(verts[0].b, model_channel(tint, 2))
+    same_int(verts[0].a, 65536)
+    // Scaled down by half around the same origin.
+    let half = model_place(model, vec3(0, 0, 0), vec3(65536, 0, 0), vec3(0, 65536, 0), vec3(0, 0, 65536), 32768, 65536)
+    same_int(half[1].x, 32768)
+    same_int(half[2].y, 32768)
+    // A sideways face is darker than an up-facing one.
+    var sideways: List<Int> = [65536, 0, 0, 65536, 0, 0, 65536, 0, 0]
+    var side_groups: List<Int> = [0]
+    let side_model = Model { ok: true, name: "s", count: 1, positions: positions, normals: sideways, groups: side_groups, error: "" }
+    let side = model_place(side_model, vec3(0, 0, 0), vec3(65536, 0, 0), vec3(0, 65536, 0), vec3(0, 0, 65536), 65536, 65536)
+    is_true(side[0].r < verts[0].r)
+}
+
+@test
+fn shipped_blender_assets_import_and_keep_their_silhouette() {
+    let names: List<String> = ["hand_arm_right", "creature_grazer"]
+    var i = 0
+    while i < names.len() {
+        let name = names[i]
+        let glb_path = "assets/blender/${name}.glb"
+        let baked_path = "assets/models/${name}.novamesh"
+        if nova_fs_exists(glb_path) != 1 || nova_fs_exists(baked_path) != 1 {
+            panic("missing asset for ${name}")
+        }
+        let from_glb = glb_parse(nova_fs_read_bytes(glb_path).bytes(), name)
+        if !from_glb.ok {
+            panic("${name}: ${from_glb.error}")
+        }
+        let baked = model_parse(nova_fs_read_bytes(baked_path))
+        if !baked.ok {
+            panic("${name} baked: ${baked.error}")
+        }
+        same_int(from_glb.count, baked.count)
+        same_int(from_glb.positions.len(), baked.positions.len())
+        let a = model_bounds(from_glb)
+        let b = model_bounds(baked)
+        same_int(a.min_x, b.min_x)
+        same_int(a.max_y, b.max_y)
+        i = i + 1
+    }
+    let hand = model_parse(nova_fs_read_bytes("assets/models/hand_arm_right.novamesh"))
+    let hand_bounds = model_bounds(hand)
+    same_int(hand.count, 96)
+    // Sleeve hangs below the grip, pick reaches forward along -Z.
+    is_true(hand_bounds.min_y < 0 - fx(2) / 5)
+    is_true(hand_bounds.min_z < 0 - fx(1) / 2)
+    is_true(hand_bounds.max_y <= 65536 / 100)
+    let grazer = model_parse(nova_fs_read_bytes("assets/models/creature_grazer.novamesh"))
+    let grazer_bounds = model_bounds(grazer)
+    same_int(grazer.count, 216)
+    // Feet on the floor of the file, a little over one block tall.
+    same_int(grazer_bounds.min_y, 0)
+    is_true(grazer_bounds.max_y > fx(1))
+    is_true(grazer_bounds.max_y < fx(3) / 2)
+    // Three material groups reached the tint table.
+    var seen: List<Int> = []
+    var t = 0
+    while t < grazer.count {
+        if !model_has(seen, grazer.groups[t]) {
+            seen.push(grazer.groups[t])
+        }
+        t = t + 1
+    }
+    same_int(seen.len(), 3)
+    // The rig and its clips are still in the GLB for the animation slice.
+    same_int(glb_animation_count(nova_fs_read_bytes("assets/blender/creature_grazer.glb").bytes()), 3)
+}
+
+fn model_has(values: List<Int>, value: Int) -> Bool {
+    var i = 0
+    while i < values.len() {
+        if values[i] == value {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}

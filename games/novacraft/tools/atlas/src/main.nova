@@ -340,6 +340,12 @@ fn atlas_pixel(tile: Int, x: Int, y: Int) -> Int {
         }
         return rgb(24, 24, 28)
     }
+    if tile == 63 {
+        // The last cell is flat white, reserved for imported models: the mesh
+        // pass multiplies the sampled texel by the vertex colour, so a white
+        // sample lets a triangle carry its own tint (NC-07).
+        return rgb(255, 255, 255)
+    }
     // Unused cells are a magenta checker so a wrong tile index is visible.
     if (x / 4 + y / 4) % 2 == 0 {
         return rgb(236, 74, 210)

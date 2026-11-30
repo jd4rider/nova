@@ -1,0 +1,371 @@
+// NovaCraft model assets: the `nova-mesh 1` form Blender exports are baked to.
+//
+// The engine's scene tools use the same text format (reviewed in
+// engineering/continuation/engine/sessions/2026-11-29-mesh-assets.md): a
+// name, validated bounds, then one `tri` line per triangle carrying a material
+// group and three corners with their normals, all Q16.16. NovaCraft keeps its
+// own small reader because the engine module also owns the OBJ importer and its
+// `Mesh` type would collide with the voxel mesher's.
+//
+// Groups are the Blender material names reduced to eight tint slots. Model
+// vertices are sampled from one flat white atlas cell (63) and multiplied by
+// the vertex colour, so imported art needs no new texture and no shader change.
+
+import "mesh.nova"
+import "../../nova-engine/src/math.nova"
+
+struct Model {
+    ok: Bool,
+    name: String,
+    count: Int,
+    // Nine Q16.16 values per triangle: three corners, each x y z.
+    positions: List<Int>,
+    normals: List<Int>,
+    groups: List<Int>,
+    error: String,
+}
+
+struct ModelBounds {
+    ok: Bool,
+    min_x: Int,
+    min_y: Int,
+    min_z: Int,
+    max_x: Int,
+    max_y: Int,
+    max_z: Int,
+}
+
+struct ModelNumber {
+    ok: Bool,
+    value: Int,
+}
+
+fn model_max_triangles() -> Int {
+    return 4096
+}
+
+// Atlas cell reserved for tinted model geometry: a flat white square, so the
+// vertex colour is the whole surface colour.
+fn model_tint_cell() -> Int {
+    return 63
+}
+
+fn model_empty(message: String) -> Model {
+    var none: List<Int> = []
+    return Model {
+        ok: false,
+        name: "",
+        count: 0,
+        positions: none,
+        normals: none,
+        groups: none,
+        error: message,
+    }
+}
+
+// Packed 0xRRGGBB. Order matches the Blender material names in
+// assets/blender/author_assets.py.
+fn model_tint(group: Int) -> Int {
+    if group == 0 { return 214 * 65536 + 164 * 256 + 116 } // skin
+    if group == 1 { return 56 * 65536 + 92 * 256 + 164 }   // sleeve
+    if group == 2 { return 122 * 65536 + 86 * 256 + 54 }   // wood
+    if group == 3 { return 140 * 65536 + 140 * 256 + 146 } // stone
+    if group == 4 { return 236 * 65536 + 228 * 256 + 208 } // fur
+    if group == 5 { return 58 * 65536 + 52 * 256 + 48 }    // dark
+    if group == 6 { return 196 * 65536 + 186 * 256 + 160 } // horn
+    return 196 * 65536 + 72 * 256 + 64                      // accent
+}
+
+// Blender material name -> tint group. Unknown names keep the accent so a new
+// material is visible rather than invisible.
+fn model_group_from_name(name: String) -> Int {
+    if name == "skin" { return 0 }
+    if name == "sleeve" { return 1 }
+    if name == "wood" { return 2 }
+    if name == "stone" { return 3 }
+    if name == "fur" { return 4 }
+    if name == "dark" { return 5 }
+    if name == "horn" { return 6 }
+    return 7
+}
+
+fn model_channel(tint: Int, channel: Int) -> Int {
+    var value = tint % 256
+    if channel == 0 {
+        value = tint / 65536
+    }
+    if channel == 1 {
+        value = (tint / 256) % 256
+    }
+    return value * 65536 / 255
+}
+
+fn model_uv_u() -> Int {
+    let cell = model_tint_cell()
+    return mesh_cell_u0(cell) + (mesh_cell_u1(cell) - mesh_cell_u0(cell)) / 2
+}
+
+fn model_uv_v() -> Int {
+    let cell = model_tint_cell()
+    return mesh_cell_v0(cell) + (mesh_cell_v1(cell) - mesh_cell_v0(cell)) / 2
+}
+
+// ---------- nova-mesh 1 text ----------
+
+fn model_number(token: String) -> ModelNumber {
+    let digits = token.bytes()
+    if digits.len() == 0 {
+        return ModelNumber { ok: false, value: 0 }
+    }
+    var i = 0
+    var negative = false
+    if digits[0] == 45 {
+        negative = true
+        i = 1
+        if digits.len() == 1 {
+            return ModelNumber { ok: false, value: 0 }
+        }
+    }
+    var value = 0
+    while i < digits.len() {
+        let code = digits[i]
+        if code < 48 || code > 57 {
+            return ModelNumber { ok: false, value: 0 }
+        }
+        value = value * 10 + (code - 48)
+        i = i + 1
+    }
+    if negative {
+        value = 0 - value
+    }
+    return ModelNumber { ok: true, value: value }
+}
+
+fn model_tokens(line: String) -> List<String> {
+    let parts = line.split(" ")
+    var tokens: List<String> = []
+    var i = 0
+    while i < parts.len() {
+        if parts[i].len() > 0 {
+            tokens.push(parts[i])
+        }
+        i = i + 1
+    }
+    return tokens
+}
+
+fn model_bounds(model: Model) -> ModelBounds {
+    if !model.ok || model.count == 0 {
+        return ModelBounds { ok: false, min_x: 0, min_y: 0, min_z: 0, max_x: 0, max_y: 0, max_z: 0 }
+    }
+    var min_x = model.positions[0]
+    var min_y = model.positions[1]
+    var min_z = model.positions[2]
+    var max_x = model.positions[0]
+    var max_y = model.positions[1]
+    var max_z = model.positions[2]
+    var i = 0
+    while i < model.positions.len() {
+        let x = model.positions[i]
+        let y = model.positions[i + 1]
+        let z = model.positions[i + 2]
+        if x < min_x { min_x = x }
+        if y < min_y { min_y = y }
+        if z < min_z { min_z = z }
+        if x > max_x { max_x = x }
+        if y > max_y { max_y = y }
+        if z > max_z { max_z = z }
+        i = i + 3
+    }
+    return ModelBounds { ok: true, min_x: min_x, min_y: min_y, min_z: min_z, max_x: max_x, max_y: max_y, max_z: max_z }
+}
+
+fn model_write(model: Model) -> String {
+    if !model.ok || model.count == 0 {
+        return ""
+    }
+    let bounds = model_bounds(model)
+    var name = model.name.trim().replace(" ", "_")
+    if name.len() == 0 {
+        name = "mesh"
+    }
+    var text = "nova-mesh 1\n"
+    text = text + "# Q16.16 integers. bounds: min xyz, max xyz. tri: group, three corners, three corner normals.\n"
+    text = text + "name ${name}\n"
+    text = text + "bounds ${bounds.min_x} ${bounds.min_y} ${bounds.min_z} ${bounds.max_x} ${bounds.max_y} ${bounds.max_z}\n"
+    var t = 0
+    while t < model.count {
+        let at = t * 9
+        var line = "tri ${model.groups[t]}"
+        var k = 0
+        while k < 9 {
+            line = line + " ${model.positions[at + k]}"
+            k = k + 1
+        }
+        k = 0
+        while k < 9 {
+            line = line + " ${model.normals[at + k]}"
+            k = k + 1
+        }
+        text = text + line + "\n"
+        t = t + 1
+    }
+    return text
+}
+
+fn model_parse(text: String) -> Model {
+    let lines = text.split("\n")
+    var header = false
+    var name = ""
+    var has_bounds = false
+    var min_x = 0
+    var min_y = 0
+    var min_z = 0
+    var max_x = 0
+    var max_y = 0
+    var max_z = 0
+    var positions: List<Int> = []
+    var normals: List<Int> = []
+    var groups: List<Int> = []
+    var count = 0
+    var i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.len() > 0 && !line.starts_with("#") {
+            if !header {
+                if line != "nova-mesh 1" {
+                    return model_empty("not a nova-mesh 1 asset")
+                }
+                header = true
+            } else {
+                let tokens = model_tokens(line)
+                if tokens.len() == 2 && tokens[0] == "name" {
+                    name = tokens[1]
+                } else if tokens.len() == 2 && tokens[0] == "source" {
+                    // Accepted for compatibility with the engine's writer; the
+                    // length of the mesh's own source is not used here.
+                    if !model_number(tokens[1]).ok {
+                        return model_empty("malformed source on line ${i + 1}")
+                    }
+                } else if tokens.len() == 7 && tokens[0] == "bounds" {
+                    let a = model_number(tokens[1])
+                    let b = model_number(tokens[2])
+                    let c = model_number(tokens[3])
+                    let d = model_number(tokens[4])
+                    let e = model_number(tokens[5])
+                    let f = model_number(tokens[6])
+                    if !a.ok || !b.ok || !c.ok || !d.ok || !e.ok || !f.ok {
+                        return model_empty("malformed bounds on line ${i + 1}")
+                    }
+                    min_x = a.value
+                    min_y = b.value
+                    min_z = c.value
+                    max_x = d.value
+                    max_y = e.value
+                    max_z = f.value
+                    has_bounds = true
+                } else if tokens.len() == 20 && tokens[0] == "tri" {
+                    if count >= model_max_triangles() {
+                        return model_empty("model has more than ${model_max_triangles()} triangles")
+                    }
+                    let group = model_number(tokens[1])
+                    if !group.ok || group.value < 0 || group.value > 7 {
+                        return model_empty("bad triangle group on line ${i + 1}")
+                    }
+                    var k = 2
+                    while k < 20 {
+                        let value = model_number(tokens[k])
+                        if !value.ok {
+                            return model_empty("malformed triangle on line ${i + 1}")
+                        }
+                        if k < 11 {
+                            positions.push(value.value)
+                        } else {
+                            normals.push(value.value)
+                        }
+                        k = k + 1
+                    }
+                    groups.push(group.value)
+                    count = count + 1
+                } else {
+                    return model_empty("unexpected line ${i + 1}")
+                }
+            }
+        }
+        i = i + 1
+    }
+    if !header {
+        return model_empty("not a nova-mesh 1 asset")
+    }
+    if count == 0 {
+        return model_empty("no triangles")
+    }
+    if !has_bounds {
+        return model_empty("missing bounds")
+    }
+    let model = Model {
+        ok: true,
+        name: name,
+        count: count,
+        positions: positions,
+        normals: normals,
+        groups: groups,
+        error: "",
+    }
+    let bounds = model_bounds(model)
+    if !bounds.ok || bounds.min_x != min_x || bounds.min_y != min_y || bounds.min_z != min_z || bounds.max_x != max_x || bounds.max_y != max_y || bounds.max_z != max_z {
+        return model_empty("bounds do not match geometry")
+    }
+    return model
+}
+
+// ---------- placement ----------
+
+// Local model (x right, y up, z toward the viewer) -> world vertices, given a
+// right-handed basis. `scale` and `shade` are Q16.16; the tint of each
+// triangle's group multiplies `shade`.
+fn model_place(model: Model, origin: Vec3, x_axis: Vec3, y_axis: Vec3, z_axis: Vec3, scale: Int, shade: Int) -> List<MeshVertex> {
+    var out: List<MeshVertex> = []
+    if !model.ok {
+        return out
+    }
+    var t = 0
+    while t < model.count {
+        let at = t * 9
+        let tint = model_tint(model.groups[t])
+        var k = 0
+        while k < 3 {
+            let lx = model.positions[at + k * 3]
+            let ly = model.positions[at + k * 3 + 1]
+            let lz = model.positions[at + k * 3 + 2]
+            let px = fx_mul(lx, x_axis.x) + fx_mul(ly, y_axis.x) + fx_mul(lz, z_axis.x)
+            let py = fx_mul(lx, x_axis.y) + fx_mul(ly, y_axis.y) + fx_mul(lz, z_axis.y)
+            let pz = fx_mul(lx, x_axis.z) + fx_mul(ly, y_axis.z) + fx_mul(lz, z_axis.z)
+            let nx = fx_mul(model.normals[at + k * 3], x_axis.x) + fx_mul(model.normals[at + k * 3 + 1], y_axis.x) + fx_mul(model.normals[at + k * 3 + 2], z_axis.x)
+            let ny = fx_mul(model.normals[at + k * 3], x_axis.y) + fx_mul(model.normals[at + k * 3 + 1], y_axis.y) + fx_mul(model.normals[at + k * 3 + 2], z_axis.y)
+            let nz = fx_mul(model.normals[at + k * 3], x_axis.z) + fx_mul(model.normals[at + k * 3 + 1], y_axis.z) + fx_mul(model.normals[at + k * 3 + 2], z_axis.z)
+            let normal = v3_normalize(vec3(nx, ny, nz))
+            // A face turned up keeps the full tint, one facing sideways is 80%
+            // and one facing down 60%, so an imported model reads in 3D.
+            let lit = 60 + 40 * (normal.y + 65536) / 131072
+            let brightness = shade * lit / 100
+            out.push(MeshVertex {
+                x: origin.x + fx_mul(scale, px),
+                y: origin.y + fx_mul(scale, py),
+                z: origin.z + fx_mul(scale, pz),
+                u: model_uv_u(),
+                v: model_uv_v(),
+                r: fx_mul(model_channel(tint, 0), brightness),
+                g: fx_mul(model_channel(tint, 1), brightness),
+                b: fx_mul(model_channel(tint, 2), brightness),
+                a: 65536,
+                nx: normal.x,
+                ny: normal.y,
+                nz: normal.z,
+            })
+            k = k + 1
+        }
+        t = t + 1
+    }
+    return out
+}

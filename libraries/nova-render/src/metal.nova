@@ -43,12 +43,18 @@ extern "C" fn nova_metal_mesh_texture(handle: Int, path: String) -> Int
 extern "C" fn nova_metal_mesh_texture_materials(handle: Int) -> Int
 extern "C" fn nova_metal_mesh_info(handle: Int, field: Int) -> Int
 extern "C" fn nova_metal_mesh_reset(handle: Int) -> Unit
+extern "C" fn nova_metal_mesh_chunk_upload(handle: Int, key: Int) -> Int
 extern "C" fn nova_metal_mesh_chunk_drop(handle: Int, key: Int) -> Int
 extern "C" fn nova_metal_sky(handle: Int, red: Int, green: Int, blue: Int) -> Int
 extern "C" fn nova_metal_fog(handle: Int, red: Int, green: Int, blue: Int, end: Int) -> Int
 
 fn mesh_chunk_drop(handle: Int, key: Int) -> Int {
     return nova_metal_mesh_chunk_drop(handle, key)
+}
+
+// Re-copies one rewritten chunk range to the GPU without a full arena commit.
+fn mesh_chunk_upload(handle: Int, key: Int) -> Int {
+    return nova_metal_mesh_chunk_upload(handle, key)
 }
 
 // Clear colour for the offscreen frame.

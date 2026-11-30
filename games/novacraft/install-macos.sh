@@ -23,6 +23,10 @@ echo "==> atlas"
 (cd "$here/tools/atlas" && "$nova_tool" build >/dev/null)
 (cd "$here" && ./tools/atlas/target/nova/novacraft-atlas >/dev/null)
 
+echo "==> models"
+(cd "$here/tools/model" && "$nova_tool" build >/dev/null)
+(cd "$here" && ./tools/model/target/nova/novacraft-model)
+
 echo "==> game"
 (cd "$here" && "$nova_tool" build >/dev/null)
 
@@ -31,6 +35,7 @@ rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$here/target/nova/novacraft" "$bundle/Contents/MacOS/$app_name"
 cp "$here/assets/blocks.png" "$bundle/Contents/Resources/blocks.png"
+cp "$here"/assets/models/*.novamesh "$bundle/Contents/Resources/"
 
 if [ -f "$here/assets/icon.png" ]; then
   iconset="$here/dist/$app_name.iconset"

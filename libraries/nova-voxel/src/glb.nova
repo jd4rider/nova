@@ -1,0 +1,650 @@
+// glTF 2.0 binary (.glb) import for NovaCraft's Blender assets.
+//
+// Only the subset the exporter writes is read: one mesh whose primitives name
+// POSITION, NORMAL and (optionally) indices and a material. Nodes, skins and
+// animation clips stay in the GLB for later work; the model that reaches the
+// game is the bind-pose geometry in Q16.16, written as `nova-mesh 1`.
+//
+// Nova has no JSON library and no bitwise operators, so the scanner walks the
+// raw bytes: keys are matched byte-for-byte, numbers are accumulated by digit,
+// and IEEE-754 singles are rebuilt arithmetically from their exponent and
+// mantissa. Everything is bounded and every failure returns a Model that says
+// why, so a bad asset cannot half-load.
+
+import "model.nova"
+import "../../nova-engine/src/math.nova"
+
+struct GlbSpan {
+    ok: Bool,
+    start: Int,
+    end: Int,
+}
+
+struct GlbAccessor {
+    component: Int,
+    count: Int,
+    view: Int,
+    offset: Int,
+}
+
+struct GlbBuf {
+    offset: Int,
+    length: Int,
+    stride: Int,
+}
+
+fn glb_span(start: Int, end: Int) -> GlbSpan {
+    return GlbSpan { ok: true, start: start, end: end }
+}
+
+fn glb_no_span() -> GlbSpan {
+    return GlbSpan { ok: false, start: 0, end: 0 }
+}
+
+fn glb_is_space(code: Int) -> Bool {
+    return code == 32 || code == 10 || code == 13 || code == 9
+}
+
+fn glb_skip_ws(bytes: List<Int>, at: Int) -> Int {
+    var i = at
+    while i < bytes.len() && glb_is_space(bytes[i]) {
+        i = i + 1
+    }
+    return i
+}
+
+// `at` is the opening quote; returns the index just past the closing quote.
+fn glb_skip_string(bytes: List<Int>, at: Int) -> Int {
+    var i = at + 1
+    while i < bytes.len() {
+        let code = bytes[i]
+        if code == 92 {
+            i = i + 2
+        } else if code == 34 {
+            return i + 1
+        } else {
+            i = i + 1
+        }
+    }
+    return i
+}
+
+// `at` is the first byte of a value; returns the index just past it.
+fn glb_skip_value(bytes: List<Int>, at: Int) -> Int {
+    var i = glb_skip_ws(bytes, at)
+    if i >= bytes.len() {
+        return i
+    }
+    let code = bytes[i]
+    if code == 34 {
+        return glb_skip_string(bytes, i)
+    }
+    if code == 123 || code == 91 {
+        let close = code + 2
+        var depth = 1
+        i = i + 1
+        while i < bytes.len() && depth > 0 {
+            let inner = bytes[i]
+            if inner == 34 {
+                i = glb_skip_string(bytes, i)
+            } else {
+                if inner == code {
+                    depth = depth + 1
+                }
+                if inner == close {
+                    depth = depth - 1
+                }
+                i = i + 1
+            }
+        }
+        return i
+    }
+    while i < bytes.len() {
+        let inner = bytes[i]
+        if inner == 44 || inner == 125 || inner == 93 || glb_is_space(inner) {
+            return i
+        }
+        i = i + 1
+    }
+    return i
+}
+
+fn glb_key_matches(bytes: List<Int>, quote_start: Int, quote_end: Int, key: String) -> Bool {
+    let wanted = key.bytes()
+    if quote_end - quote_start - 2 != wanted.len() {
+        return false
+    }
+    var i = 0
+    while i < wanted.len() {
+        if bytes[quote_start + 1 + i] != wanted[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn glb_field(bytes: List<Int>, object_start: Int, key: String) -> GlbSpan {
+    var i = glb_skip_ws(bytes, object_start + 1)
+    while i < bytes.len() {
+        if bytes[i] != 34 {
+            return glb_no_span()
+        }
+        let key_start = i
+        let key_end = glb_skip_string(bytes, i)
+        let colon = glb_skip_ws(bytes, key_end)
+        if colon >= bytes.len() || bytes[colon] != 58 {
+            return glb_no_span()
+        }
+        let value_start = glb_skip_ws(bytes, colon + 1)
+        let value_end = glb_skip_value(bytes, value_start)
+        if glb_key_matches(bytes, key_start, key_end, key) {
+            return glb_span(value_start, value_end)
+        }
+        i = glb_skip_ws(bytes, value_end)
+        if i >= bytes.len() || bytes[i] != 44 {
+            return glb_no_span()
+        }
+        i = glb_skip_ws(bytes, i + 1)
+    }
+    return glb_no_span()
+}
+
+fn glb_array_count(bytes: List<Int>, array_start: Int) -> Int {
+    var i = glb_skip_ws(bytes, array_start + 1)
+    var n = 0
+    while i < bytes.len() && bytes[i] != 93 {
+        let end = glb_skip_value(bytes, i)
+        n = n + 1
+        i = glb_skip_ws(bytes, end)
+        if i < bytes.len() && bytes[i] == 44 {
+            i = glb_skip_ws(bytes, i + 1)
+        }
+    }
+    return n
+}
+
+fn glb_array_item(bytes: List<Int>, array_start: Int, index: Int) -> GlbSpan {
+    var i = glb_skip_ws(bytes, array_start + 1)
+    var n = 0
+    while i < bytes.len() && bytes[i] != 93 {
+        let end = glb_skip_value(bytes, i)
+        if n == index {
+            return glb_span(i, end)
+        }
+        n = n + 1
+        i = glb_skip_ws(bytes, end)
+        if i < bytes.len() && bytes[i] == 44 {
+            i = glb_skip_ws(bytes, i + 1)
+        }
+    }
+    return glb_no_span()
+}
+
+// Integer prefix of a JSON number; a fractional or exponent suffix is dropped.
+fn glb_int(bytes: List<Int>, span: GlbSpan) -> Int {
+    if !span.ok {
+        return 0
+    }
+    var i = glb_skip_ws(bytes, span.start)
+    var negative = false
+    if i < span.end && bytes[i] == 45 {
+        negative = true
+        i = i + 1
+    }
+    var value = 0
+    while i < span.end {
+        let code = bytes[i]
+        if code < 48 || code > 57 {
+            return value
+        }
+        value = value * 10 + (code - 48)
+        i = i + 1
+    }
+    if negative {
+        return 0 - value
+    }
+    return value
+}
+
+fn glb_u32(bytes: List<Int>, at: Int) -> Int {
+    if at + 3 >= bytes.len() {
+        return 0 - 1
+    }
+    return bytes[at] + bytes[at + 1] * 256 + bytes[at + 2] * 65536 + bytes[at + 3] * 16777216
+}
+
+fn glb_slice(bytes: List<Int>, from: Int, to: Int) -> List<Int> {
+    var out: List<Int> = []
+    var i = from
+    while i < to && i < bytes.len() {
+        out.push(bytes[i])
+        i = i + 1
+    }
+    return out
+}
+
+// Little-endian IEEE-754 single to Q16.16, without bitwise operators.
+fn glb_f32(bytes: List<Int>, at: Int) -> Int {
+    if at + 3 >= bytes.len() {
+        return 0
+    }
+    let b0 = bytes[at]
+    let b1 = bytes[at + 1]
+    let b2 = bytes[at + 2]
+    let b3 = bytes[at + 3]
+    let negative = b3 >= 128
+    let exponent = (b3 % 128) * 2 + b2 / 128
+    let mantissa = (b2 % 128) * 65536 + b1 * 256 + b0
+    var numerator = 8388608 + mantissa
+    var shift = exponent - 150
+    if exponent == 0 {
+        numerator = mantissa
+        shift = 0 - 149
+    }
+    if exponent == 255 {
+        return 0
+    }
+    var value = 0
+    let scaled = shift + 16
+    if scaled > 24 {
+        value = 2147483647
+    } else if scaled >= 0 {
+        value = numerator
+        var k = 0
+        while k < scaled {
+            value = value * 2
+            k = k + 1
+        }
+    } else if scaled < 0 - 24 {
+        value = 0
+    } else {
+        var divisor = 1
+        var k = 0
+        while k < 0 - scaled {
+            divisor = divisor * 2
+            k = k + 1
+        }
+        value = (numerator + divisor / 2) / divisor
+    }
+    if negative {
+        return 0 - value
+    }
+    return value
+}
+
+fn glb_accessor_list(bytes: List<Int>, array_start: Int) -> List<GlbAccessor> {
+    var out: List<GlbAccessor> = []
+    let count = glb_array_count(bytes, array_start)
+    var i = 0
+    while i < count {
+        let item = glb_array_item(bytes, array_start, i)
+        var acc = GlbAccessor { component: 0, count: 0, view: 0, offset: 0 }
+        if item.ok {
+            let component = glb_field(bytes, item.start, "componentType")
+            let elements = glb_field(bytes, item.start, "count")
+            let view = glb_field(bytes, item.start, "bufferView")
+            let offset = glb_field(bytes, item.start, "byteOffset")
+            acc = GlbAccessor {
+                component: glb_int(bytes, component),
+                count: glb_int(bytes, elements),
+                view: glb_int(bytes, view),
+                offset: glb_int(bytes, offset),
+            }
+        }
+        out.push(acc)
+        i = i + 1
+    }
+    return out
+}
+
+fn glb_buf_list(bytes: List<Int>, array_start: Int) -> List<GlbBuf> {
+    var out: List<GlbBuf> = []
+    let count = glb_array_count(bytes, array_start)
+    var i = 0
+    while i < count {
+        let item = glb_array_item(bytes, array_start, i)
+        var view = GlbBuf { offset: 0, length: 0, stride: 0 }
+        if item.ok {
+            view = GlbBuf {
+                offset: glb_int(bytes, glb_field(bytes, item.start, "byteOffset")),
+                length: glb_int(bytes, glb_field(bytes, item.start, "byteLength")),
+                stride: glb_int(bytes, glb_field(bytes, item.start, "byteStride")),
+            }
+        }
+        out.push(view)
+        i = i + 1
+    }
+    return out
+}
+
+fn glb_accessor(accessors: List<GlbAccessor>, index: Int) -> GlbAccessor {
+    if index < 0 || index >= accessors.len() {
+        return GlbAccessor { component: 0, count: 0, view: 0 - 1, offset: 0 }
+    }
+    return accessors[index]
+}
+
+fn glb_base(views: List<GlbBuf>, accessor: GlbAccessor, index: Int, size: Int) -> Int {
+    if accessor.view < 0 || accessor.view >= views.len() {
+        return 0 - 1
+    }
+    let view = views[accessor.view]
+    let stride = view.stride
+    if stride > 0 {
+        return view.offset + accessor.offset + index * stride
+    }
+    return view.offset + accessor.offset + index * size
+}
+
+fn glb_vec3(bin: List<Int>, views: List<GlbBuf>, accessor: GlbAccessor, index: Int) -> Vec3 {
+    let base = glb_base(views, accessor, index, 12)
+    if base < 0 {
+        return vec3(0, 0, 0)
+    }
+    return vec3(glb_f32(bin, base), glb_f32(bin, base + 4), glb_f32(bin, base + 8))
+}
+
+fn glb_index(bin: List<Int>, views: List<GlbBuf>, accessor: GlbAccessor, index: Int) -> Int {
+    var size = 2
+    if accessor.component == 5121 {
+        size = 1
+    }
+    if accessor.component == 5125 {
+        size = 4
+    }
+    let base = glb_base(views, accessor, index, size)
+    if base < 0 || base + size > bin.len() {
+        return 0
+    }
+    if size == 1 {
+        return bin[base]
+    }
+    if size == 4 {
+        return glb_u32(bin, base)
+    }
+    return bin[base] + bin[base + 1] * 256
+}
+
+// Material names are the tint groups, so a reordered materials array still
+// lands on the same colours.
+fn glb_material_group(bytes: List<Int>, materials_start: Int, index: Int) -> Int {
+    if materials_start < 0 {
+        return 7
+    }
+    let item = glb_array_item(bytes, materials_start, index)
+    if !item.ok {
+        return 7
+    }
+    let name = glb_field(bytes, item.start, "name")
+    if !name.ok {
+        return 7
+    }
+    let quote_start = glb_skip_ws(bytes, name.start)
+    if quote_start >= bytes.len() || bytes[quote_start] != 34 {
+        return 7
+    }
+    let quote_end = glb_skip_string(bytes, quote_start)
+    if glb_key_matches(bytes, quote_start, quote_end, "skin") { return 0 }
+    if glb_key_matches(bytes, quote_start, quote_end, "sleeve") { return 1 }
+    if glb_key_matches(bytes, quote_start, quote_end, "wood") { return 2 }
+    if glb_key_matches(bytes, quote_start, quote_end, "stone") { return 3 }
+    if glb_key_matches(bytes, quote_start, quote_end, "fur") { return 4 }
+    if glb_key_matches(bytes, quote_start, quote_end, "dark") { return 5 }
+    if glb_key_matches(bytes, quote_start, quote_end, "horn") { return 6 }
+    return 7
+}
+
+struct GlbTris {
+    positions: List<Int>,
+    normals: List<Int>,
+    groups: List<Int>,
+}
+
+struct GlbBuild {
+    ok: Bool,
+    error: String,
+    tris: GlbTris,
+}
+
+fn glb_tris_empty() -> GlbTris {
+    var positions: List<Int> = []
+    var normals: List<Int> = []
+    var groups: List<Int> = []
+    return GlbTris { positions: positions, normals: normals, groups: groups }
+}
+
+fn glb_build_ok(tris: GlbTris) -> GlbBuild {
+    return GlbBuild { ok: true, error: "", tris: tris }
+}
+
+fn glb_build_failed(error: String, tris: GlbTris) -> GlbBuild {
+    return GlbBuild { ok: false, error: error, tris: tris }
+}
+
+
+
+fn glb_triangle_normal(a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let edge1 = v3_sub(b, a)
+    let edge2 = v3_sub(c, a)
+    return v3_normalize(v3_cross(edge1, edge2))
+}
+
+fn glb_primitive_triangles(
+    tris: GlbTris,
+    bytes: List<Int>,
+    primitive: GlbSpan,
+    bin: List<Int>,
+    views: List<GlbBuf>,
+    accessors: List<GlbAccessor>,
+    materials_start: Int,
+) -> GlbBuild {
+    if !primitive.ok || primitive.start >= bytes.len() || bytes[primitive.start] != 123 {
+        return glb_build_failed("primitive is not an object", tris)
+    }
+    let attributes = glb_field(bytes, primitive.start, "attributes")
+    if !attributes.ok {
+        return glb_build_failed("primitive has no attributes", tris)
+    }
+    let position_field = glb_field(bytes, attributes.start, "POSITION")
+    if !position_field.ok {
+        return glb_build_failed("primitive has no POSITION", tris)
+    }
+    let positions_acc = glb_accessor(accessors, glb_int(bytes, position_field))
+    if positions_acc.count <= 0 || positions_acc.component != 5126 {
+        return glb_build_failed("POSITION is not a float array", tris)
+    }
+    var normals_acc = GlbAccessor { component: 0, count: 0, view: 0 - 1, offset: 0 }
+    let normal_field = glb_field(bytes, attributes.start, "NORMAL")
+    if normal_field.ok {
+        normals_acc = glb_accessor(accessors, glb_int(bytes, normal_field))
+    }
+    let material_field = glb_field(bytes, primitive.start, "material")
+    var group = 7
+    if material_field.ok {
+        group = glb_material_group(bytes, materials_start, glb_int(bytes, material_field))
+    }
+    let index_field = glb_field(bytes, primitive.start, "indices")
+    var index_acc = GlbAccessor { component: 0, count: 0, view: 0 - 1, offset: 0 }
+    var count = positions_acc.count
+    if index_field.ok {
+        index_acc = glb_accessor(accessors, glb_int(bytes, index_field))
+        count = index_acc.count
+    }
+    var positions = tris.positions
+    var normals = tris.normals
+    var groups = tris.groups
+    var t = 0
+    while t + 2 < count {
+        var ia = t
+        var ib = t + 1
+        var ic = t + 2
+        if index_field.ok {
+            ia = glb_index(bin, views, index_acc, t)
+            ib = glb_index(bin, views, index_acc, t + 1)
+            ic = glb_index(bin, views, index_acc, t + 2)
+        }
+        if ia < positions_acc.count && ib < positions_acc.count && ic < positions_acc.count {
+            let a = glb_vec3(bin, views, positions_acc, ia)
+            let b = glb_vec3(bin, views, positions_acc, ib)
+            let c = glb_vec3(bin, views, positions_acc, ic)
+            var na = vec3(0, 0, 0)
+            var nb = vec3(0, 0, 0)
+            var nc = vec3(0, 0, 0)
+            if normals_acc.view >= 0 {
+                na = v3_normalize(glb_vec3(bin, views, normals_acc, ia))
+                nb = v3_normalize(glb_vec3(bin, views, normals_acc, ib))
+                nc = v3_normalize(glb_vec3(bin, views, normals_acc, ic))
+            } else {
+                let face = glb_triangle_normal(a, b, c)
+                na = face
+                nb = face
+                nc = face
+            }
+            positions.push(a.x)
+            positions.push(a.y)
+            positions.push(a.z)
+            positions.push(b.x)
+            positions.push(b.y)
+            positions.push(b.z)
+            positions.push(c.x)
+            positions.push(c.y)
+            positions.push(c.z)
+            normals.push(na.x)
+            normals.push(na.y)
+            normals.push(na.z)
+            normals.push(nb.x)
+            normals.push(nb.y)
+            normals.push(nb.z)
+            normals.push(nc.x)
+            normals.push(nc.y)
+            normals.push(nc.z)
+            groups.push(group)
+        }
+        t = t + 3
+    }
+    return glb_build_ok(GlbTris { positions: positions, normals: normals, groups: groups })
+}
+
+fn glb_parse(bytes: List<Int>, name: String) -> Model {
+    if bytes.len() < 20 {
+        return model_empty("file is too short to be a GLB")
+    }
+    if bytes[0] != 103 || bytes[1] != 108 || bytes[2] != 84 || bytes[3] != 70 {
+        return model_empty("not a GLB (bad magic)")
+    }
+    if glb_u32(bytes, 4) != 2 {
+        return model_empty("not glTF 2.0")
+    }
+    var at = 12
+    var json_start = 0 - 1
+    var json_length = 0
+    var bin: List<Int> = []
+    while at + 8 <= bytes.len() {
+        let length = glb_u32(bytes, at)
+        if length < 0 || at + 8 + length > bytes.len() {
+            return model_empty("GLB chunk runs past the file")
+        }
+        let data = at + 8
+        let is_json = bytes[at + 4] == 74 && bytes[at + 5] == 83 && bytes[at + 6] == 79 && bytes[at + 7] == 78
+        let is_bin = bytes[at + 4] == 66 && bytes[at + 5] == 73 && bytes[at + 6] == 78
+        if is_json {
+            json_start = data
+            json_length = length
+        }
+        if is_bin {
+            bin = glb_slice(bytes, data, data + length)
+        }
+        at = data + length
+    }
+    if json_start < 0 || json_length == 0 {
+        return model_empty("GLB has no JSON chunk")
+    }
+    let root = glb_skip_ws(bytes, json_start)
+    if root >= bytes.len() || bytes[root] != 123 {
+        return model_empty("JSON chunk is not an object")
+    }
+    let accessors_field = glb_field(bytes, root, "accessors")
+    let views_field = glb_field(bytes, root, "bufferViews")
+    let meshes_field = glb_field(bytes, root, "meshes")
+    let materials_field = glb_field(bytes, root, "materials")
+    if !accessors_field.ok || !views_field.ok || !meshes_field.ok {
+        return model_empty("GLB is missing accessors, bufferViews or meshes")
+    }
+    let accessors = glb_accessor_list(bytes, accessors_field.start)
+    let views = glb_buf_list(bytes, views_field.start)
+    let mesh = glb_array_item(bytes, meshes_field.start, 0)
+    if !mesh.ok {
+        return model_empty("GLB has no mesh")
+    }
+    let primitives = glb_field(bytes, mesh.start, "primitives")
+    if !primitives.ok {
+        return model_empty("mesh has no primitives")
+    }
+    var materials_start = 0 - 1
+    if materials_field.ok {
+        materials_start = materials_field.start
+    }
+    var tris = glb_tris_empty()
+    let primitive_count = glb_array_count(bytes, primitives.start)
+    var p = 0
+    while p < primitive_count {
+        let primitive = glb_array_item(bytes, primitives.start, p)
+        let step = glb_primitive_triangles(tris, bytes, primitive, bin, views, accessors, materials_start)
+        if !step.ok {
+            return model_empty(step.error)
+        }
+        tris = step.tris
+        p = p + 1
+    }
+    let count = tris.groups.len()
+    if count == 0 {
+        return model_empty("mesh has no triangles")
+    }
+    if count > model_max_triangles() {
+        return model_empty("mesh has more than ${model_max_triangles()} triangles")
+    }
+    return Model {
+        ok: true,
+        name: name,
+        count: count,
+        positions: tris.positions,
+        normals: tris.normals,
+        groups: tris.groups,
+        error: "",
+    }
+}
+
+// Number of animation clips in the file, so a tool run can report that the
+// rigged creature kept its idle/walk/hurt clips even though the model import
+// only takes the bind pose.
+fn glb_animation_count(bytes: List<Int>) -> Int {
+    if bytes.len() < 20 {
+        return 0
+    }
+    var at = 12
+    var json_start = 0 - 1
+    while at + 8 <= bytes.len() {
+        let length = glb_u32(bytes, at)
+        if length < 0 || at + 8 + length > bytes.len() {
+            return 0
+        }
+        let is_json = bytes[at + 4] == 74 && bytes[at + 5] == 83 && bytes[at + 6] == 79 && bytes[at + 7] == 78
+        if is_json {
+            json_start = at + 8
+        }
+        at = at + 8 + length
+    }
+    if json_start < 0 {
+        return 0
+    }
+    let root = glb_skip_ws(bytes, json_start)
+    if root >= bytes.len() || bytes[root] != 123 {
+        return 0
+    }
+    let animations = glb_field(bytes, root, "animations")
+    if !animations.ok {
+        return 0
+    }
+    return glb_array_count(bytes, animations.start)
+}

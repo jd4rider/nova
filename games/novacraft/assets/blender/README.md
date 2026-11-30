@@ -24,7 +24,19 @@ because a rule-shaped world cannot ship as baked meshes.
 
 ## Status
 
-The arm drawn today is built from Nova quad primitives in `draw_arms`, not from
-a Blender export: this session could not drive Blender's UI, so no `.blend` or
-`.glb` is tracked yet. Importing a GLB needs the `nova-mesh 1` reader tracked as
-NC-07.01.01 in the continuation ledger.
+The first two assets are authored and tracked: `hand_arm_right` (forearm, fist
+and stone pick, 96 triangles) and `creature_grazer` (a four-legged grazer skinned
+to seven bones with `idle`, `walk` and `hurt` actions, 216 triangles). Both are
+the source of truth as `.blend` plus `.glb`; `tools/model` (pure Nova) bakes the
+bind-pose geometry into `assets/models/*.novamesh` (`nova-mesh 1`) and the game
+loads that. The hand is the first-person viewmodel; the grazer stands on the
+first flat dry column near the origin.
+
+To rebuild: run Blender headless from `games/novacraft` with
+`blender --background --python assets/blender/author_assets.py -- assets/blender`,
+then `./tools/model/target/nova/novacraft-model`. `install-macos.sh` does the
+second step before building the game.
+
+The rigs' clips are exported but not played yet (NC-07.02.01); models carry
+tint groups rather than textures, so a new material needs a name in
+author_assets.py and a colour in `model_tint`.

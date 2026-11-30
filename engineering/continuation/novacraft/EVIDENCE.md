@@ -697,3 +697,87 @@ silent bit rot inside a complete file is still a load-time parse error and a new
 world. The capture above shows ordinary terrain; the cave-mouth lighting is
 asserted by tests and by the mesher's own vertices, not yet observed in a
 hand-dug cave in a live window.
+
+## NC-07 — Blender hand and grazer (2026-11-30)
+
+### Authoring
+
+```
+$ blender --background --python assets/blender/author_assets.py -- assets/blender
+authored hand_arm_right -> …/assets/blender/hand_arm_right.glb (8328 bytes)
+hand faces=48 verts=64
+authored creature_grazer -> …/assets/blender/creature_grazer.glb (39232 bytes)
+grazer faces=108 verts=144 bones=7
+```
+
+Blender 5.2.3 LTS. The GLB JSON reports materials `skin/sleeve/wood/stone` and
+`fur/dark/horn`, one mesh each, and `animations: hurt, idle, walk` on the grazer.
+
+### Baking and tests
+
+```
+$ ./tools/model/target/nova/novacraft-model
+model: hand_arm_right tris=96 groups=4 bounds=-11141 -30147 -37356 12452 655 7045 anims=0 bytes=8827
+model: creature_grazer tris=216 groups=3 bounds=-18514 0 -65864 18514 70451 37683 anims=3 bytes=19914
+$ ../../examples/nova-tool/target/nova/nova-tool test
+...
+53 passed, 0 failed
+```
+
+The four new cases are `glb_floats_decode_to_fixed_point`,
+`glb_reader_takes_a_triangle_out_of_the_file`,
+`model_placement_puts_triangles_in_the_world` and
+`shipped_blender_assets_import_and_keep_their_silhouette`; the last compares each
+tracked GLB against its baked `.novamesh` (same triangle count and bounds) and
+asserts the hand's sleeve/pick silhouette and the grazer's feet and height.
+
+### In game
+
+```
+$ NOVACRAFT_CAPTURE=/tmp/nc-hand3.png NOVACRAFT_WORLD=/tmp/nc-hand3.world NOVACRAFT_AUTOPLAY=model-check ./target/nova/novacraft
+novacraft: models hand=true tris=96 grazer=true tris=216
+novacraft: ready chunks=25 vertices=467466 world_seed=372450714
+
+$ NOVACRAFT_CAPTURE=/tmp/nc-grazer7.png … NOVACRAFT_CAMERA=grazer ./target/nova/novacraft
+novacraft: grazer ok=true x=0 y=46 z=4
+```
+
+Inspected at 1100 px (`/tmp/nc-hand3-small.png`): the blue sleeve and tan fist
+sit in the lower right, the stone pick leans up and left, and the hotbar is not
+covering the fist. Inspected at 900 px (`/tmp/nc-grazer7-small.png`): the grazer
+stands on the flat grass column at the snow boundary, cream body, darker eyes and
+light snout, legs among the grass tufts.
+
+### Frame pacing
+
+```
+$ NOVA_GUI_TRACE=/tmp/nc-trace.log NOVACRAFT_AUTOCLICK="640,356" NOVACRAFT_FRAMES=240 ./target/nova/novacraft
+novacraft: play ready chunks=25 vertices=596208 seed=437579
+novacraft: quit saved=true frames=240 ticks=76 seed=437579
+# 480 present samples: min 2.0, median 2.5, p95 5.5, max 32.5 ms; 2 over 25 ms
+```
+
+### Install
+
+```
+$ ./install-macos.sh
+installed /Applications/NovaCraft.app (0.3.9)
+$ NOVACRAFT_FRAMES=60 /Applications/NovaCraft.app/Contents/MacOS/NovaCraft
+novacraft: models hand=true tris=96 grazer=true tris=216
+novacraft: quit saved=true frames=60 ticks=0 seed=437579
+$ NOVACRAFT_CAPTURE=/tmp/nc-installed.png /Applications/NovaCraft.app/Contents/MacOS/NovaCraft
+novacraft: models hand=true tris=96 grazer=true tris=216
+novacraft: ready chunks=25 vertices=535044 world_seed=1059657057
+```
+
+The installed bundle loads both models from `Contents/Resources` and the capture
+shows the hand and pick in a night scene.
+
+### Known limits
+
+Bind pose only: the three clips are counted but not played, and nothing skins the
+armature yet. The reader supports the subset these files use (no node
+transforms, skins, UVs or textures), models carry eight tint groups rather than
+textures, and the grazer is a static prop with no collision or AI. The 2D arms
+and the held block in first person are gone; the hotbar still shows the selected
+block.

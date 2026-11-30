@@ -176,4 +176,27 @@
   single-value line so a file cut off right after `name` or `seed` is rejected
   rather than crashing the reader. Only the Nova side changed; the host FFI is
   the same `nova_fs_write`/`rename`/`delete`.
-
+- **D30 — Blender authors the art; Nova bakes and draws it.** Blender is the
+  only external asset tool the directive allows, and its own Python API is how
+  the tracked `.blend` files were built headless (`blender --background
+  --python assets/blender/author_assets.py`). That script is a recipe run by
+  hand; the game build never runs a script language — `tools/model` is Nova and
+  reads the tracked `.glb` files. The runtime format is the engine's `nova-mesh
+  1` text (`name`, validated `bounds`, one `tri` line carrying a material group,
+  three corners and three corner normals, all Q16.16), read by
+  `libraries/nova-voxel/src/model.nova` rather than the engine module, whose
+  `Mesh` type would collide with the voxel mesher's. The GLB reader is a
+  targeted byte scanner: no JSON library exists, Nova has no bitwise operators,
+  so numbers accumulate by digit and floats are rebuilt from exponent and
+  mantissa arithmetically; it accepts the subset these assets use (one mesh,
+  `POSITION`/`NORMAL`, optional indices, materials by name) and rejects the
+  whole file on the first inconsistency, so an unsupported export cannot
+  half-load. Materials reduce to eight tint groups, sampled from a new flat
+  white atlas cell (63), so imported art needs no textures and no shader
+  change. Model vertices are transformed into world space on the CPU because
+  the mesh pass has one camera for every chunk: the hand is rebuilt from the
+  eye each frame (rolled 24°, scaled 0.45) and the grazer is anchored per seed
+  on a flat, dry, open column. To keep that per-frame viewmodel cheap,
+  `nova_metal_mesh_chunk_upload(key)` copies one chunk's range into the shared
+  vertex buffer instead of committing the whole arena (median present 2.5 ms).
+  The 2D procedural arms are gone; the hand model replaces them.

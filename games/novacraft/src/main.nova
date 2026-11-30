@@ -6,6 +6,7 @@ import "../../../libraries/nova-voxel/src/voxel.nova"
 import "../../../libraries/nova-voxel/src/noise.nova"
 import "../../../libraries/nova-voxel/src/worldgen.nova"
 import "../../../libraries/nova-voxel/src/mesh.nova"
+import "../../../libraries/nova-voxel/src/model.nova"
 import "../../../libraries/nova-voxel/src/player.nova"
 import "../../../libraries/nova-voxel/src/world.nova"
 import "../../../libraries/nova-voxel/src/interaction.nova"
@@ -573,6 +574,144 @@ fn rebuild_meshes(handle: Int, world: GameWorld, radius: Int) -> Int {
     return c
 }
 
+// ---------- imported models (NC-07) ----------
+
+// Negative keys keep the model ranges apart from any chunk key.
+fn model_key_hand() -> Int { return 0 - 1001 }
+fn model_key_grazer() -> Int { return 0 - 1002 }
+
+struct ModelSpot {
+    ok: Bool,
+    x: Int,
+    y: Int,
+    z: Int,
+}
+
+// The installed bundle carries the baked models; a dev run reads them from the
+// working tree. A missing asset leaves `ok` false and the draw is skipped.
+fn load_model(name: String) -> Model {
+    let bundled = gui.resource(name + ".novamesh")
+    if bundled.len() > 0 {
+        return model_parse(bundled)
+    }
+    let path = "assets/models/" + name + ".novamesh"
+    if gui.exists(path) {
+        return model_parse(gui.read_bytes(path).utf8())
+    }
+    return model_empty("missing " + path)
+}
+
+fn upload_model(handle: Int, key: Int, verts: List<MeshVertex>) -> Int {
+    if verts.len() == 0 {
+        return 0
+    }
+    if mesh_chunk_begin(handle, key, verts.len()) != 1 {
+        return 0
+    }
+    var i = 0
+    while i < verts.len() {
+        let v = verts[i]
+        metal_mesh_vertex(handle, v.x, v.y, v.z, v.u, v.v, v.r, v.g, v.b, v.a, v.nx, v.ny, v.nz)
+        i = i + 1
+    }
+    mesh_chunk_end(handle)
+    // A per-frame viewmodel only needs its own range copied; the whole-arena
+    // commit is the fallback when the range was appended past the buffer.
+    if mesh_chunk_upload(handle, key) != 1 {
+        mesh_commit(handle)
+    }
+    return verts.len()
+}
+
+// Camera basis: the hand is placed in world space from the eye, because the
+// mesh pass draws every chunk with one camera matrix.
+fn no_vertices() -> List<MeshVertex> {
+    var none: List<MeshVertex> = []
+    return none
+}
+
+fn hand_vertices(model: Model, player: Player, swing: Int) -> List<MeshVertex> {
+    if !model.ok {
+        return no_vertices()
+    }
+    let forward = player_forward(player)
+    let right = v3_normalize(v3_cross(forward, vec3(0, 65536, 0)))
+    let up = v3_normalize(v3_cross(right, forward))
+    let eye = player_eye(player)
+    let lift = fx_ratio(swing, 100)
+    let drop = fx_ratio(6, 25) + fx_mul(lift, fx_ratio(1, 14))
+    let ahead = fx_ratio(21, 50) - fx_mul(lift, fx_ratio(1, 60))
+    let side = fx_ratio(1, 5)
+    // Roll the viewmodel so the pick leans into the frame instead of crossing
+    // it: rotate the right/up axes about the look direction.
+    let roll = radians(0 - 24)
+    let c = fx_cos(roll)
+    let s = fx_sin(roll)
+    let side_axis = vec3(fx_mul(right.x, c) - fx_mul(up.x, s), fx_mul(right.y, c) - fx_mul(up.y, s), fx_mul(right.z, c) - fx_mul(up.z, s))
+    let up_axis = vec3(fx_mul(right.x, s) + fx_mul(up.x, c), fx_mul(right.y, s) + fx_mul(up.y, c), fx_mul(right.z, s) + fx_mul(up.z, c))
+    let origin = vec3(
+        eye.x + fx_mul(right.x, side) - fx_mul(up.x, drop) + fx_mul(forward.x, ahead),
+        eye.y + fx_mul(right.y, side) - fx_mul(up.y, drop) + fx_mul(forward.y, ahead),
+        eye.z + fx_mul(right.z, side) - fx_mul(up.z, drop) + fx_mul(forward.z, ahead),
+    )
+    return model_place(model, origin, side_axis, up_axis, v3_neg(forward), fx_ratio(9, 20), 65536)
+}
+
+// A deterministic land column near the world origin, found by expanding rings
+// past the player's own square. Returning `ok` false keeps the animal out of a
+// frame whose chunks have not streamed in yet.
+fn grazer_spot(store: Store) -> ModelSpot {
+    var ring = 4
+    while ring <= 20 {
+        var x = 0 - ring
+        while x <= ring {
+            var z = 0 - ring
+            while z <= ring {
+                if x == 0 - ring || x == ring || z == 0 - ring || z == ring {
+                    if store_has_chunk(store, vox_chunk_of(x), vox_chunk_of(z)) {
+                        let y = store_surface_y(store, x, z)
+                        // A grass or sand top, never the water surface, and a
+                        // flat patch with headroom so the animal is neither
+                        // standing in a pond nor buried in a hillside.
+                        if y >= vox_sea_level() && y > vox_min_y() {
+                            let top = store_block(store, x, y, z)
+                            let level = store_surface_y(store, x + 1, z) == y && store_surface_y(store, x - 1, z) == y && store_surface_y(store, x, z + 1) == y && store_surface_y(store, x, z - 1) == y
+                            let clear = store_block(store, x, y + 1, z) == 0 && store_block(store, x, y + 3, z) == 0 && store_block(store, x, y + 6, z) == 0
+                            if top != block_water() && block_solid(top) && level && clear {
+                                return ModelSpot { ok: true, x: x, y: y, z: z }
+                            }
+                        }
+                    }
+                }
+                z = z + 1
+            }
+            x = x + 1
+        }
+        ring = ring + 1
+    }
+    return ModelSpot { ok: false, x: 0, y: 0, z: 0 }
+}
+
+fn grazer_vertices(model: Model, spot: ModelSpot) -> List<MeshVertex> {
+    if !model.ok || !spot.ok {
+        return no_vertices()
+    }
+    let origin = vec3(fx(spot.x) + 32768, fx(spot.y + 1), fx(spot.z) + 32768)
+    return model_place(model, origin, vec3(65536, 0, 0), vec3(0, 65536, 0), vec3(0, 0, 65536), 65536, 65536)
+}
+
+fn swing_amount(until: Int, now: Int) -> Int {
+    let left = until - now
+    if left <= 0 {
+        return 0
+    }
+    var value = left * 100 / 220
+    if value > 100 {
+        value = 100
+    }
+    return value
+}
+
 // Releases the host mesh of every chunk that is no longer resident.
 fn mesh_prune(handle: Int, world: GameWorld, meshed: List<Int>, radius: Int) -> List<Int> {
     var kept: List<Int> = []
@@ -807,39 +946,6 @@ fn draw_hotbar(inv: Inventory, width: Int, height: Int, creative: Bool) {
         gui.text(width / 2 - 50, top - 26, "creative · ${label}", 12, gui.rgb(250, 246, 230))
     } else {
         gui.text(width / 2 - 28, top - 26, label, 12, gui.rgb(250, 246, 230))
-    }
-}
-
-// First-person arms: a blocky forearm and fist in the lower right, and a hint
-// of the off hand on the left. The swing lifts both on every mine or place.
-fn draw_arms(width: Int, height: Int, swing: Int, held: Int) {
-    let lift = swing * 22 / 100
-    let skin = gui.rgb(214, 164, 116)
-    let skin_light = gui.rgb(232, 188, 140)
-    let skin_dark = gui.rgb(176, 128, 88)
-    let sleeve = gui.rgb(56, 92, 164)
-    let sleeve_light = gui.rgb(74, 114, 190)
-
-    // Off hand, bottom left: only the cuff and a little of the fist show.
-    let left_x = 26
-    let left_y = height + swing * 10 / 100
-    gui.rect(left_x, left_y - 58, 56, 58, sleeve)
-    gui.rect(left_x, left_y - 58, 56, 8, sleeve_light)
-    gui.rect(left_x + 6, left_y - 84, 44, 26, skin)
-    gui.rect(left_x + 6, left_y - 84, 44, 7, skin_light)
-
-    // Main hand, lower right.
-    let x = width - 230 + lift
-    let y = height - 36 - lift
-    gui.rect(x + 30, y - 74, 74, 78, sleeve)
-    gui.rect(x + 30, y - 74, 74, 10, sleeve_light)
-    gui.rect(x + 24, y - 126, 86, 58, skin)
-    gui.rect(x + 24, y - 126, 86, 10, skin_light)
-    gui.rect(x + 24, y - 84, 86, 8, skin_dark)
-    // Knuckles.
-    gui.rect(x + 96, y - 118, 10, 44, skin_dark)
-    if held > 0 {
-        draw_cube(x + 40, y - 178, 54, held)
     }
 }
 
@@ -1243,7 +1349,7 @@ fn draw_inventory(width: Int, height: Int, inv: Inventory, held: Stack, world: G
 fn main() {
     let capture = gui.env("NOVACRAFT_CAPTURE")
     let headless = capture.len() > 0
-    var version = "0.3.8"
+    var version = "0.3.9"
     var settings = settings_load()
     var world = empty_world()
     var player = world.player
@@ -1330,6 +1436,11 @@ fn main() {
     let light = metal_light(handle, 1, fx_ratio(9, 20), fx_ratio(17, 20), fx_ratio(11, 20))
     metal_sky(handle, 116, 172, 232)
     println("novacraft: atlas=${atlas} texture=${texture_ok} light=${light} scale=${scale}")
+    let hand_model = load_model("hand_arm_right")
+    let grazer_model = load_model("creature_grazer")
+    var grazer_anchor = ModelSpot { ok: false, x: 0, y: 0, z: 0 }
+    var grazer_seed = 0 - 1
+    println("novacraft: models hand=${hand_model.ok} tris=${hand_model.count} grazer=${grazer_model.ok} tris=${grazer_model.count}")
 
     var mesh_chunks = 0
     var meshed: List<Int> = []
@@ -1382,6 +1493,9 @@ fn main() {
         }
         player = world.player
         mesh_chunks = rebuild_meshes(handle, world, settings.distance)
+        grazer_anchor = grazer_spot(world.store)
+        upload_model(handle, model_key_grazer(), grazer_vertices(grazer_model, grazer_anchor))
+        upload_model(handle, model_key_hand(), hand_vertices(hand_model, player, 0))
         var ci = 0
         while ci < world.store.chunks.len() {
             let held = world.store.chunks[ci]
@@ -1395,6 +1509,13 @@ fn main() {
             player = player_with_position(player, player.x, fx(surface + 26), player.z)
             player = player_with_look(player, 10000, radians(0 - 28))
         }
+        // A capture that stands off the grazer and looks along -X, so the
+        // imported creature is proven on camera rather than assumed.
+        if gui.env("NOVACRAFT_CAMERA") == "grazer" && grazer_anchor.ok {
+            player = player_with_position(player, fx(grazer_anchor.x), fx(grazer_anchor.y + 2), fx(grazer_anchor.z - 4))
+            player = player_with_look(player, radians(180), radians(0 - 10))
+        }
+        println("novacraft: grazer ok=${grazer_anchor.ok} x=${grazer_anchor.x} y=${grazer_anchor.y} z=${grazer_anchor.z}")
         let shot_screen = gui.env("NOVACRAFT_CAPTURE_SCREEN")
         if shot_screen.len() > 0 {
             let mvp = camera_mvp(player, settings, metal_w, metal_h)
@@ -1443,7 +1564,6 @@ fn main() {
             gui.rect(0, 0, metal_w, metal_h, gui.rgb(10, 12, 16))
             let composited = gui.metal_frame(0, 0, metal_w, metal_h)
             draw_crosshair(metal_w, metal_h)
-            draw_arms(metal_w, metal_h, 0, inv_selected_id(inventory))
             draw_hotbar(inventory, metal_w, metal_h, creative)
             draw_status(player, world, metal_w, metal_h, survival.air_ms, false)
             draw_debug(player, world, ray_hit_none(), metal_w, metal_h, 60, verts, mesh_chunks)
@@ -2259,6 +2379,19 @@ fn main() {
             mesh_camera(handle, mvp)
             sky_rgb(handle, world)
             fog_rgb(handle, world, settings, render_player)
+            // The grazer is anchored on the first ring of land it finds for this
+            // seed; the viewmodel follows the render camera every frame.
+            if world.seed != grazer_seed {
+                grazer_seed = world.seed
+                grazer_anchor = ModelSpot { ok: false, x: 0, y: 0, z: 0 }
+            }
+            if !grazer_anchor.ok {
+                grazer_anchor = grazer_spot(world.store)
+            }
+            upload_model(handle, model_key_grazer(), grazer_vertices(grazer_model, grazer_anchor))
+            if screen == screen_play() || headless {
+                upload_model(handle, model_key_hand(), hand_vertices(hand_model, render_player, swing_amount(swing_until, now_ms())))
+            }
             frame_ok = metal_render_frame(handle, metal_w * scale, metal_h * scale)
         }
         gui.begin()
@@ -2267,14 +2400,7 @@ fn main() {
             composited = gui.metal_frame(0, 0, width, height)
         }
 
-        let swing_ms = swing_until - now_ms()
-        var swing = 0
-        if swing_ms > 0 {
-            swing = swing_ms * 100 / 220
-            if swing > 100 {
-                swing = 100
-            }
-        }
+        let swing = swing_amount(swing_until, now_ms())
         if screen == screen_title() {
             draw_title(width, height, has_world, world.name, time_int, mouse_x, mouse_y, version)
         }
@@ -2298,7 +2424,6 @@ fn main() {
         if screen == screen_play() {
             if gui.mouse_captured() {
                 draw_crosshair(width, height)
-                draw_arms(width, height, swing, inv_selected_id(inventory))
                 draw_status(player, world, width, height, survival.air_ms, now_ms() < eat_flash_until)
                 draw_hotbar(inventory, width, height, creative)
                 if debug {

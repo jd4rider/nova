@@ -1,10 +1,10 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-30 (sideways skylight, interrupted-save recovery)
+Updated: 2026-11-30 (Blender hand and grazer imported and drawn)
 Branch: `main`
 Working tree: sessions 2–9 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
-`a46cc00`, `f28e67c`, `0dd6c59`, `bbf9390` and `17041b1`; session 10 is
-committed directly on top (see `git log -2 -- libraries/nova-voxel/src/mesh.nova`).
+`a46cc00`, `f28e67c`, `0dd6c59`, `bbf9390` and `17041b1`; sessions 10 and 11
+are committed directly on top (see `git log -3 -- libraries/nova-voxel/src/mesh.nova`).
 Nothing NovaCraft is left uncommitted (`games/novacraft/dist/` is build output).
 Unrelated website, browser, engine and supabase changes were present before
 this work and were not touched.
@@ -12,7 +12,8 @@ this work and were not touched.
 Active milestone: **NC-12 survival** (hunger, food, three hazards, death and
 respawn), with NC-04 streaming, NC-08 lighting and atmosphere (sky occlusion,
 sideways sky reach, block-light flood fill, per-vertex interpolation, ambient
-occlusion, day/night sky and distance fog) and NC-15 creative mode already
+occlusion, day/night sky and distance fog), NC-15 creative mode and the NC-07
+Blender pipeline (hand viewmodel and a grazer prop imported from GLB) already
 working.
 Status: NC-00, NC-01 (menus, capture, fullscreen, settings), NC-02, NC-03,
 NC-04 (generate/mesh/evict, scripted walk), NC-05 (step-up, swimming,
@@ -23,8 +24,26 @@ NC-08.02.01 (sky colour and distance fog), NC-08.01.03 (sideways skylight),
 NC-10.02.01 (interrupted-save recovery) and NC-15.01.01 (creative mode is safe
 and persistent) are verified. NC-12 is PARTIAL (no creatures, combat or farming);
 NC-08 is PARTIAL (no shadows); NC-10 is PARTIAL (untouched chunks still
-regenerate, no checksum); NC-15 is PARTIAL (no creative-only tools); NC-07
-(Blender) is READY and unstarted.
+regenerate, no checksum); NC-15 is PARTIAL (no creative-only tools); NC-07 is
+PARTIAL (hand and grazer authored, imported and drawn; bind pose only, no clip
+playback).
+
+## Verified this session (11)
+
+| Check | Command (from `games/novacraft`) | Result |
+|---|---|---|
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `53 passed, 0 failed` (four new `model_test.nova` cases) |
+| Blender authoring | `blender --background --python assets/blender/author_assets.py -- assets/blender` | hand 48 quads, grazer 108 quads and 7 bones; GLBs written with 4 and 3 materials, 3 clips on the grazer |
+| Baker | `./tools/model/target/nova/novacraft-model` | `hand_arm_right tris=96 groups=4 … anims=0`, `creature_grazer tris=216 groups=3 … anims=3` |
+| Float decoding | `glb_floats_decode_to_fixed_point` | 0.5 → 32768, −1.0 → −65536, 0.075 → 4915 |
+| GLB triangle import | `glb_reader_takes_a_triangle_out_of_the_file` | exact corners and computed normal, material `fur` → group 4, `nova-mesh 1` round trip, truncated/junk files rejected |
+| Placement | `model_placement_puts_triangles_in_the_world` | identity basis at the origin, half scale halves the spread, up face keeps full tint, sideways face darker |
+| Shipped assets | `shipped_blender_assets_import_and_keep_their_silhouette` | both GLBs match their baked `.novamesh` (96 / 216 triangles), hand silhouette, grazer feet at 0 and 1.07 tall, three groups and three clips |
+| Hand in game | `NOVACRAFT_CAPTURE=/tmp/nc-hand3.png … NOVACRAFT_AUTOPLAY=model-check` | `models hand=true tris=96 grazer=true tris=216`, `ready chunks=25 vertices=467466`; the viewmodel shows sleeve, fist and pick |
+| Grazer in game | same with `NOVACRAFT_CAMERA=grazer` | `grazer ok=true x=0 y=46 z=4`; the capture shows the quadruped on a flat column at the snow edge |
+| Frame pacing | `NOVA_GUI_TRACE=/tmp/nc-trace.log NOVACRAFT_AUTOCLICK="640,356" NOVACRAFT_FRAMES=240` | 480 present samples: min 2.0, median 2.5, p95 5.5, max 32.5 ms, two over 25 ms |
+| Build | `../../examples/nova-tool/target/nova/nova-tool build` | `built target/nova/novacraft` (0.3.9) |
+| Installed bundle | `./install-macos.sh` and the bundle binary | `installed /Applications/NovaCraft.app (0.3.9)`, `models hand=true … grazer=true …` from `Contents/Resources`, 60-frame run `saved=true` |
 
 ## Verified this session (10)
 
@@ -136,6 +155,14 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 ## Changed files
 
+- Session 11: `assets/blender/{author_assets.py,hand_arm_right.blend,
+  hand_arm_right.glb,creature_grazer.blend,creature_grazer.glb,README.md}`,
+  `libraries/nova-voxel/src/{glb,model}.nova` (new), `libraries/nova-render/src/
+  metal.nova` and `runtime/metal.m` (`nova_metal_mesh_chunk_upload`),
+  `tools/model/` (new), `tools/atlas/src/main.nova` (flat white cell 63),
+  `games/novacraft/src/main.nova` (model load, hand viewmodel, grazer anchor,
+  `draw_arms` removed), `tests/model_test.nova` (new), `install-macos.sh` (bake
+  and bundle the models), `VERSION`.
 - Session 10: `libraries/nova-voxel/src/mesh.nova` (`mesh_sky_shade`,
   `mesh_sky_open_at`, `mesh_sky_side_reach`/`mesh_sky_side_shade`,
   `mesh_sky_cave_depth`, a 26x26 `mesh_sky_grid`), `voxel.nova`
@@ -170,11 +197,10 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 ## Exact next action
 
-1. NC-07: author `hand_arm_right.blend` plus one rigged creature in Blender,
-   export GLB, and add the `nova-mesh 1` reader and Metal mesh draw. This is the
-   only READY task left and it needs the owner's Blender install.
-2. NC-08: vertical sky propagation up a shaft, and shadows, when the lighting
-   slice is picked up again.
+1. NC-07.02.01: skin and play the grazer's `idle`/`walk`/`hurt` clips at runtime
+   (the glTF skin data and the clips are already in the GLB and counted).
+2. NC-13: turn the grazer prop into an entity with collision and a wander tick,
+   then combat.
 3. Optional: creative-only building tools (fill/platform) for NC-15.
 
 ## Known limits
@@ -204,6 +230,13 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 - Movement is stepped at 20 Hz and drawn at the display rate through
   interpolation; a frame that generates and uploads a chunk can still cost
   ~30 ms, which reads as a short slowdown, not a positional jump.
+- Models: the hand and the grazer arrive from Blender as `nova-mesh 1`, drawn
+  in their bind pose with eight tint groups against a flat white atlas cell and
+  no textures or UVs. The GLB reader covers the subset those files use (one
+  mesh, `POSITION`/`NORMAL`, optional indices, materials by name); node
+  transforms, skins and clips are ignored. The hand is rebuilt from the eye
+  every frame, so the held block is no longer drawn in first person, and the
+  grazer is a static prop anchored per seed with no collision or AI.
 - Survival: one food item (apple, +25 hunger) from leaf drops and the starter
   kit; hunger drains at 1 point a minute at rest and 8 a minute sprinting, so a
   run is long. Starvation costs 1 health per 4 s and feeding heals 1 per 5 s

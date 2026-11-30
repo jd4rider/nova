@@ -1,0 +1,73 @@
+import std.io { println }
+import "../../../../../libraries/nova-voxel/src/glb.nova"
+
+// NovaCraft model baker — a pure-Nova asset tool.
+//
+// Reads the Blender exports in assets/blender, takes their bind-pose geometry
+// and writes assets/models/<name>.novamesh (`nova-mesh 1`) for the game to
+// load. Run from games/novacraft after authoring:
+//
+//   (cd tools/model && ../..//../../examples/nova-tool/target/nova/nova-tool build)
+//   ./tools/model/target/nova/novacraft-model
+//
+// No Blender process is involved at build time; the GLBs are tracked.
+
+extern "C" fn nova_fs_read_bytes(path: String) -> String
+extern "C" fn nova_fs_write(path: String, data: String) -> Int
+extern "C" fn nova_fs_mkdir(path: String) -> Int
+extern "C" fn nova_fs_exists(path: String) -> Int
+
+fn bake(name: String) -> Bool {
+    let source = "assets/blender/${name}.glb"
+    if nova_fs_exists(source) != 1 {
+        println("model: missing ${source}")
+        return false
+    }
+    let bytes = nova_fs_read_bytes(source).bytes()
+    let model = glb_parse(bytes, name)
+    if !model.ok {
+        println("model: ${name}: ${model.error}")
+        return false
+    }
+    nova_fs_mkdir("assets/models")
+    let out = "assets/models/${name}.novamesh"
+    let text = model_write(model)
+    if nova_fs_write(out, text) != 1 {
+        println("model: could not write ${out}")
+        return false
+    }
+    let bounds = model_bounds(model)
+    var groups = 0
+    var seen: List<Int> = []
+    var t = 0
+    while t < model.count {
+        if !list_contains(seen, model.groups[t]) {
+            seen.push(model.groups[t])
+            groups = groups + 1
+        }
+        t = t + 1
+    }
+    println("model: ${name} tris=${model.count} groups=${groups} bounds=${bounds.min_x} ${bounds.min_y} ${bounds.min_z} ${bounds.max_x} ${bounds.max_y} ${bounds.max_z} anims=${glb_animation_count(bytes)} bytes=${text.len()}")
+    return true
+}
+
+fn list_contains(values: List<Int>, value: Int) -> Bool {
+    var i = 0
+    while i < values.len() {
+        if values[i] == value {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn main() {
+    var ok = bake("hand_arm_right")
+    if !bake("creature_grazer") {
+        ok = false
+    }
+    if !ok {
+        println("model: failed")
+    }
+}

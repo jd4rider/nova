@@ -4,8 +4,26 @@ Format: `ID — scope — status — acceptance — evidence`.
 
 ## READY (next)
 
-- **NC-07.01.01** Blender hand/creature asset + `nova-mesh 1` import — READY —
-  GLB imported and drawn in game.
+- **NC-07.02.01** Skinned creature animation — READY — the grazer's `idle`,
+  `walk` and `hurt` clips drive its armature in game instead of the bind pose.
+  Acceptance: a host or Nova skinning path moves the imported vertices from the
+  glTF skin data, and a capture shows two different poses of the same creature.
+
+## VERIFIED (session 11)
+
+- **NC-07.01.01** Blender hand/creature asset + `nova-mesh 1` import — VERIFIED —
+  a right hand rig with a stone pick and a four-legged grazer were authored in
+  Blender 5.2 (headless, own Python API), exported to tracked GLBs, baked by a
+  pure-Nova tool into `nova-mesh 1`, and both are drawn in game: the hand as a
+  camera-relative viewmodel, the grazer as a prop on the first flat dry column
+  near the origin. Acceptance: the hand's sleeve hangs below the grip and its
+  pick points forward, the grazer stands with its feet at zero and is 1.07
+  blocks tall, both GLBs import to the same triangle counts as their baked
+  assets (96 and 216), and a capture shows each on screen. Evidence: 53 tests
+  pass, including four `model_test.nova` cases; `/tmp/nc-hand3.png` shows the
+  viewmodel and `/tmp/nc-grazer7.png` the grazer; the installed 0.3.9 bundle
+  loads both from `Contents/Resources`; frames stay at 2.5 ms median present
+  with the per-frame viewmodel upload.
 
 ## VERIFIED (session 10)
 
