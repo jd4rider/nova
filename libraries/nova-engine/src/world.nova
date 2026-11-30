@@ -45,10 +45,17 @@ struct World {
     cams: List<Int>,
     cam_fov: List<Int>,
     // 2D collider: 0 none, 1 dynamic, 2 static solid. Half extents come from
-    // the scale, and `coll_bounce` is the restitution in percent. A scene with
-    // no colliders ticks exactly as before.
+    // the scale unless `coll_hw`/`coll_hh` fit a box to an imported model, and
+    // `coll_bounce` is the restitution in percent. A scene with no colliders
+    // ticks exactly as before.
     coll: List<Int>,
     coll_bounce: List<Int>,
+    // Mesh-fitted collider half extents. 0 (the default) means the collider is
+    // the entity's half scale; a fitted box keeps the size of the model when
+    // the drawn scale changes, so an authored object and its body are separate
+    // decisions. The physics substrate is 2D, so only X and Y are stored.
+    coll_hw: List<Int>,
+    coll_hh: List<Int>,
     // Sprite component: 0 for none, otherwise the atlas cell index + 1. The
     // atlas itself is an asset the host loads; the World only stores identity.
     spr: List<Int>,
@@ -133,6 +140,8 @@ fn world_carry(
         cam_fov: cam_fov,
         coll: coll,
         coll_bounce: coll_bounce,
+        coll_hw: world.coll_hw,
+        coll_hh: world.coll_hh,
         spr: spr,
         mat: world.mat,
         mesh: world.mesh,
@@ -172,6 +181,8 @@ fn world_new(gravity: Int) -> World {
         cam_fov: empty_i,
         coll: empty_i,
         coll_bounce: empty_i,
+        coll_hw: empty_i,
+        coll_hh: empty_i,
         spr: empty_i,
         mat: empty_i,
         mesh: empty_s,
@@ -225,6 +236,8 @@ fn world_grow(world: World) -> World {
     var cam_fov = world.cam_fov
     var coll = world.coll
     var coll_bounce = world.coll_bounce
+    var coll_hw = world.coll_hw
+    var coll_hh = world.coll_hh
     var spr = world.spr
     var mat = world.mat
     var mesh = world.mesh
@@ -251,6 +264,8 @@ fn world_grow(world: World) -> World {
         cam_fov.push(0)
         coll.push(0)
         coll_bounce.push(0)
+        coll_hw.push(0)
+        coll_hh.push(0)
         spr.push(0)
         mat.push(0)
         mesh.push("")
@@ -260,7 +275,7 @@ fn world_grow(world: World) -> World {
         prev_z.push(0)
     }
     let grown = world_carry(world, world.pool, px, py, pz, qx, qy, qz, qw, sx, sy, sz, vx, vy, vz, tags, cams, cam_fov, coll, coll_bounce, spr, uid, prev_x, prev_y, prev_z)
-    return world_with_components(grown, mat, mesh)
+    return world_with_box(world_with_components(grown, mat, mesh), coll_hw, coll_hh)
 }
 
 fn world_spawn(world: World, tag: Int) -> WorldSpawned {
@@ -312,6 +327,8 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
     var cam_fov = work.cam_fov
     var coll = work.coll
     var coll_bounce = work.coll_bounce
+    var coll_hw = work.coll_hw
+    var coll_hh = work.coll_hh
     var spr = work.spr
     var uid = work.uid
     var prev_x = work.prev_x
@@ -335,6 +352,8 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
     cam_fov[index] = 0
     coll[index] = 0
     coll_bounce[index] = 0
+    coll_hw[index] = 0
+    coll_hh[index] = 0
     spr[index] = 0
     uid[index] = uuid_new(work.uid_seed, index * 1000000 + spawned.id.generation)
     prev_x[index] = 0
@@ -348,7 +367,7 @@ fn world_spawn(world: World, tag: Int) -> WorldSpawned {
     mats[index] = 0
     meshes[index] = ""
     return WorldSpawned {
-        world: world_with_components(fresh, mats, meshes),
+        world: world_with_box(world_with_components(fresh, mats, meshes), coll_hw, coll_hh),
         id: spawned.id,
     }
 }
@@ -378,9 +397,52 @@ fn world_with_components(world: World, mat: List<Int>, mesh: List<String>) -> Wo
         cam_fov: world.cam_fov,
         coll: world.coll,
         coll_bounce: world.coll_bounce,
+        coll_hw: world.coll_hw,
+        coll_hh: world.coll_hh,
         spr: world.spr,
         mat: mat,
         mesh: mesh,
+        uid: world.uid,
+        prev_x: world.prev_x,
+        prev_y: world.prev_y,
+        prev_z: world.prev_z,
+        pending_tags: world.pending_tags,
+        pending_destroy: world.pending_destroy,
+        gravity: world.gravity,
+        step: world.step,
+        uid_seed: world.uid_seed,
+    }
+}
+
+// Rebuilds the World with different mesh-collider extents. Only the collider
+// setters, spawn and grow change these lists; every other mutator carries them
+// through `world_carry` unchanged.
+fn world_with_box(world: World, coll_hw: List<Int>, coll_hh: List<Int>) -> World {
+    return World {
+        pool: world.pool,
+        px: world.px,
+        py: world.py,
+        pz: world.pz,
+        qx: world.qx,
+        qy: world.qy,
+        qz: world.qz,
+        qw: world.qw,
+        sx: world.sx,
+        sy: world.sy,
+        sz: world.sz,
+        vx: world.vx,
+        vy: world.vy,
+        vz: world.vz,
+        tags: world.tags,
+        cams: world.cams,
+        cam_fov: world.cam_fov,
+        coll: world.coll,
+        coll_bounce: world.coll_bounce,
+        coll_hw: coll_hw,
+        coll_hh: coll_hh,
+        spr: world.spr,
+        mat: world.mat,
+        mesh: world.mesh,
         uid: world.uid,
         prev_x: world.prev_x,
         prev_y: world.prev_y,
@@ -687,7 +749,23 @@ fn world_coll_bounce(world: World, id: EntityId) -> Int {
     return world.coll_bounce[index]
 }
 
+// A plain collider is the entity's half scale. Setting one clears any
+// mesh-fitted box, so the two ways to size a body never mix by accident.
 fn world_set_collider(world: World, id: EntityId, kind: Int, bounce: Int) -> World {
+    return world_set_collider_box(world, id, kind, bounce, 0, 0)
+}
+
+// A collider sized from a model rather than the entity scale: `half_x` and
+// `half_y` are the box the sweep uses, in Q16.16 metres. The Studio computes
+// them from the imported mesh's bounds.
+fn world_set_collider_box(
+    world: World,
+    id: EntityId,
+    kind: Int,
+    bounce: Int,
+    half_x: Int,
+    half_y: Int,
+) -> World {
     let index = pool_index(world.pool, id)
     if index < 0 {
         return world
@@ -706,11 +784,57 @@ fn world_set_collider(world: World, id: EntityId, kind: Int, bounce: Int) -> Wor
     if resistance > 100 {
         resistance = 100
     }
+    var box_x = half_x
+    if box_x < 0 {
+        box_x = 0
+    }
+    var box_y = half_y
+    if box_y < 0 {
+        box_y = 0
+    }
     var coll = world.coll
     var coll_bounce = world.coll_bounce
+    var coll_hw = world.coll_hw
+    var coll_hh = world.coll_hh
     coll[index] = clamped
     coll_bounce[index] = resistance
-    return world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, coll, coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
+    coll_hw[index] = box_x
+    coll_hh[index] = box_y
+    let carried = world_carry(world, world.pool, world.px, world.py, world.pz, world.qx, world.qy, world.qz, world.qw, world.sx, world.sy, world.sz, world.vx, world.vy, world.vz, world.tags, world.cams, world.cam_fov, coll, coll_bounce, world.spr, world.uid, world.prev_x, world.prev_y, world.prev_z)
+    return world_with_box(carried, coll_hw, coll_hh)
+}
+
+// The authored mesh box, zero when the collider follows the scale.
+fn world_collider_box(world: World, id: EntityId) -> Vec3 {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return v3_zero()
+    }
+    return vec3(world.coll_hw[index], world.coll_hh[index], 0)
+}
+
+// The half extents the sweep actually uses: the fitted box when there is one,
+// otherwise the entity's half scale.
+fn world_half_x(world: World, index: Int) -> Int {
+    if world.coll_hw[index] > 0 {
+        return world.coll_hw[index]
+    }
+    return world.sx[index] / 2
+}
+
+fn world_half_y(world: World, index: Int) -> Int {
+    if world.coll_hh[index] > 0 {
+        return world.coll_hh[index]
+    }
+    return world.sy[index] / 2
+}
+
+fn world_collider_half(world: World, id: EntityId) -> Vec3 {
+    let index = pool_index(world.pool, id)
+    if index < 0 {
+        return v3_zero()
+    }
+    return vec3(world_half_x(world, index), world_half_y(world, index), world.sz[index] / 2)
 }
 
 fn world_clear_collider(world: World, id: EntityId) -> World {
@@ -807,6 +931,8 @@ fn world_set_uid_seed(world: World, seed: Int) -> World {
         cam_fov: world.cam_fov,
         coll: world.coll,
         coll_bounce: world.coll_bounce,
+        coll_hw: world.coll_hw,
+        coll_hh: world.coll_hh,
         spr: world.spr,
         mat: world.mat,
         mesh: world.mesh,
@@ -876,6 +1002,8 @@ fn world_request_spawn(world: World, tag: Int) -> World {
         cam_fov: world.cam_fov,
         coll: world.coll,
         coll_bounce: world.coll_bounce,
+        coll_hw: world.coll_hw,
+        coll_hh: world.coll_hh,
         spr: world.spr,
         mat: world.mat,
         mesh: world.mesh,
@@ -917,6 +1045,8 @@ fn world_request_destroy(world: World, id: EntityId) -> World {
         cam_fov: world.cam_fov,
         coll: world.coll,
         coll_bounce: world.coll_bounce,
+        coll_hw: world.coll_hw,
+        coll_hh: world.coll_hh,
         spr: world.spr,
         mat: world.mat,
         mesh: world.mesh,
@@ -972,6 +1102,8 @@ fn world_flush(world: World) -> World {
         cam_fov: work.cam_fov,
         coll: work.coll,
         coll_bounce: work.coll_bounce,
+        coll_hw: work.coll_hw,
+        coll_hh: work.coll_hh,
         spr: work.spr,
         mat: work.mat,
         mesh: work.mesh,
@@ -1014,7 +1146,7 @@ fn world_tick(world: World, dt: Int) -> World {
             if world.coll[i] != 2 {
                 vy[i] = vy[i] + fx_mul(world.gravity, dt)
                 if world.coll[i] == 1 {
-                    let mover = bbox(px[i], py[i], world.sx[i] / 2, world.sy[i] / 2)
+                    let mover = bbox(px[i], py[i], world_half_x(world, i), world_half_y(world, i))
                     let dx = fx_mul(vx[i], dt)
                     let dy = fx_mul(vy[i], dt)
                     var best = bbox_miss()
@@ -1022,7 +1154,7 @@ fn world_tick(world: World, dt: Int) -> World {
                     var j = 0
                     while j < world.pool.alive.len() {
                         if world.pool.alive[j] && world.coll[j] == 2 {
-                            let wall = bbox(px[j], py[j], world.sx[j] / 2, world.sy[j] / 2)
+                            let wall = bbox(px[j], py[j], world_half_x(world, j), world_half_y(world, j))
                             let when = bbox_sweep(mover, dx, dy, wall)
                             if when < best {
                                 best = when
@@ -1032,7 +1164,7 @@ fn world_tick(world: World, dt: Int) -> World {
                         j = j + 1
                     }
                     if hit >= 0 && best < bbox_miss() {
-                        let wall = bbox(px[hit], py[hit], world.sx[hit] / 2, world.sy[hit] / 2)
+                        let wall = bbox(px[hit], py[hit], world_half_x(world, hit), world_half_y(world, hit))
                         let bounced = bbox_resolve(mover, dx, dy, wall, world.coll_bounce[i])
                         px[i] = bounced.x
                         py[i] = bounced.y
@@ -1067,8 +1199,8 @@ fn world_tick(world: World, dt: Int) -> World {
                     if world.coll_bounce[b] < bounce {
                         bounce = world.coll_bounce[b]
                     }
-                    let box_a = bbox(px[a], py[a], world.sx[a] / 2, world.sy[a] / 2)
-                    let box_b = bbox(px[b], py[b], world.sx[b] / 2, world.sy[b] / 2)
+                    let box_a = bbox(px[a], py[a], world_half_x(world, a), world_half_y(world, a))
+                    let box_b = bbox(px[b], py[b], world_half_x(world, b), world_half_y(world, b))
                     let pair = bbox_pair(box_a, box_b, vx[a], vy[a], vx[b], vy[b], bounce)
                     if pair.hit {
                         px[a] = pair.ax
@@ -1108,6 +1240,8 @@ fn world_tick(world: World, dt: Int) -> World {
         cam_fov: stepped.cam_fov,
         coll: stepped.coll,
         coll_bounce: stepped.coll_bounce,
+        coll_hw: stepped.coll_hw,
+        coll_hh: stepped.coll_hh,
         spr: stepped.spr,
         mat: stepped.mat,
         mesh: stepped.mesh,

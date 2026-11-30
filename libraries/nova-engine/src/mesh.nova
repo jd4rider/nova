@@ -7,12 +7,13 @@
 //   f 1 2 3 4
 //
 // Only the parts an OBJ export needs to be a drawable model are read: `v`
-// positions and `f` faces. Faces may be polygons (Blender exports quads by
-// default) and are fan-triangulated; face corners may carry `v/vt/vn` triples,
-// of which only the position index is used. `o`, `g`, `s`, `usemtl`, `mtllib`,
-// `vt` and `vn` are accepted and ignored, so a real export parses without
-// editing. Anything else — including a truncated vertex or a face index that is
-// out of range — rejects the whole file, because a half-read model would draw a
+// positions, `vn` normals and `f` faces. Faces may be polygons (Blender
+// exports quads by default) and are fan-triangulated; face corners may carry
+// `v/vt/vn` triples, of which the position and normal indices are used and the
+// texture index is dropped. `o`, `g`, `s`, `usemtl`, `mtllib` and `vt` are
+// accepted and otherwise ignored, so a real export parses without editing.
+// Anything else — including a truncated vertex or a face index that is out of
+// range — rejects the whole file, because a half-read model would draw a
 // silent, mangled object.
 //
 // Positions are Q16.16 metres. Floats are converted exactly as far as fixed
@@ -26,11 +27,20 @@
 // naming its materials after them. Any other name — and a face before the
 // first `usemtl` — records -1, which means "use the entity's material".
 //
-// Normals are not read from the file: one unit normal per triangle is computed
-// from its corners, which is what flat shading of an exported model needs and
-// keeps the parser from trusting a mismatched `vn` list. The module is pure
-// (String in, structs out); reading the file belongs to the host, exactly like
-// scene_file.nova and sprite.nova.
+// `vn` is read as per-corner normals when a face names one (`f 1//2`), so an
+// exported model shades smoothly where its author asked for it; a face without
+// a normal falls back to one unit normal computed from its corners, which is
+// what flat shading of a box needs. A `vn` index that does not resolve rejects
+// the whole file, exactly like a bad position index.
+//
+// The same geometry has a deterministic cache form, `nova-mesh 1`: a name, the
+// byte size of the source file it came from, its bounds and one line per
+// triangle. `mesh_write` and `mesh_parse_asset` round-trip bit-exactly, and a
+// declared bounds line that disagrees with the geometry is rejected, so a
+// truncated or hand-edited cache fails instead of drawing something else.
+//
+// The module is pure (String in, structs out); reading the file belongs to the
+// host, exactly like scene_file.nova and sprite.nova.
 
 import "core.nova"
 import "math.nova"
@@ -45,6 +55,10 @@ struct Mesh {
     positions: List<Int>,
     normals: List<Int>,
     groups: List<Int>,
+    // Byte length of the source file this mesh was parsed from, or 0 when the
+    // caller did not supply one. A cache asset records it so a cache written
+    // from an older export can be recognised without timestamps.
+    source: Int,
     error: String,
 }
 
@@ -69,6 +83,7 @@ fn mesh_invalid(reason: String) -> Mesh {
         positions: empty,
         normals: empty,
         groups: empty,
+        source: 0,
         error: reason,
     }
 }
@@ -167,12 +182,102 @@ fn mesh_material_slot(name: String) -> Int {
     return mesh_slot_named(name)
 }
 
-fn mesh_normal(mesh: Mesh, triangle: Int) -> Vec3 {
-    if triangle < 0 || triangle >= mesh.count {
+// Normals are stored per corner, so a face that names `vn` normals interpolates
+// across the triangle and one without stays flat.
+fn mesh_corner_normal(mesh: Mesh, triangle: Int, corner: Int) -> Vec3 {
+    if triangle < 0 || triangle >= mesh.count || corner < 0 || corner > 2 {
         return vec3(0, 0, 65536)
     }
-    let at = triangle * 3
+    let at = triangle * 9 + corner * 3
     return vec3(mesh.normals[at], mesh.normals[at + 1], mesh.normals[at + 2])
+}
+
+// The first corner's normal: the whole face for flat geometry.
+fn mesh_normal(mesh: Mesh, triangle: Int) -> Vec3 {
+    return mesh_corner_normal(mesh, triangle, 0)
+}
+
+// ---------- bounds ----------
+
+struct MeshBounds {
+    ok: Bool,
+    min: Vec3,
+    max: Vec3,
+}
+
+// The axis-aligned bounds of every corner, computed on demand: a model is a
+// few thousand triangles at most and a cache asset validates its declared
+// bounds against this same walk.
+fn mesh_bounds(mesh: Mesh) -> MeshBounds {
+    if !mesh.ok || mesh.count <= 0 || mesh.positions.len() < 3 {
+        return MeshBounds { ok: false, min: v3_zero(), max: v3_zero() }
+    }
+    var min_x = mesh.positions[0]
+    var min_y = mesh.positions[1]
+    var min_z = mesh.positions[2]
+    var max_x = min_x
+    var max_y = min_y
+    var max_z = min_z
+    var i = 0
+    while i + 2 < mesh.positions.len() {
+        if mesh.positions[i] < min_x {
+            min_x = mesh.positions[i]
+        }
+        if mesh.positions[i] > max_x {
+            max_x = mesh.positions[i]
+        }
+        if mesh.positions[i + 1] < min_y {
+            min_y = mesh.positions[i + 1]
+        }
+        if mesh.positions[i + 1] > max_y {
+            max_y = mesh.positions[i + 1]
+        }
+        if mesh.positions[i + 2] < min_z {
+            min_z = mesh.positions[i + 2]
+        }
+        if mesh.positions[i + 2] > max_z {
+            max_z = mesh.positions[i + 2]
+        }
+        i = i + 3
+    }
+    return MeshBounds {
+        ok: true,
+        min: vec3(min_x, min_y, min_z),
+        max: vec3(max_x, max_y, max_z),
+    }
+}
+
+// Half the bounds size, which is the box a mesh collider uses. The physics
+// substrate is a 2D X/Y box, so the Z extent travels for completeness.
+fn mesh_half_extents(mesh: Mesh) -> Vec3 {
+    let bounds = mesh_bounds(mesh)
+    if !bounds.ok {
+        return v3_zero()
+    }
+    return vec3(
+        (bounds.max.x - bounds.min.x) / 2,
+        (bounds.max.y - bounds.min.y) / 2,
+        (bounds.max.z - bounds.min.z) / 2)
+}
+
+fn mesh_source_size(mesh: Mesh) -> Int {
+    return mesh.source
+}
+
+// Records the size of the file the geometry was read from. A host that loads an
+// OBJ stamps it before writing the cache, so the cache can tell whether it is
+// still current.
+fn mesh_with_source(mesh: Mesh, bytes: Int) -> Mesh {
+    return Mesh {
+        ok: mesh.ok,
+        name: mesh.name,
+        count: mesh.count,
+        positions: mesh.positions,
+        normals: mesh.normals,
+        groups: mesh.groups,
+        source: bytes,
+        error: mesh.error,
+    }
 }
 
 fn mesh_digit(code: Int) -> Bool {
@@ -292,20 +397,58 @@ fn mesh_face_index(token: String) -> MeshNumber {
     return mesh_index(parts[0])
 }
 
+// `f 1//2` names a normal; `f 1` and `f 1/2` do not, and report -1 so the
+// corner keeps the computed face normal.
+fn mesh_face_normal_index(token: String) -> MeshNumber {
+    let parts = token.split("/")
+    if parts.len() < 3 || parts[2].len() == 0 {
+        return MeshNumber { ok: true, value: 0 - 1 }
+    }
+    return mesh_index(parts[2])
+}
+
+// A named `vn` normal, normalised, or the face normal when this corner has
+// none (or names a zero vector, which shaders would read as black).
+fn mesh_normal_at(
+    nxs: List<Int>,
+    nys: List<Int>,
+    nzs: List<Int>,
+    index: Int,
+    face: Vec3,
+) -> Vec3 {
+    if index < 0 || index >= nxs.len() {
+        return face
+    }
+    let normal = v3_normalize(vec3(nxs[index], nys[index], nzs[index]))
+    if normal.x == 0 && normal.y == 0 && normal.z == 0 {
+        return face
+    }
+    return normal
+}
+
 fn mesh_push_triangle(
     mesh: Mesh,
     xs: List<Int>,
     ys: List<Int>,
     zs: List<Int>,
+    nxs: List<Int>,
+    nys: List<Int>,
+    nzs: List<Int>,
     a: Int,
     b: Int,
     c: Int,
+    na: Int,
+    nb: Int,
+    nc: Int,
     group: Int,
 ) -> Mesh {
     let p0 = vec3(xs[a], ys[a], zs[a])
     let p1 = vec3(xs[b], ys[b], zs[b])
     let p2 = vec3(xs[c], ys[c], zs[c])
-    let normal = v3_normalize(v3_cross(v3_sub(p1, p0), v3_sub(p2, p0)))
+    let face = v3_normalize(v3_cross(v3_sub(p1, p0), v3_sub(p2, p0)))
+    let n0 = mesh_normal_at(nxs, nys, nzs, na, face)
+    let n1 = mesh_normal_at(nxs, nys, nzs, nb, face)
+    let n2 = mesh_normal_at(nxs, nys, nzs, nc, face)
     var positions = mesh.positions
     var normals = mesh.normals
     var groups = mesh.groups
@@ -318,9 +461,15 @@ fn mesh_push_triangle(
     positions.push(p2.x)
     positions.push(p2.y)
     positions.push(p2.z)
-    normals.push(normal.x)
-    normals.push(normal.y)
-    normals.push(normal.z)
+    normals.push(n0.x)
+    normals.push(n0.y)
+    normals.push(n0.z)
+    normals.push(n1.x)
+    normals.push(n1.y)
+    normals.push(n1.z)
+    normals.push(n2.x)
+    normals.push(n2.y)
+    normals.push(n2.z)
     groups.push(group)
     return Mesh {
         ok: true,
@@ -329,6 +478,7 @@ fn mesh_push_triangle(
         positions: positions,
         normals: normals,
         groups: groups,
+        source: mesh.source,
         error: "",
     }
 }
@@ -338,6 +488,9 @@ fn mesh_parse_obj(text: String) -> Mesh {
     var xs: List<Int> = []
     var ys: List<Int> = []
     var zs: List<Int> = []
+    var nxs: List<Int> = []
+    var nys: List<Int> = []
+    var nzs: List<Int> = []
     var name = ""
     let limit = mesh_max_triangles()
     // Vertices are always defined before a face refers to them, so triangles
@@ -349,6 +502,7 @@ fn mesh_parse_obj(text: String) -> Mesh {
         positions: [],
         normals: [],
         groups: [],
+        source: 0,
         error: "",
     }
     // The cell named by the last `usemtl`, or -1 before any group is named.
@@ -379,6 +533,19 @@ fn mesh_parse_obj(text: String) -> Mesh {
                 xs.push(x.value)
                 ys.push(y.value)
                 zs.push(z.value)
+            } else if tokens.len() > 0 && tokens[0] == "vn" {
+                if tokens.len() < 4 {
+                    return mesh_invalid("malformed normal on line ${i + 1}")
+                }
+                let nx = mesh_number(tokens[1])
+                let ny = mesh_number(tokens[2])
+                let nz = mesh_number(tokens[3])
+                if !nx.ok || !ny.ok || !nz.ok {
+                    return mesh_invalid("malformed normal on line ${i + 1}")
+                }
+                nxs.push(nx.value)
+                nys.push(ny.value)
+                nzs.push(nz.value)
             } else if tokens.len() > 0 && tokens[0] == "f" {
                 if tokens.len() < 4 {
                     return mesh_invalid("malformed face on line ${i + 1}")
@@ -387,6 +554,7 @@ fn mesh_parse_obj(text: String) -> Mesh {
                 // between its own vertices is a problem in the file, not a
                 // parsing order coincidence.
                 var corner: List<Int> = []
+                var corner_normal: List<Int> = []
                 var c = 1
                 while c < tokens.len() {
                     let index = mesh_face_index(tokens[c])
@@ -403,6 +571,25 @@ fn mesh_parse_obj(text: String) -> Mesh {
                         return mesh_invalid("face index out of range on line ${i + 1}")
                     }
                     corner.push(resolved)
+                    // `f v//vn` names a per-corner normal; `f v` and `f v/vt`
+                    // leave the face to the computed normal.
+                    let normal_index = mesh_face_normal_index(tokens[c])
+                    if !normal_index.ok {
+                        return mesh_invalid("malformed face on line ${i + 1}")
+                    }
+                    var normal_at = 0 - 1
+                    if normal_index.value != 0 - 1 {
+                        normal_at = normal_index.value
+                        if normal_at < 0 {
+                            normal_at = nxs.len() + normal_at
+                        } else {
+                            normal_at = normal_at - 1
+                        }
+                        if normal_at < 0 || normal_at >= nxs.len() {
+                            return mesh_invalid("face normal out of range on line ${i + 1}")
+                        }
+                    }
+                    corner_normal.push(normal_at)
                     c = c + 1
                 }
                 // Fan-triangulate the polygon: Blender writes quads, and a
@@ -412,7 +599,7 @@ fn mesh_parse_obj(text: String) -> Mesh {
                     if mesh.count >= limit {
                         return mesh_invalid("model has more than ${limit} triangles")
                     }
-                    mesh = mesh_push_triangle(mesh, xs, ys, zs, corner[0], corner[k - 1], corner[k], group)
+                    mesh = mesh_push_triangle(mesh, xs, ys, zs, nxs, nys, nzs, corner[0], corner[k - 1], corner[k], corner_normal[0], corner_normal[k - 1], corner_normal[k], group)
                     k = k + 1
                 }
             } else if tokens.len() > 1 && tokens[0] == "usemtl" {
@@ -438,6 +625,175 @@ fn mesh_parse_obj(text: String) -> Mesh {
         positions: mesh.positions,
         normals: mesh.normals,
         groups: mesh.groups,
+        source: 0,
         error: "",
     }
+}
+
+// ---------- nova-mesh 1 cache asset ----------
+
+//   nova-mesh 1
+//   # Q16.16 integers. bounds: min xyz, max xyz.
+//   name Player
+//   source 4218
+//   bounds -2621 0 -2621 2621 17629 2621
+//   tri 6 -2621 0 -2621 ... 0 65536 0 ...
+//
+// `source` is the byte length of the OBJ this was built from; 0 means the
+// caller did not say. Bounds are written and then re-derived on read, so a
+// cache that no longer matches its geometry is rejected rather than trusted.
+fn mesh_write(mesh: Mesh) -> String {
+    if !mesh.ok || mesh.count <= 0 {
+        return ""
+    }
+    let bounds = mesh_bounds(mesh)
+    var name = mesh.name.trim().replace(" ", "_")
+    if name.len() == 0 {
+        name = "mesh"
+    }
+    var text = "nova-mesh 1\n"
+    text = text + "# Q16.16 integers. bounds: min xyz, max xyz. tri: group, three corners, three corner normals.\n"
+    text = text + "name ${name}\n"
+    text = text + "source ${mesh.source}\n"
+    text = text + "bounds ${bounds.min.x} ${bounds.min.y} ${bounds.min.z} ${bounds.max.x} ${bounds.max.y} ${bounds.max.z}\n"
+    var t = 0
+    while t < mesh.count {
+        let at = t * 9
+        var line = "tri ${mesh.groups[t]}"
+        var k = 0
+        while k < 9 {
+            line = line + " ${mesh.positions[at + k]}"
+            k = k + 1
+        }
+        k = 0
+        while k < 9 {
+            line = line + " ${mesh.normals[at + k]}"
+            k = k + 1
+        }
+        text = text + line + "\n"
+        t = t + 1
+    }
+    return text
+}
+
+fn mesh_asset_tokens(line: String) -> List<String> {
+    let parts = line.split(" ")
+    var tokens: List<String> = []
+    var i = 0
+    while i < parts.len() {
+        if parts[i].len() > 0 {
+            tokens.push(parts[i])
+        }
+        i = i + 1
+    }
+    return tokens
+}
+
+fn mesh_parse_asset(text: String) -> Mesh {
+    let lines = text.split("\n")
+    var header = false
+    var name = ""
+    var source = 0
+    var has_bounds = false
+    var min_x = 0
+    var min_y = 0
+    var min_z = 0
+    var max_x = 0
+    var max_y = 0
+    var max_z = 0
+    var positions: List<Int> = []
+    var normals: List<Int> = []
+    var groups: List<Int> = []
+    var count = 0
+    let limit = mesh_max_triangles()
+    var i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.len() > 0 && !line.starts_with("#") {
+            if !header {
+                if line != "nova-mesh 1" {
+                    return mesh_invalid("not a nova-mesh 1 asset")
+                }
+                header = true
+            } else {
+                let tokens = mesh_asset_tokens(line)
+                if tokens.len() > 0 && tokens[0] == "name" && tokens.len() == 2 {
+                    name = tokens[1]
+                } else if tokens.len() > 0 && tokens[0] == "source" && tokens.len() == 2 {
+                    let value = mesh_index(tokens[1])
+                    if !value.ok {
+                        return mesh_invalid("malformed source on line ${i + 1}")
+                    }
+                    source = value.value
+                } else if tokens.len() > 0 && tokens[0] == "bounds" && tokens.len() == 7 {
+                    let a = mesh_index(tokens[1])
+                    let b = mesh_index(tokens[2])
+                    let c = mesh_index(tokens[3])
+                    let d = mesh_index(tokens[4])
+                    let e = mesh_index(tokens[5])
+                    let f = mesh_index(tokens[6])
+                    if !a.ok || !b.ok || !c.ok || !d.ok || !e.ok || !f.ok {
+                        return mesh_invalid("malformed bounds on line ${i + 1}")
+                    }
+                    min_x = a.value
+                    min_y = b.value
+                    min_z = c.value
+                    max_x = d.value
+                    max_y = e.value
+                    max_z = f.value
+                    has_bounds = true
+                } else if tokens.len() > 0 && tokens[0] == "tri" && tokens.len() == 20 {
+                    if count >= limit {
+                        return mesh_invalid("model has more than ${limit} triangles")
+                    }
+                    let group = mesh_index(tokens[1])
+                    if !group.ok || group.value < 0 - 1 || group.value > 7 {
+                        return mesh_invalid("bad triangle group on line ${i + 1}")
+                    }
+                    var k = 2
+                    while k < 20 {
+                        let value = mesh_index(tokens[k])
+                        if !value.ok {
+                            return mesh_invalid("malformed triangle on line ${i + 1}")
+                        }
+                        if k < 11 {
+                            positions.push(value.value)
+                        } else {
+                            normals.push(value.value)
+                        }
+                        k = k + 1
+                    }
+                    groups.push(group.value)
+                    count = count + 1
+                } else {
+                    return mesh_invalid("unexpected line ${i + 1}")
+                }
+            }
+        }
+        i = i + 1
+    }
+    if !header {
+        return mesh_invalid("not a nova-mesh 1 asset")
+    }
+    if count == 0 {
+        return mesh_invalid("no triangles")
+    }
+    if !has_bounds {
+        return mesh_invalid("missing bounds")
+    }
+    let mesh = Mesh {
+        ok: true,
+        name: name,
+        count: count,
+        positions: positions,
+        normals: normals,
+        groups: groups,
+        source: source,
+        error: "",
+    }
+    let bounds = mesh_bounds(mesh)
+    if !bounds.ok || bounds.min.x != min_x || bounds.min.y != min_y || bounds.min.z != min_z || bounds.max.x != max_x || bounds.max.y != max_y || bounds.max.z != max_z {
+        return mesh_invalid("bounds do not match geometry")
+    }
+    return mesh
 }

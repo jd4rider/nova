@@ -589,9 +589,21 @@ draggable/reorderable scene tabs remain later editor work.
   Acceptance: engine parser/group/scene round-trip tests, showcase probes on
   shirt and boots, a swatch repaint covering every part, a typed path (with
   spaces) surviving save/reopen, the picker importing and cancelling through
-  `NOVA_GUI_OPEN_PANEL_PROBE`, and builtin models reloading. Missing: a
-  standalone `nova-mesh 1` cache asset with bounds, imported `vn` smooth
-  normals, and mesh colliders.
+  `NOVA_GUI_OPEN_PANEL_PROBE`, and builtin models reloading. Also shipped:
+  per-corner `vn` normals (a face without one keeps its computed normal),
+  `mesh_bounds`/`mesh_half_extents`, and a deterministic `nova-mesh 1` cache
+  asset (`name`, `source`, validated `bounds`, one `tri` line per triangle)
+  that Studio writes beside the OBJ and prefers while its source length still
+  matches; and mesh-fitted box colliders (`World.coll_hw/coll_hh`,
+  `world_set_collider_box`, `nova-scene 7` writing the extents after the entity
+  id, Component > Fit Mesh Collider). Acceptance: engine
+  `mesh_obj_smooth_normals_and_bounds`, `mesh_asset_roundtrip_and_rejects` and
+  `mesh_collider_fits_model_bounds` (a fitted body rests at `0.50` where a
+  scale collider rests at `0.00`, with a version 6 fallback); `shell.sh`
+  writes and reads `camera.obj.novamesh` (`mesh_source=6779`), fits
+  `collider_box=0.40, 0.86` on the player, saves 25-field `nova-scene 7`
+  entities and reopens them still fitted and still 3D. Missing: triangle-level
+  colliders and a collider offset for models not centred on their origin.
 - **ENG-08.001 — Menu designer in the 2D scene.** OPEN. Scope: 2D UI components
   (panel, label, button) as World component columns with rects in Q16.16, a
   `menu` scene kind whose template is a NovaScript menu controller, a designer

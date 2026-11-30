@@ -25,6 +25,10 @@
 // current asset. Entity ids are canonical UUID text written verbatim and read
 // back verbatim; duplicates are rejected.
 //
+// Version 7 adds the mesh-collider half extents, written after the entity id
+// so version 6's column positions are unchanged. Zero means "the collider is
+// the entity's half scale", which is what every earlier file gets on read.
+//
 // Version 6 adds the authored material cell and the imported model path. A
 // model path is written as one token (`-` means none), so it may not contain
 // spaces; Studio stores a picked path with its spaces as `%20` and decodes
@@ -72,6 +76,10 @@ struct SceneFile {
 }
 
 fn scene_file_header() -> String {
+    return "nova-scene 7"
+}
+
+fn scene_file_header_v6() -> String {
     return "nova-scene 6"
 }
 
@@ -96,6 +104,11 @@ fn scene_file_header_v1() -> String {
 }
 
 fn scene_file_column() -> Int {
+    return 25
+}
+
+// Version 6 entities carry the material and model but no collider box.
+fn scene_file_column_v6() -> Int {
     return 23
 }
 
@@ -117,7 +130,7 @@ fn scene_file_column_v1() -> Int {
 }
 
 fn scene_file_comment() -> String {
-    return "# Q16.16 integers. scene: id + atlas; entity: tag px py pz qw qx qy qz sx sy sz vx vy vz cam fov coll bounce spr mat mesh uid"
+    return "# Q16.16 integers. scene: id + atlas; entity: tag px py pz qw qx qy qz sx sy sz vx vy vz cam fov coll bounce spr mat mesh uid coll_hw coll_hh"
 }
 
 fn scene_invalid(reason: String) -> SceneFile {
@@ -178,7 +191,7 @@ fn scene_write(world: World, id: String, atlas: String, scripts: List<SceneScrip
             if uid.len() == 0 {
                 uid = uuid_new(0, i * 1000000 + id_here.generation)
             }
-            text = text + "entity ${world_tag(world, id_here)} ${world.px[i]} ${world.py[i]} ${world.pz[i]} ${world.qw[i]} ${world.qx[i]} ${world.qy[i]} ${world.qz[i]} ${world.sx[i]} ${world.sy[i]} ${world.sz[i]} ${world.vx[i]} ${world.vy[i]} ${world.vz[i]} ${cam} ${fov} ${world.coll[i]} ${world.coll_bounce[i]} ${world.spr[i]} ${world_material(world, id_here)} ${scene_mesh_token(world, id_here)} ${uid}\n"
+            text = text + "entity ${world_tag(world, id_here)} ${world.px[i]} ${world.py[i]} ${world.pz[i]} ${world.qw[i]} ${world.qx[i]} ${world.qy[i]} ${world.qz[i]} ${world.sx[i]} ${world.sy[i]} ${world.sz[i]} ${world.vx[i]} ${world.vy[i]} ${world.vz[i]} ${cam} ${fov} ${world.coll[i]} ${world.coll_bounce[i]} ${world.spr[i]} ${world_material(world, id_here)} ${scene_mesh_token(world, id_here)} ${uid} ${world.coll_hw[i]} ${world.coll_hh[i]}\n"
         }
         i = i + 1
     }
@@ -231,7 +244,7 @@ fn scene_number(text: String) -> Int {
 fn scene_read(text: String) -> SceneFile {
     let lines = text.split("\n")
     var header_ok = false
-    var version = 6
+    var version = 7
     var skipping = false
     var gravity = 0
     var id = ""
@@ -247,8 +260,11 @@ fn scene_read(text: String) -> SceneFile {
             }
         } else if line.len() > 0 && !line.starts_with("#") {
             if !header_ok {
-                if line != scene_file_header() && line != scene_file_header_v5() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
+                if line != scene_file_header() && line != scene_file_header_v6() && line != scene_file_header_v5() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
                     return scene_invalid("missing ${scene_file_header()} header")
+                }
+                if line == scene_file_header_v6() {
+                    version = 6
                 }
                 if line == scene_file_header_v5() {
                     version = 5
@@ -343,6 +359,9 @@ fn scene_read(text: String) -> SceneFile {
     if version == 5 {
         expected = scene_file_column_v5()
     }
+    if version == 6 {
+        expected = scene_file_column_v6()
+    }
     i = 0
     var inside_script = false
     while i < lines.len() {
@@ -351,7 +370,7 @@ fn scene_read(text: String) -> SceneFile {
             if line == "script end" {
                 inside_script = false
             }
-        } else if line.len() > 0 && !line.starts_with("#") && line != scene_file_header() && line != scene_file_header_v5() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
+        } else if line.len() > 0 && !line.starts_with("#") && line != scene_file_header() && line != scene_file_header_v6() && line != scene_file_header_v5() && line != scene_file_header_v4() && line != scene_file_header_v3() && line != scene_file_header_v2() && line != scene_file_header_v1() {
             let parts = line.split(" ")
             if parts[0] == "entity" {
                 if parts.len() != expected {
@@ -416,6 +435,13 @@ fn scene_read(text: String) -> SceneFile {
                     }
                     if parts[21] != "-" {
                         world = world_set_mesh(world, spawned.id, parts[21])
+                    }
+                }
+                if version >= 7 {
+                    let half_x = scene_number(parts[23])
+                    let half_y = scene_number(parts[24])
+                    if half_x > 0 || half_y > 0 {
+                        world = world_set_collider_box(world, spawned.id, scene_number(parts[17]), scene_number(parts[18]), half_x, half_y)
                     }
                 }
                 if version >= 4 {

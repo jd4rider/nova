@@ -31,7 +31,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.17.0"
+    return "0.18.0"
 }
 
 fn menu_h() -> Int {
@@ -3915,11 +3915,13 @@ fn open_scene_in(app: App, previous_uid: String) -> App {
         selected = app.selected
     }
     var next = app_set_selected(app_set_world(app, world), selected)
-    // A scene whose entities carry 2D colliders is a 2D scene, so Open puts the
-    // centre view back in the orthographic workspace instead of the 3D camera.
+    // A scene whose entities carry 2D colliders and sprites is a 2D scene, so
+    // Open puts the centre view back in the orthographic workspace instead of
+    // the 3D camera. Sprites are required because a 3D prop can now carry a
+    // collider fitted to its model, which says nothing about the workspace.
     // Its authored kind starts as 2D and stays 2D unless it is re-saved as a
     // tilemap scene.
-    if world_collider_count(world) > 0 {
+    if world_collider_count(world) > 0 && world_sprite_count(world) > 0 {
         var tool = next.tool
         tool.dim = 1
         tool.drag = false
@@ -4665,7 +4667,10 @@ fn menu_apply(app: App, menu: Int, item: Int) -> App {
         if item == 2 {
             return app_attach_script(next)
         }
-        return app_remove_script(next)
+        if item == 3 {
+            return app_remove_script(next)
+        }
+        return fit_mesh_collider(next)
     }
     if menu == 6 {
         if item == 0 {
@@ -5575,14 +5580,58 @@ fn mesh_path_decode(token: String) -> String {
     return token.replace("%20", " ")
 }
 
+// Half extents of the selected entity's model, for the summary line and for a
+// fitted collider. Zero when the entity carries no model.
+fn mesh_bounds_text(app: App) -> String {
+    let mesh = mesh_asset(app.scene.meshes, world_mesh(app.world, app.selected))
+    if !mesh_ok(mesh) {
+        return "0.00, 0.00, 0.00"
+    }
+    let half = mesh_half_extents(mesh)
+    return "${fixed2(half.x)}, ${fixed2(half.y)}, ${fixed2(half.z)}"
+}
+
+// The authored mesh-collider box, which stays zero for a scale-sized collider.
+fn collider_box_text(app: App) -> String {
+    let half = world_collider_box(app.world, app.selected)
+    return "${fixed2(half.x)}, ${fixed2(half.y)}"
+}
+
+// Source byte length of the loaded mesh: 0 for a fresh OBJ parse, the OBJ size
+// for a mesh read back from its `nova-mesh 1` cache.
+fn mesh_source_text(app: App) -> String {
+    let mesh = mesh_asset(app.scene.meshes, world_mesh(app.world, app.selected))
+    if !mesh_ok(mesh) {
+        return "0"
+    }
+    return "${mesh_source_size(mesh)}"
+}
+
 // `builtin:` models travel inside the binary, so the installed app draws the
 // showcase without a working directory. Anything else is an OBJ the host reads.
+//
+// The first parse writes a `nova-mesh 1` cache beside the OBJ (`<file>.novamesh`)
+// and later loads read it when its recorded source length matches the OBJ, so a
+// changed export falls back to the OBJ and rewrites the cache.
 fn app_read_model(path: String) -> Mesh {
     let file = mesh_path_decode(path)
     if file.starts_with("builtin:") {
         return mesh_parse_obj(builtin_model(file))
     }
-    return mesh_parse_obj(gui.read(file))
+    let text = gui.read(file)
+    if text.len() == 0 {
+        return mesh_parse_obj(text)
+    }
+    let cached = mesh_parse_asset(gui.read(file + ".novamesh"))
+    if mesh_ok(cached) && mesh_source_size(cached) == text.len() {
+        return cached
+    }
+    let mesh = mesh_parse_obj(text)
+    if mesh.ok {
+        // Best effort: a read-only asset folder simply re-parses next time.
+        gui.write(file + ".novamesh", mesh_write(mesh_with_source(mesh, text.len())))
+    }
+    return mesh
 }
 
 fn app_set_material_cell(app: App, cell: Int) -> App {
@@ -5612,6 +5661,25 @@ fn app_load_model(app: App, raw_path: String) -> App {
     let world = world_set_mesh(app.world, app.selected, token)
     var next = app_store_mesh(app_set_world(app, world), token, mesh)
     return app_set_notice(next, "Model ${path} · ${mesh_triangles(mesh)} triangles · Scene units are metres")
+}
+
+// Component > Fit Mesh Collider: a static body sized from the imported model's
+// bounds rather than the entity scale, so a prop's body follows the object the
+// author sees. The box is authored data and travels with the scene.
+fn fit_mesh_collider(app: App) -> App {
+    if !has_selection(app) {
+        return app_set_notice(app, "Select an entity to fit a collider")
+    }
+    let mesh = mesh_asset(app.scene.meshes, world_mesh(app.world, app.selected))
+    if !mesh_ok(mesh) {
+        return app_set_notice(app, "Fit Mesh Collider needs an imported model")
+    }
+    let half = mesh_half_extents(mesh)
+    if half.x <= 0 && half.y <= 0 {
+        return app_set_notice(app, "Model has no measurable bounds")
+    }
+    let world = world_set_collider_box(app.world, app.selected, 2, 0, half.x, half.y)
+    return app_set_notice(app_set_world(app, world), "Mesh collider · ${fixed2(half.x)} × ${fixed2(half.y)} m from ${mesh_name(mesh)}")
 }
 
 // Assets > Import OBJ: the native picker, limited to `.obj`, then the same
@@ -5695,10 +5763,12 @@ fn draw_model(app: App, id: EntityId, mesh: Mesh, material: Int, override: Bool)
         let u = (cell.u0 + cell.u1) / 2
         let v = (cell.v0 + cell.v1) / 2
         // Model normals are rotated but not inverse-scaled: these objects are
-        // authored at metres and scaled uniformly in practice.
-        let normal = quat_rotate_vec3(rotation, mesh_normal(mesh, t))
+        // authored at metres and scaled uniformly in practice. Each corner can
+        // carry its own `vn`, so a cylinder shades smoothly while a box stays
+        // faceted.
         var corner = 0
         while corner < 3 {
+            let normal = quat_rotate_vec3(rotation, mesh_corner_normal(mesh, t, corner))
             let point = mat4_transform_point(model, mesh_vertex(mesh, t, corner))
             metal_mesh_vertex(app.metal, point.x, point.y, point.z, u, v, 65536, 65536, 65536, 65536, normal.x, normal.y, normal.z)
             corner = corner + 1
@@ -6216,7 +6286,7 @@ fn menu_item_count(menu: Int) -> Int {
         return 3
     }
     if menu == 5 {
-        return 4
+        return 5
     }
     if menu == 7 {
         return 5
@@ -6322,7 +6392,10 @@ fn menu_item_label(menu: Int, item: Int) -> String {
         if item == 2 {
             return "Attach Script"
         }
-        return "Remove Script"
+        if item == 3 {
+            return "Remove Script"
+        }
+        return "Fit Mesh Collider"
     }
     if menu == 6 {
         if item == 0 {
@@ -9025,7 +9098,7 @@ fn main() {
                 let ball_at = world_position(app.world, ball_entity)
                 ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
             }
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }

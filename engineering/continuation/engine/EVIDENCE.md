@@ -1357,6 +1357,38 @@ exit 0
 | same with probe `cancel` | `mesh_assets=3 model=builtin:player.obj` |
 | save showcase, reopen | `meshes=3 mesh_assets=3` from builtin paths |
 
-Limits recorded in STATE: `vn` ignored (flat normals from faces), one material
-per named group, 4096-triangle cap, no `nova-mesh 1` asset, the picker filters
-`.obj`, and no mesh collider.
+Limits recorded in STATE: one material per named group, 4096-triangle cap, the
+picker filters `.obj`, and no mesh collider. `vn` smooth normals, the
+`nova-mesh 1` cache and mesh-fitted box colliders landed in the follow-up
+section below.
+
+## Mesh cache, smooth normals and fitted colliders (2026-11-29)
+
+```
+$ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test
+66 passed, 0 failed
+
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: an OBJ path typed into the Model row survived save and reopen through its nova-mesh cache
+shell: a model's bounds fitted a mesh collider that survived save and reopen
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| `f 1//1 2//2 3//3` with three `vn` | each corner keeps its own normal; `f 1 2 3` falls back to the face normal |
+| `f 1//-1` with one `vn` | resolves to that normal |
+| `f 1//1 2//2` with one `vn` | rejected whole |
+| mesh spanning `-1..1 x 0..3 x -2..2` | bounds `-1, 0, -2 .. 1, 3, 2`, half extents `1, 1.5, 2` |
+| `mesh_write` then `mesh_parse_asset` | same count, name, group, positions and normals; byte-identical second write |
+| edited `bounds` line, `nova-mesh 2` header, empty text | rejected |
+| fitted body (half height 1.0, scale 1.0) on a floor with top `-0.50` | rests at `0.50`; a scale collider would rest at `0.00` |
+| `nova-scene 7` write/reopen, and a version 6 line | box `1.00` survives byte-identically; v6 loads with box `0` and half scale `0.5` |
+| OBJ typed in the Model row, Save, Open | `assets/models/camera.obj.novamesh` is `nova-mesh 1` with a `bounds` line; reopen reports `mesh_source=6779` |
+| Component > Fit Mesh Collider on the showcase player | `mesh_bounds=0.40, 0.86, 0.24`, `collider_box=0.40, 0.86`, `colliders=1` |
+| save that scene, reopen | 25 entity fields, `collider_box=0.40, 0.86`, `dim=3d` |
+
+Limits recorded in STATE: a fitted collider is the model's X/Y bounds with no
+origin offset and no per-triangle shape, and a later scale edit does not resize
+it. The cache is invalidated only by a source byte-length change.
