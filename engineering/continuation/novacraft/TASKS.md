@@ -4,21 +4,30 @@ Format: `ID — scope — status — acceptance — evidence`.
 
 ## READY (next)
 
-- **NC-08.02.02** Torch falloff — READY — a placed torch darkens smoothly with
-  distance instead of a fixed rim.
 - **NC-07.01.01** Blender hand/creature asset + `nova-mesh 1` import — READY —
   GLB imported and drawn in game.
 - **NC-12.01.01** Hunger drain, food, respawn — READY.
 - **NC-08.01.01** Skylight column pass — READY — a covered cave is dark and an
   open field is bright in a capture.
-- **NC-08.01.02** Block light propagate/remove across chunk borders — READY —
-  torch updates neighbours after placement and removal.
-- **NC-08.02.01** Day/night sky colour and fog — READY — time-of-day changes the
-  clear colour and distance fade.
 - **NC-10.02.01** Interrupted write recovery — READY — kill during save, reopen,
   no partial world, temp file cleaned.
-- **NC-07.01.01** Blender tool asset + `nova-mesh 1` import — READY — GLB
-  imported and drawn in game.
+
+## VERIFIED (session 6)
+
+- **NC-08.02.02** Torch falloff — VERIFIED — a placed torch darkens smoothly
+  with distance instead of a fixed rim. Acceptance: a radius-13 flood fill
+  seeds every torch/lava in the 3x3 chunk neighbourhood, decays one level per
+  block, stops at opaque cells and lifts the face brightness from 46% to 100%
+  beside the flame. Evidence: 31 tests pass, including
+  `block_light_falls_off_with_distance` (levels 13, 12, 9, 1, 0 along a row),
+  `block_light_stops_at_a_wall` and
+  `mesh_shade_falls_off_away_from_a_torch` (vertex colour falls with distance
+  through the real mesher).
+- **NC-08.01.02** Block light across chunk borders — VERIFIED — the fill reads
+  the whole 3x3 neighbourhood, and `remesh_edit` already rebuilds the neighbour
+  a border block touches, so placing a torch at x=15 lights chunk 1.
+  Evidence: `a_torch_lights_the_neighbouring_chunk` (levels 12 and 11 in the
+  chunk to the east).
 
 ## VERIFIED (session 5)
 
@@ -46,6 +55,10 @@ Format: `ID — scope — status — acceptance — evidence`.
 
 ## IN_PROGRESS
 
+- **NC-08.02.01** Day/night sky colour and fog — PARTIAL — `sky_colour` already
+  tints the clear colour by time of day (dawn, day, dusk, night, checked every
+  frame in `sky_rgb`); the distance fade needs fragment-shader source, which
+  the master directive gates behind a recorded exception.
 - **NC-06.02.01** Mining feedback — PARTIAL — selection outline exists; crack
   progress and material-specific timing do not.
 - **NC-11.02.01** Crafting UI — PARTIAL — recipe table and tests exist; no

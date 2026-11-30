@@ -78,4 +78,20 @@
   In water, Space rises, Ctrl dives, and a player whose head cell is air floats
   at the surface instead of sinking; step assist runs while `in_water` so
   forward climbs a block-high beach.
+- **D22 — Block light is a transient flood fill per chunk.** `light_grid_build`
+  seeds every emitter in the 3x3 chunk neighbourhood, floods six ways at one
+  level per block through anything not opaque, and stops at radius 13. The box
+  is derived from the sources themselves (their height range plus the radius,
+  capped at 96 rows) instead of from the chunk's air span: air reaches y=255
+  above every surface, so an air-span box would be 96 rows tall and centred
+  hundreds of blocks above the player's torch. A face takes the brighter of sky
+  (46% under cover) and block light (`40 + level*5`, so 105 beside a torch and
+  45 at the rim). The grid is thrown away after the mesh; it is rebuilt when a
+  chunk or a border neighbour is remeshed, which `remesh_edit` already does.
+  Crystal ore is no longer a source (`block_light(16) == 0`): it only generates
+  inside stone, so its light can never reach a face, and keeping it meant every
+  underground section had an emitter in its palette and was scanned cell by
+  cell — 70 ms per chunk. With torches and lava as the only sources, generated
+  terrain skips the scan on a palette comparison and the pass costs nothing
+  measurable (612 ms vs 620 ms for nine chunks with the fill disabled).
 

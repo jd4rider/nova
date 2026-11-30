@@ -1,31 +1,35 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-29 (swimming and shore-safe spawn; NC-05 complete)
+Updated: 2026-11-29 (block light with torch falloff; NC-08 propagation done)
 Branch: `main`
-Working tree: sessions 2–4 shipped as `7a054ec`, `225a7f5` and `2eeb635`; this
-session's swimming and shore-safe spawn are staged for their own commit.
+Working tree: sessions 2–5 shipped as `7a054ec`, `225a7f5`, `2eeb635` and
+`a46cc00`; this session's block light is staged for its own commit.
 Unrelated website, browser and supabase changes were present before this work
 and were not touched.
 
 Active milestone: **NC-04 streaming** (eviction added) and **NC-08 lighting**
-(v1 in the mesher), with NC-01 menus and NC-11 inventory done.
+(sky occlusion plus a block-light flood fill), with NC-01 menus and NC-11
+inventory done.
 Status: NC-00, NC-01 (menus, capture, fullscreen, settings), NC-02, NC-03,
 NC-04 (generate/mesh/evict, scripted walk), NC-05 (step-up, swimming,
 shore-safe spawn),
 NC-06 (mine/place, hold-to-mine), NC-10, NC-11 (inventory, crafting list,
-creative palette) are working; NC-08 is PARTIAL (sky occlusion + emissive, no
-propagation); NC-07 (Blender) is READY and unstarted.
+creative palette) are working; NC-08 is PARTIAL (sky occlusion plus torches with
+falloff, no fog and no per-vertex smoothing); NC-07 (Blender) is READY and
+unstarted.
 
-## Verified this session (5)
+## Verified this session (6)
 
 | Check | Command (from `games/novacraft`) | Result |
 |---|---|---|
-| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `27 passed, 0 failed` (5 new spawn/swim tests) |
-| Shore-safe spawn | tests + `world_new` | flooded column starts at y=39 (sea level+1); seeds 12345 and 777 start on land, clear of the waterline |
-| Swimming | tests driving `player_tick` | Space rises 2.5 blocks/s from the seabed; idle feet stay in the top water cell; forward climbs a one-block shore and ends grounded at y=40 |
-| Normal-terrain walk | `NOVACRAFT_AUTOWALK=420 NOVACRAFT_FRAMES=420` | `t=60 x=6 y=50 z=-17 grounded=true water=false`, `quit saved=true ticks=188` |
-| Build | `../../examples/nova-tool/target/nova/nova-tool build` | `built target/nova/novacraft` (0.3.3) |
-| Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.3.3)`, plist 0.3.3, 60-frame run quit cleanly |
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `31 passed, 0 failed` (4 new light tests) |
+| Torch falloff | tests driving `light_grid_build` + `mesh_chunk` | levels 13, 12, 9, 1, 0 along a row from the flame; a wall leaves the far side at 0; vertex colour 65536 → 55705 → 45875 at one, four and seven blocks |
+| Cross-chunk light | `a_torch_lights_the_neighbouring_chunk` | a torch at x=15 gives levels 12 and 11 in chunk 1 |
+| Mesh cost | `debug/target/nova/novacraft-debug` | `mesh9_ms=612`; the same tree with the fill disabled is `620`, so the pass is inside the noise floor |
+| Frame pacing | `NOVA_GUI_TRACE=… NOVACRAFT_AUTOCLICK="640,356" NOVACRAFT_FRAMES=240` | `play ready chunks=25 vertices=596208`, spacing min 6 ms, only two frames over 25 ms, one 3 s frame building all 25 meshes |
+| Headless render | `NOVACRAFT_CAPTURE=/tmp/nc-light.png …` | `ready chunks=25 vertices=457290`, terrain/sky/water/hotbar unchanged |
+| Build | `../../examples/nova-tool/target/nova/nova-tool build` | `built target/nova/novacraft` (0.3.4) |
+| Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.3.4)`, 60-frame run quit cleanly |
 
 ## Verified in session 4
 
@@ -62,6 +66,9 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 - `runtime/metal.m` (mesh arena + sky host code)
 - `runtime/gui.m`, `libraries/nova-gui/src/gui.nova` (raw key events, pointer
   capture and look deltas, fullscreen, stroke_rect)
+- `libraries/nova-voxel/src/light.nova` (block-light flood fill),
+  `mesh.nova` (samples it and maps a level to a shade),
+  `voxel.nova` (emitters: torch and lava)
 - `libraries/nova-voxel/src/interaction.nova` (mine/place rules, so tests drive
   the same code the mouse drives)
 - `libraries/nova-voxel/src/player.nova` (waterline spawn, surface float, dive,
@@ -72,8 +79,9 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 ## Exact next action
 
-1. NC-08: real propagation (BFS over a chunk-local light volume) so torches
-   have falloff and caves are lit by placed light, then day/night sky colour.
+1. NC-08.02.01: the clear colour already follows the time of day; the distance
+   fade needs fragment-shader source, so record the exception and get approval
+   before touching `runtime/metal.m`'s shader string.
 2. NC-07: author `hand_arm_right.blend` plus one rigged creature in Blender,
    export GLB, and add the `nova-mesh 1` reader and Metal mesh draw.
 3. NC-12: hunger drain, food items, respawn on death.
@@ -82,8 +90,10 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 - Render radius 2 chunks; one host arena of 800k vertices; greedy meshing
   deferred pending a texture-array sampling decision.
-- Lighting is v1: sky occlusion (faces below their column surface are 46%)
-  plus emissive blocks; no propagation, no AO, no shadows.
+- Lighting: sky occlusion (faces below their column surface are 46%) plus a
+  radius-13 block-light flood fill from torches and lava. Light is sampled per
+  face, so falloff steps once per block; no AO, no shadows, no fog, and crystal
+  ore no longer glows because it only generates inside stone (D22).
 - Water is a static surface, no flow; no entities, creatures, crafting UI,
   farming, multiplayer or dedicated server yet.
 - Only modified chunks are persisted; untouched chunks regenerate from the seed

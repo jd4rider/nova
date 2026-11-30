@@ -12,6 +12,7 @@
 // ready for that decision.
 
 import "voxel.nova"
+import "light.nova"
 import "../../nova-engine/src/math.nova"
 
 struct MeshVertex {
@@ -217,32 +218,41 @@ fn mesh_neighbor(chunk: Chunk, store: Store, x: Int, y: Int, z: Int, face: Int) 
     )
 }
 
-// Light v1: sky occlusion plus emissive blocks. A face whose neighbour cell is
-// below the column surface (a cave, a tunnel, under an overhang) is darkened;
-// a torch or lava block and the cells touching it are brightened. Full
-// multi-source propagation (NC-08) replaces this later.
-fn mesh_light_at(store: Store, chunk: Chunk, x: Int, y: Int, z: Int, id: Int) -> Int {
+// Block light level to a brightness. The curve is gentle so a torch reads as a
+// pool of light: 105 beside the flame, 70 four blocks out, 45 at the rim.
+fn mesh_light_shade(level: Int) -> Int {
+    if level <= 0 {
+        return 0
+    }
+    let shade = 40 + level * 5
+    if shade > 118 {
+        return 118
+    }
+    return shade
+}
+
+// Light for the cell in front of a face: the brighter of the sky (a cell below
+// the column surface is 46%) and the block light that reached it. An emissive
+// block's own faces are always bright.
+fn mesh_light_at(store: Store, grid: LightGrid, x: Int, y: Int, z: Int, id: Int) -> Int {
+    if block_light(id) > 0 {
+        return 130
+    }
     let surface = store_surface_y(store, x, z)
     var light = 100
     if y <= surface {
         light = 46
     }
-    if block_light(id) > 0 {
-        return 130
-    }
-    var face = 0
-    while face < 6 {
-        let neighbour = mesh_neighbor(chunk, store, x - chunk.cx * 16, y, z - chunk.cz * 16, face)
-        if neighbour != 0 && block_light(neighbour) > 0 {
-            return 118
-        }
-        face = face + 1
+    let block = mesh_light_shade(light_at(grid, x, y, z))
+    if block > light {
+        light = block
     }
     return light
 }
 
 fn mesh_chunk(store: Store, cx: Int, cz: Int) -> Mesh {
     let chunk = store_chunk(store, cx, cz)
+    let grid = light_grid_build(store, cx, cz)
     var verts: List<MeshVertex> = []
     var quads = 0
     var min_x = 0
@@ -278,7 +288,7 @@ fn mesh_chunk(store: Store, cx: Int, cz: Int) -> Mesh {
                                 let light_y = wy + vox_face_dy(face)
                                 let light_x = wx + vox_face_dx(face)
                                 let light_z = wz + vox_face_dz(face)
-                                let light = mesh_light_at(store, chunk, light_x, light_y, light_z, id)
+                                let light = mesh_light_at(store, grid, light_x, light_y, light_z, id)
                                 let shade = vox_face_shade(face) * light / 100
                                 let x0 = wx * 65536
                                 let y0 = wy * 65536

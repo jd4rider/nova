@@ -2,6 +2,7 @@ import "../../../libraries/nova-voxel/src/voxel.nova"
 import "../../../libraries/nova-voxel/src/noise.nova"
 import "../../../libraries/nova-voxel/src/worldgen.nova"
 import "../../../libraries/nova-voxel/src/mesh.nova"
+import "../../../libraries/nova-voxel/src/light.nova"
 import "../../../libraries/nova-voxel/src/player.nova"
 
 // NC-02/03/05 acceptance: coordinates, palette sections, deterministic
@@ -288,6 +289,109 @@ fn player_lands_on_ground_without_falling_through() {
         i = i + 1
     }
     is_true(walker.x < fx(9))
+}
+
+// NC-08 acceptance: block light fades with distance, stops at a wall and
+// crosses a chunk border, and the mesher's vertex colour follows it.
+
+fn light_store_with_torch_and_ceiling() -> Store {
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, x, 40, z, block_stone())
+            chunk = chunk_set_block(chunk, x, 44, z, block_stone())
+            z = z + 1
+        }
+        x = x + 1
+    }
+    chunk = chunk_set_block(chunk, 8, 41, 8, block_torch())
+    var store = store_new()
+    return store_put(store, chunk)
+}
+
+fn vertex_shade_at(m: Mesh, x: Int, y: Int, z: Int) -> Int {
+    var i = 0
+    while i < m.verts.len() {
+        let v = m.verts[i]
+        if v.x == x * 65536 && v.y == y * 65536 && v.z == z * 65536 {
+            return v.r
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+@test
+fn block_light_falls_off_with_distance() {
+    let store = light_store_with_torch_and_ceiling()
+    let grid = light_grid_build(store, 0, 0)
+    is_true(grid.active)
+    same(light_at(grid, 8, 41, 8), light_radius())
+    same(light_at(grid, 9, 41, 8), light_radius() - 1)
+    same(light_at(grid, 12, 41, 8), light_radius() - 4)
+    same(light_at(grid, 8 + light_radius() - 1, 41, 8), 1)
+    same(light_at(grid, 8 + light_radius(), 41, 8), 0)
+}
+
+@test
+fn block_light_stops_at_a_wall() {
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, x, 40, z, block_stone())
+            z = z + 1
+        }
+        x = x + 1
+    }
+    chunk = chunk_set_block(chunk, 8, 41, 8, block_torch())
+    // A full-height wall between the torch and the far side of the room.
+    x = 20
+    while x <= 60 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, 10, x, z, block_stone())
+            z = z + 1
+        }
+        x = x + 1
+    }
+    var store = store_new()
+    store = store_put(store, chunk)
+    let grid = light_grid_build(store, 0, 0)
+    same(light_at(grid, 9, 41, 8), light_radius() - 1)
+    same(light_at(grid, 11, 41, 8), 0)
+    same(light_at(grid, 12, 41, 8), 0)
+}
+
+@test
+fn a_torch_lights_the_neighbouring_chunk() {
+    var west = chunk_new(0, 0)
+    west = chunk_set_block(west, 15, 41, 8, block_torch())
+    var store = store_new()
+    store = store_put(store, west)
+    store = store_put(store, chunk_new(1, 0))
+    let grid = light_grid_build(store, 1, 0)
+    is_true(grid.active)
+    same(light_at(grid, 16, 41, 8), light_radius() - 1)
+    same(light_at(grid, 17, 41, 8), light_radius() - 2)
+}
+
+@test
+fn mesh_shade_falls_off_away_from_a_torch() {
+    let store = light_store_with_torch_and_ceiling()
+    let m = mesh_chunk(store, 0, 0)
+    // Top faces of the floor, one block from the torch, four and seven away.
+    let near = vertex_shade_at(m, 9, 41, 8)
+    let mid = vertex_shade_at(m, 12, 41, 8)
+    let far = vertex_shade_at(m, 15, 41, 8)
+    is_true(near > 0 && mid > 0 && far > 0)
+    is_true(near > mid)
+    is_true(mid > far)
+    is_true(near > 65536 * 60 / 100)
+    is_true(far >= 65536 * 46 / 100)
 }
 
 @test

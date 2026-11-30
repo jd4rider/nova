@@ -292,3 +292,98 @@ The ring pass only runs when the 25×25 square has no land. Its first test is th
 centre column surface, so an all-ocean square costs one surface scan per
 candidate; the 3×3 headroom check and openness rays only run for land columns,
 and the walk stops at the first ring that has any.
+
+## Session 6 — block light with falloff (2026-11-29)
+
+### Tests
+
+```
+$ ../../examples/nova-tool/target/nova/nova-tool test
+… block_light_falls_off_with_distance ... ok
+… block_light_stops_at_a_wall ... ok
+… a_torch_lights_the_neighbouring_chunk ... ok
+… mesh_shade_falls_off_away_from_a_torch ... ok
+31 passed, 0 failed
+```
+
+The room is a stone floor at y=40, a torch at (8,41,8) and a stone ceiling at
+y=44, so the floor's faces sample cells that the sky only lights to 46%.
+`light_at` along +x reads 13 at the torch, 12 next door, 9 four blocks out, 1 at
+the rim and 0 one block further. A full-height wall at x=10 leaves the far side
+at 0. A torch at x=15 in chunk 0 gives 12 and 11 in chunk 1. Through the real
+mesher, the floor's vertex colour falls 65536 → 55705 → 45875 at one, four and
+seven blocks from the flame, instead of the single 46% step it used to get.
+
+### Cost, and why crystal ore stopped emitting
+
+The first version scanned every section of the 3x3 neighbourhood:
+
+```
+$ cd debug && ../../../examples/nova-tool/target/nova/nova-tool build && ./target/nova/novacraft-debug
+bench: generate9_ms=203 mesh9_ms=732 quads=37559 verts=225354     # 9 chunks
+```
+
+against 110 ms from the session-1 binary (38145 quads, older generator), so the
+scan was costing about 70 ms per chunk. Cause: crystal ore emits light and
+regenerates through all deep stone, so every underground section had an emitter
+in its palette and was read cell by cell (479k cells per chunk). The ore only
+generates inside stone, so that light could never reach a face: it is no longer
+a source (D22), and sections without a torch or lava in the palette are skipped
+on one comparison.
+
+```
+$ ./target/nova/novacraft-debug      # current tree, fill enabled
+bench: generate9_ms=182 mesh9_ms=612 quads=37559 verts=225354
+$ ./target/nova/novacraft-debug      # same tree, light_grid_build replaced by an empty grid
+bench: generate9_ms=182 mesh9_ms=620 quads=37559 verts=225354
+```
+
+The fill is inside the noise floor for generated terrain, because a chunk with
+no torch has no sources at all and never allocates a grid. (The 612 vs 110 ms
+difference is the current generator and mesher, not this pass: the same tree
+with the pass disabled is 620 ms.)
+
+### Runtime
+
+```
+$ NOVA_GUI_TRACE=/tmp/nc-play-trace.log NOVACRAFT_AUTOCLICK="640,356" NOVACRAFT_FRAMES=240 ./target/nova/novacraft
+novacraft: autoclick 640,356
+novacraft: screen=3 (was 0)
+novacraft: play ready chunks=25 vertices=596208 seed=437579
+novacraft: quit saved=true frames=240 ticks=77 seed=437579
+
+present spacing: frames=239 min=6.0ms avg=29.6ms max=3039ms over25ms=2
+```
+
+The 3039 ms frame is the first play-ready frame that builds all 25 chunk meshes
+(documented in session 4); apart from it the frames sit near 16 ms and only two
+exceed 25 ms.
+
+### Capture
+
+```
+$ NOVACRAFT_CAPTURE=/tmp/nc-light.png NOVACRAFT_WORLD=/tmp/nc-light2.world ./target/nova/novacraft
+novacraft: ready chunks=25 vertices=457290 world_seed=1059657057
+novacraft: headless=done seed=1059657057 chunks=25
+```
+
+Inspected: normal terrain, sky, water and hotbar unchanged; no tint or black
+faces. The torch pool itself was verified through the mesher test above, not
+eyeballed in a capture.
+
+### Install
+
+```
+$ ./install-macos.sh
+installed /Applications/NovaCraft.app (0.3.4)
+$ NOVACRAFT_FRAMES=60 /Applications/NovaCraft.app/Contents/MacOS/NovaCraft
+novacraft: continue available name=World_437 seed=437579
+novacraft: quit saved=true frames=60 ticks=0 seed=437579
+```
+
+### Known limits
+
+Light is sampled per face, not per vertex, so the falloff steps once per block
+instead of interpolating inside a quad. Smooth lighting needs a per-corner
+sample and would triple the lookup count; it is the natural follow-up if the
+block steps read badly in play.

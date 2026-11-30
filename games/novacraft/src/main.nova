@@ -1144,7 +1144,7 @@ fn draw_inventory(width: Int, height: Int, inv: Inventory, held: Stack, world: G
 fn main() {
     let capture = gui.env("NOVACRAFT_CAPTURE")
     let headless = capture.len() > 0
-    var version = "0.3.3"
+    var version = "0.3.4"
     var settings = settings_load()
     var world = empty_world()
     var player = world.player

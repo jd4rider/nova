@@ -214,8 +214,10 @@ fn block_fluid(id: Int) -> Bool {
     return id == 18 || id == 19
 }
 
+// Emitters. Crystal ore only generates inside stone, so its light could never
+// reach a face and it is not a source; scanning for it cost more than every
+// mesh in the world (DECISIONS.md D22). Torches and lava light the room.
 fn block_light(id: Int) -> Int {
-    if id == 16 { return 11 }
     if id == 19 { return 15 }
     if id == 17 { return 14 }
     return 0
