@@ -45,6 +45,7 @@ extern "C" fn nova_metal_mesh_info(handle: Int, field: Int) -> Int
 extern "C" fn nova_metal_mesh_reset(handle: Int) -> Unit
 extern "C" fn nova_metal_mesh_chunk_drop(handle: Int, key: Int) -> Int
 extern "C" fn nova_metal_sky(handle: Int, red: Int, green: Int, blue: Int) -> Int
+extern "C" fn nova_metal_fog(handle: Int, red: Int, green: Int, blue: Int, end: Int) -> Int
 
 fn mesh_chunk_drop(handle: Int, key: Int) -> Int {
     return nova_metal_mesh_chunk_drop(handle, key)
@@ -53,6 +54,12 @@ fn mesh_chunk_drop(handle: Int, key: Int) -> Int {
 // Clear colour for the offscreen frame.
 fn metal_sky(handle: Int, red: Int, green: Int, blue: Int) -> Int {
     return nova_metal_sky(handle, red, green, blue)
+}
+
+// Distance fade for lit geometry: rgb is the colour far faces fade to and
+// `end` is the Q16.16 distance where they are fully fogged (0 disables it).
+fn metal_fog(handle: Int, red: Int, green: Int, blue: Int, end: Int) -> Int {
+    return nova_metal_fog(handle, red, green, blue, end)
 }
 
 // Starts a full voxel mesh rebuild. Chunks are updated between

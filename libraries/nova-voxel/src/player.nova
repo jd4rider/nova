@@ -396,6 +396,12 @@ fn player_spawn(store: Store, x: Int, z: Int) -> Player {
 // ---------- one fixed step ----------
 
 fn player_tick(store: Store, p: Player, input: PlayerInput, dt: Int, gravity: Int) -> Player {
+    return player_tick_mode(store, p, input, dt, gravity, true)
+}
+
+// `hurt` false is creative mode: falling still lands the player, but no fall
+// damage is applied. One flag rather than a second copy of the physics.
+fn player_tick_mode(store: Store, p: Player, input: PlayerInput, dt: Int, gravity: Int, hurt: Bool) -> Player {
     var work = p
     var crouching = input.crouch && !p.flying
     var sprinting = input.sprint && input.forward > 0 && !crouching
@@ -536,12 +542,17 @@ fn player_tick(store: Store, p: Player, input: PlayerInput, dt: Int, gravity: In
     if (moved.x == before_x && moved.z == before_z) && (dx != 0 || dz != 0) && (work.grounded || work.in_water) {
         moved = player_step_up(store, moved, dx, dz)
     }
-    if !moved.flying && moved.y < start_y && moved.grounded {
+    // Landing is a transition, not a height comparison: a fall can stop
+    // exactly on a block top, where the snapped y equals where the tick began.
+    if !moved.flying && !p.grounded && moved.grounded {
         // Landing: fall distance from the highest point since leaving ground.
         if work.fall_start > 0 {
             let drop = work.fall_start - moved.y
-            if drop > fx(12) {
-                let damage = fx_floor_int((drop - fx(12)) * 100 / fx(10))
+            // One point per block past the free twelve. `drop` is Q16.16, so it
+            // must be floored to blocks before the subtraction; the old
+            // multiply-then-floor kept the fraction and dealt nothing.
+            if hurt && drop > fx(12) {
+                let damage = fx_floor_int(drop) - 12
                 var health = moved.health - damage
                 if health < 0 {
                     health = 0

@@ -32,7 +32,8 @@ fn survival_effort(moving: Bool, sprinting: Bool, mining: Bool) -> Int {
     return survival_idle_effort()
 }
 
-// Fractional hunger plus the two timers that are slower than one step.
+// Fractional hunger plus the timers that are slower than one step: starvation,
+// regeneration, breath and the two contact hazards.
 struct SurvivalState {
     // effort * milliseconds not yet spent. One hunger point costs 1,000,000,
     // so a 50 ms step keeps its fraction instead of rounding down to zero.
@@ -41,10 +42,27 @@ struct SurvivalState {
     starve_ms: Int,
     // Milliseconds above the regeneration threshold since the last heal.
     regen_ms: Int,
+    // Breath left while the head is under water. Refills four times faster.
+    air_ms: Int,
+    // Milliseconds in lava and touching cactus since the last point of damage.
+    burn_ms: Int,
+    cactus_ms: Int,
+    // Milliseconds out of breath since the last drowning damage.
+    drown_ms: Int,
 }
 
+fn survival_air_max_ms() -> Int { return 12000 }
+
 fn survival_new() -> SurvivalState {
-    return SurvivalState { hunger_units: 0, starve_ms: 0, regen_ms: 0 }
+    return SurvivalState {
+        hunger_units: 0,
+        starve_ms: 0,
+        regen_ms: 0,
+        air_ms: survival_air_max_ms(),
+        burn_ms: 0,
+        cactus_ms: 0,
+        drown_ms: 0,
+    }
 }
 
 fn survival_point_units() -> Int { return 1000000 }
@@ -97,7 +115,15 @@ fn survival_tick(p: Player, state: SurvivalState, effort: Int, dt_ms: Int) -> Su
 
     return SurvivalTick {
         player: player_with_vitals(p, health, hunger),
-        state: SurvivalState { hunger_units: units, starve_ms: starve, regen_ms: regen },
+        state: SurvivalState {
+            hunger_units: units,
+            starve_ms: starve,
+            regen_ms: regen,
+            air_ms: state.air_ms,
+            burn_ms: state.burn_ms,
+            cactus_ms: state.cactus_ms,
+            drown_ms: state.drown_ms,
+        },
     }
 }
 
@@ -148,8 +174,154 @@ fn survival_eat(p: Player, inv: Inventory) -> EatResult {
 }
 
 // Respawn at the most open land column near the origin, the same rule a new
-// world uses for its first spawn. The caller keeps the inventory.
+// world uses for its first spawn.
 fn survival_respawn(store: Store) -> Player {
     let column = world_spawn_search(store)
     return player_restore(player_spawn(store, column.x, column.z))
+}
+
+// ---------- hazards ----------
+//
+// Three ways the world can hurt a player who is not starving: a lit lava cell,
+// a cactus brush against the body, and staying under water until the breath
+// runs out. Creative mode never calls this, so none of it can hurt a builder.
+
+fn hazard_none() -> Int { return 0 }
+fn hazard_cactus() -> Int { return 1 }
+fn hazard_lava() -> Int { return 2 }
+fn hazard_drown() -> Int { return 3 }
+
+fn survival_cactus_interval_ms() -> Int { return 500 }
+fn survival_burn_interval_ms() -> Int { return 500 }
+fn survival_burn_damage() -> Int { return 4 }
+fn survival_drown_interval_ms() -> Int { return 1000 }
+
+// A cactus is solid, so the body never overlaps its cell: contact means a
+// cactus cell within an eighth of a block of the player's box. Expanding the
+// box by less than a block keeps a player standing a step away safe.
+fn survival_touches(store: Store, p: Player, id: Int) -> Bool {
+    let reach = player_half_width() + 8192
+    let min_x = fx_floor_int(p.x - reach)
+    let max_x = fx_floor_int(p.x + reach)
+    let min_z = fx_floor_int(p.z - reach)
+    let max_z = fx_floor_int(p.z + reach)
+    let min_y = fx_floor_int(p.y)
+    let max_y = fx_floor_int(p.y + player_height(p) - 1)
+    var y = min_y
+    while y <= max_y {
+        var z = min_z
+        while z <= max_z {
+            var x = min_x
+            while x <= max_x {
+                if store_block(store, x, y, z) == id {
+                    return true
+                }
+                x = x + 1
+            }
+            z = z + 1
+        }
+        y = y + 1
+    }
+    return false
+}
+
+struct SurvivalHazard {
+    player: Player,
+    state: SurvivalState,
+    // The source of the damage this step, or hazard_none().
+    hazard: Int,
+    damaged: Bool,
+}
+
+// One hazard step. Lava burns 4 points every half second, cactus spines cost 1,
+// and a head that has been under water for twelve seconds costs 1 point a
+// second until the player surfaces. Air refills in three seconds on land.
+fn survival_hazard_tick(store: Store, p: Player, state: SurvivalState, dt_ms: Int) -> SurvivalHazard {
+    let feet = store_block(store, fx_floor_int(p.x), fx_floor_int(p.y), fx_floor_int(p.z))
+    let head = store_block(store, fx_floor_int(p.x), fx_floor_int(p.y) + 1, fx_floor_int(p.z))
+    let lava = feet == block_lava() || head == block_lava()
+    let underwater = head == block_water()
+
+    var health = p.health
+    var hazard = hazard_none()
+
+    var burn = state.burn_ms
+    if lava {
+        burn = burn + dt_ms
+        while burn >= survival_burn_interval_ms() && health > 0 {
+            health = health - survival_burn_damage()
+            burn = burn - survival_burn_interval_ms()
+        }
+        if health < p.health {
+            hazard = hazard_lava()
+        }
+    } else {
+        burn = 0
+    }
+
+    var cactus = state.cactus_ms
+    if survival_touches(store, p, block_cactus()) {
+        cactus = cactus + dt_ms
+        while cactus >= survival_cactus_interval_ms() && health > 0 {
+            health = health - 1
+            cactus = cactus - survival_cactus_interval_ms()
+        }
+        if hazard == hazard_none() && health < p.health {
+            hazard = hazard_cactus()
+        }
+    } else {
+        cactus = 0
+    }
+
+    var air = state.air_ms
+    var drown = state.drown_ms
+    if underwater {
+        if air > 0 {
+            air = air - dt_ms
+            if air < 0 {
+                air = 0
+            }
+        }
+        // A player already burning in lava is not drowned on top of it.
+        if air == 0 && !lava {
+            drown = drown + dt_ms
+            while drown >= survival_drown_interval_ms() && health > 0 {
+                health = health - 1
+                drown = drown - survival_drown_interval_ms()
+            }
+            if hazard == hazard_none() && health < p.health {
+                hazard = hazard_drown()
+            }
+        }
+    } else {
+        air = air + dt_ms * 4
+        if air > survival_air_max_ms() {
+            air = survival_air_max_ms()
+        }
+        drown = 0
+    }
+
+    if health < 0 {
+        health = 0
+    }
+    return SurvivalHazard {
+        player: player_with_vitals(p, health, p.hunger),
+        state: SurvivalState {
+            hunger_units: state.hunger_units,
+            starve_ms: state.starve_ms,
+            regen_ms: state.regen_ms,
+            air_ms: air,
+            burn_ms: burn,
+            cactus_ms: cactus,
+            drown_ms: drown,
+        },
+        hazard: hazard,
+        damaged: health < p.health,
+    }
+}
+
+// Death is deliberately costly: the run's building stock is lost, and the
+// respawn starts with one apple so a fresh spawn is not a starvation sentence.
+fn survival_after_death() -> Inventory {
+    return inv_add(inv_new(), item_apple(), 1)
 }

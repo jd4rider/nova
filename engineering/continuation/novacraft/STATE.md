@@ -1,27 +1,48 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-30 (survival loop: hunger drain, apples, starvation, respawn)
+Updated: 2026-11-30 (hazards, distance fog, creative mode, fall-damage fix)
 Branch: `main`
-Working tree: sessions 2–7 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
-`a46cc00`, `f28e67c` and `0dd6c59`; session 8 is committed directly on top of
-`68ff815` (see `git log -1 -- libraries/nova-voxel/src/survival.nova`). Nothing
+Working tree: sessions 2–8 shipped as `7a054ec`, `225a7f5`, `2eeb635`,
+`a46cc00`, `f28e67c`, `0dd6c59` and `bbf9390`; session 9 is committed directly
+on top (see `git log -3 -- libraries/nova-voxel/src/survival.nova`). Nothing
 NovaCraft is left uncommitted (`games/novacraft/dist/` is build output).
 Unrelated website, browser, engine and supabase changes were present before
 this work and were not touched.
 
-Active milestone: **NC-12 survival** (hunger drain, food, death and respawn),
-with NC-04 streaming and NC-08 lighting (sky occlusion, block-light flood fill,
-per-vertex interpolation and ambient occlusion) already working.
+Active milestone: **NC-12 survival** (hunger, food, three hazards, death and
+respawn), with NC-04 streaming, NC-08 lighting and atmosphere (sky occlusion,
+block-light flood fill, per-vertex interpolation, ambient occlusion, day/night
+sky and distance fog) and NC-15 creative mode already working.
 Status: NC-00, NC-01 (menus, capture, fullscreen, settings), NC-02, NC-03,
 NC-04 (generate/mesh/evict, scripted walk), NC-05 (step-up, swimming,
-shore-safe spawn),
-NC-06 (mine/place, hold-to-mine), NC-10, NC-11 (inventory, crafting list,
-creative palette) and NC-12.01.01 (hunger/food/respawn) are working; NC-12 is
-PARTIAL (no creatures, combat, drowning or farming); NC-08 is PARTIAL (sky
-occlusion, torches with falloff interpolated per vertex, ambient occlusion; no
-fog and no sideways sky propagation); NC-07 (Blender) is READY and unstarted.
+shore-safe spawn), NC-06 (mine/place, hold-to-mine), NC-10, NC-11 (inventory,
+crafting list, creative palette), NC-12.01.01 (hunger/food/respawn) and
+NC-12.02.01 (lava, cactus and drowning damage; death costs the inventory) are
+working; NC-08.02.01 (sky colour and distance fog) and NC-15.01.01 (creative mode
+is safe and persistent) are verified. NC-12 is PARTIAL (no creatures, combat or
+farming); NC-08 is PARTIAL (no shadows, no sideways sky propagation); NC-15 is
+PARTIAL (no creative-only tools); NC-07 (Blender) is READY and unstarted.
 
-## Verified this session (8)
+## Verified this session (9)
+
+| Check | Command (from `games/novacraft`) | Result |
+|---|---|---|
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `46 passed, 0 failed` (six new hazard tests) |
+| Cactus | `a_cactus_hurts_a_player_who_touches_it` | 2 s of contact: 96 health; one block away: 100 |
+| Lava | `lava_burns_faster_than_a_cactus` | 2 s in lava: 84 health (16 points), worse than spines |
+| Drowning | `a_submerged_player_runs_out_of_air_and_drowns` | air 0 after 12 s, 8 points by 20 s, full air 3 s after surfacing |
+| Death cost | `death_costs_the_inventory_and_leaves_an_apple` | building stock dropped, exactly one apple kept |
+| Creative | `creative_takes_no_fall_damage` | same 29-block drop: 100 creative, 83 survival |
+| Fall damage fix | `player_tick_mode` | formula was always 0; now `fx_floor_int(drop) - 12`, landing = airborne→grounded |
+| Sky handle fix | `sky_rgb(handle, …)` | `metal_sky(0, …)` never applied; day/night now reach the frame |
+| Morning start | `world_new` | `world_day_start()` 3600, so a new world is not midnight |
+| Fog | `NOVACRAFT_CAPTURE=/tmp/nc-fog6.png NOVACRAFT_WORLD=/tmp/nc-fog6.world NOVACRAFT_AUTOPLAY=fog-check` | `ready chunks=25 vertices=422322`; horizon fades into the sky, clock "day 3m" |
+| Night sky | `/tmp/nc-fog5.png` (same seed, before the start-time fix) | full night sky, proving the time-of-day colour applies |
+| Death screen | `NOVACRAFT_CAPTURE=/tmp/nc-dead2.png NOVACRAFT_CAPTURE_SCREEN=dead …` | `screen=dead saved=true`; new subtitle names lava, cactus and water |
+| Build | `../../examples/nova-tool/target/nova/nova-tool build` | `built target/nova/novacraft` (0.3.7) |
+| Installed bundle | `./install-macos.sh` | `installed /Applications/NovaCraft.app (0.3.7)`, 60-frame run quit cleanly |
+
+## Verified in session 8
 
 | Check | Command (from `games/novacraft`) | Result |
 |---|---|---|
@@ -121,11 +142,10 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 
 ## Exact next action
 
-1. NC-08.02.01: the clear colour already follows the time of day; the distance
-   fade needs fragment-shader source, so record the exception and get approval
-   before touching `runtime/metal.m`'s shader string.
-2. NC-12.02.01: damage sources beside hunger — cactus contact, lava, drowning —
-   and a respawn that keeps the run's inventory.
+1. NC-08.01.01: propagate sky light sideways from a lit cell so a cave mouth
+   lights its own walls instead of only its column.
+2. NC-10.02.01: kill the process mid-save, reopen, and prove no partial world and
+   no leftover temp file.
 3. NC-07: author `hand_arm_right.blend` plus one rigged creature in Blender,
    export GLB, and add the `nova-mesh 1` reader and Metal mesh draw.
 
@@ -137,7 +157,8 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
   radius-13 block-light flood fill from torches and lava, and per-vertex
   interpolation with ambient occlusion (100/85/72/58). Sky light is still
   yes/no per cell and does not propagate sideways, so a cave mouth is lit by its
-  own column test and the torch fill; no shadows, no fog, and crystal ore no
+  own column test and the torch fill; no shadows. Distance fog fades geometry
+  into the sky colour over `distance * 16` blocks (D25), and crystal ore no
   longer glows because it only generates inside stone (D22, D23).
 - Water is a static surface, no flow; no entities, creatures, crafting UI,
   farming, multiplayer or dedicated server yet.
@@ -154,5 +175,8 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
 - Survival: one food item (apple, +25 hunger) from leaf drops and the starter
   kit; hunger drains at 1 point a minute at rest and 8 a minute sprinting, so a
   run is long. Starvation costs 1 health per 4 s and feeding heals 1 per 5 s
-  above 70 hunger. There are no other damage sources yet (cactus, lava, water)
-  and no item drops on death. Creative mode skips the survival tick.
+  above 70 hunger. Lava costs 4 health per half second, cactus spines 1 per half
+  second and deep water 1 per second after 12 s of breath (D26). Death discards
+  the inventory and the respawn carries one apple. Fall damage is 1 per block
+  past twelve. Creative mode skips hunger and every hazard, takes no fall
+  damage and is saved with the world (D27); it has no spawn or platform tools.

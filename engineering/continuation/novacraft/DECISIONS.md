@@ -108,6 +108,37 @@
   further along the in-plane axes, so [-1, 16] is the whole range. Nine chunks
   went from 617–666 ms to 190–196 ms for identical geometry, and the first
   play-ready frame fell from 3039 ms to 753 ms.
+- **D25 — Distance fog is the approved shader exception.** The directive gates
+  new non-Nova shader source behind a recorded exception plus owner approval;
+  the owner asked for distance fog, so it is recorded here and `runtime/metal.m`
+  now carries it. The vertex stage writes `clip.w` (view-space distance) as a
+  varying, and the fragment stage takes a `fog` uniform: rgb plus the distance
+  in blocks where geometry is fully faded. `nova_metal_fog` is a scalar FFI in
+  the same shape as `nova_metal_light`; `metal_fog` mirrors it in Nova. The ramp
+  starts at 55% of the end and is squared, so nearby ground is untouched. The
+  game feeds it `sky_colour` (water tint when the head is submerged) and
+  `distance * 16` blocks, which is the radius of the loaded ring. Only
+  rendering changed; no world data, save format or test depends on the shader.
+  Fog is disabled by `end = 0`, which also keeps the editor's quads unaffected.
+- **D26 — Hazards are three contact rules in the same fixed step.** Lava (feet
+  or head cell) costs 4 health every 500 ms, a cactus cell within 1/8 block of
+  the body costs 1 every 500 ms, and a head under water empties 12 s of breath
+  and then costs 1 health a second; air refills four times faster on land. The
+  contact test expands the player box by 1/8 block because a cactus is solid and
+  the body can never overlap its cell. Hazard time is kept in `SurvivalState`
+  beside the hunger timers, so a 50 ms step never rounds damage away, and lava
+  suppresses drowning so a lava bath cannot bill twice. Death is deliberately
+  costly: the run's inventory is discarded and the respawn carries one apple
+  (`survival_after_death`), which keeps a fresh spawn from being a starvation
+  sentence without turning death into a free teleport home with a full bag.
+- **D27 — Creative is a mode flag, not a second simulation.** `player_tick_mode`
+  takes `hurt` and the app skips the survival and hazard ticks when creative is
+  on, so flight, instant break and infinite placement reuse the survival paths.
+  `C` toggles it, restores both bars on entry, writes it to `settings.txt` and
+  stores it in the world (`world.mode`, already in the save format). A loaded
+  world re-enables creative when either the setting or the world says so. The
+  palette was already drawn in the inventory screen; this session made it
+  reachable from a mode that cannot be killed while using it.
 - **D24 — Hunger is effort-based; food is an item id.** `survival_tick` drains
   0.017/0.05/0.133/0.167 hunger points per second for rest/walk/sprint/mine. The
   fractional part is kept as `effort × milliseconds` (one point costs 1,000,000)

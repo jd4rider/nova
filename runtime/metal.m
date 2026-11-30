@@ -59,6 +59,9 @@ static int nova_geometry = 0; /* 0 quad, 1 colour cube, 2 textured lit cube */
 /* Direction toward the directional light (xyz) and whether lighting is on
  * (w). The host converts the Q16.16 direction; the shader normalizes it. */
 static float nova_light[4] = {0.45f, 0.85f, 0.55f, 0.0f};
+/* Distance fog (ADR-NC-010): rgb is the colour the far geometry fades to and
+ * w is the distance, in blocks, where it is fully fogged. w <= 0 disables it. */
+static float nova_fog[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 /* Clear colour for the offscreen frame and the mesh pass. Nova sets it from
  * the time of day; the default matches the editor's dark viewport. */
 static float nova_sky[4] = {0.05f, 0.06f, 0.08f, 1.0f};
@@ -179,10 +182,11 @@ static const char *nova_metal_shader =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct VIn { packed_float3 pos; packed_float2 uv; packed_float4 colour; packed_float3 normal; };\n"
-    "struct VOut { float4 position [[position]]; float2 uv; float4 colour; float3 normal; };\n"
+    "struct VOut { float4 position [[position]]; float2 uv; float4 colour; float3 normal; float view_depth; };\n"
     "vertex VOut nova_vertex(uint vid [[vertex_id]], constant VIn *verts [[buffer(0)]], constant float4x4 &mvp [[buffer(1)]], constant float4 &uv_rect [[buffer(2)]]) {\n"
     "    VOut out;\n"
     "    float4 clip = mvp * float4(float3(verts[vid].pos), 1.0);\n"
+    "    out.view_depth = clip.w;\n"
     "    clip.z = clip.z * 0.5 + clip.w * 0.5;\n"
     "    out.position = clip;\n"
     "    out.uv = uv_rect.xy + float2(verts[vid].uv) * uv_rect.zw;\n"
@@ -190,7 +194,7 @@ static const char *nova_metal_shader =
     "    out.normal = float3(verts[vid].normal);\n"
     "    return out;\n"
     "}\n"
-    "fragment float4 nova_fragment(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant float4 &light [[buffer(0)]]) {\n"
+    "fragment float4 nova_fragment(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant float4 &light [[buffer(0)]], constant float4 &fog [[buffer(1)]]) {\n"
     "    constexpr sampler s(address::clamp_to_edge, filter::linear);\n"
     "    float4 base = in.colour * tex.sample(s, in.uv);\n"
     "    if (light.w > 0.5) {\n"
@@ -198,6 +202,11 @@ static const char *nova_metal_shader =
     "        float3 l = normalize(light.xyz);\n"
     "        float diffuse = max(dot(n, l), 0.0);\n"
     "        base.rgb = base.rgb * (0.30 + 0.70 * diffuse);\n"
+    "    }\n"
+    "    if (fog.w > 0.0) {\n"
+    "        float start = fog.w * 0.55;\n"
+    "        float t = clamp((in.view_depth - start) / max(fog.w - start, 1.0), 0.0, 1.0);\n"
+    "        base.rgb = mix(base.rgb, fog.rgb, t * t);\n"
     "    }\n"
     "    return base;\n"
     "}\n";
@@ -267,6 +276,7 @@ static void nova_metal_encode_draws(id<MTLRenderCommandEncoder> encoder) {
     [encoder setVertexBuffer:nova_metal_vertex_buffer() offset:0 atIndex:0];
     [encoder setFragmentTexture:nova_texture atIndex:0];
     [encoder setFragmentBytes:nova_light length:sizeof(nova_light) atIndex:0];
+    [encoder setFragmentBytes:nova_fog length:sizeof(nova_fog) atIndex:1];
     if (nova_mesh_buffer && nova_mesh_chunks > 0) {
         float full_mesh_uv[4] = {0.0f, 0.0f, 1.0f, 1.0f};
         [encoder setVertexBuffer:nova_mesh_buffer offset:0 atIndex:0];
@@ -910,6 +920,23 @@ int64_t nova_metal_sky(int64_t handle, int64_t red, int64_t green, int64_t blue)
     return 1;
 }
 
+/* Distance fade. `end` is Q16.16 blocks; 0 disables fog. */
+int64_t nova_metal_fog(int64_t handle, int64_t red, int64_t green, int64_t blue, int64_t end) {
+    if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
+    if (red < 0) red = 0;
+    if (red > 255) red = 255;
+    if (green < 0) green = 0;
+    if (green > 255) green = 255;
+    if (blue < 0) blue = 0;
+    if (blue > 255) blue = 255;
+    if (end < 0) end = 0;
+    nova_fog[0] = (float)red / 255.0f;
+    nova_fog[1] = (float)green / 255.0f;
+    nova_fog[2] = (float)blue / 255.0f;
+    nova_fog[3] = (float)((double)end / 65536.0);
+    return 1;
+}
+
 int64_t nova_metal_mesh_begin(int64_t handle) {
     if (handle != NOVA_METAL_SESSION || !nova_ready) return 0;
     nova_mesh_vertices_count = 0;
@@ -1144,6 +1171,10 @@ int64_t nova_metal_init(nova_str title, int64_t width, int64_t height) {
         nova_light[1] = 0.85f;
         nova_light[2] = 0.55f;
         nova_light[3] = 0.0f;
+        nova_fog[0] = 0.0f;
+        nova_fog[1] = 0.0f;
+        nova_fog[2] = 0.0f;
+        nova_fog[3] = 0.0f;
         int axis = 0;
         while (axis < 16) {
             nova_mvp[axis] = (axis % 5 == 0) ? 1.0f : 0.0f;

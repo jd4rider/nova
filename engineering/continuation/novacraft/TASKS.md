@@ -6,12 +6,39 @@ Format: `ID — scope — status — acceptance — evidence`.
 
 - **NC-07.01.01** Blender hand/creature asset + `nova-mesh 1` import — READY —
   GLB imported and drawn in game.
-- **NC-12.02.01** Damage sources and death consequences — READY — cactus, lava
-  and drowning hurt; death drops or keeps items deliberately.
 - **NC-08.01.01** Skylight column pass — READY — a covered cave is dark and an
   open field is bright in a capture.
 - **NC-10.02.01** Interrupted write recovery — READY — kill during save, reopen,
   no partial world, temp file cleaned.
+
+## VERIFIED (session 9)
+
+- **NC-12.02.01** Damage sources and death consequences — VERIFIED — lava,
+  cactus spines and deep water hurt; death costs the run's inventory and the
+  respawn carries one apple. Acceptance: two seconds against a cactus costs 4
+  health while a step away costs 0; two seconds in lava costs 16; twenty seconds
+  submerged empties the breath (12 s) and costs 8, then surfacing refills it in
+  3 s with no further damage; `survival_after_death` keeps no building stock and
+  exactly one apple. Evidence: 46 tests pass, including six
+  `hazard_test.nova` cases; lava/cactus/drowning all run through
+  `survival_hazard_tick` at the app's 20 Hz step.
+- **NC-08.02.01** Day/night sky and distance fog — VERIFIED — the sky colour now
+  reaches the frame and far terrain fades into it instead of ending at a hard
+  edge. Acceptance: a fresh world starts in daylight (phase 3600), fog colour
+  follows `sky_colour` and the fade completes at `distance * 16` blocks. Evidence:
+  the `/tmp/nc-fog6.png` capture shows hills washing into a blue horizon at
+  radius 2 with the nearby ground untouched; the earlier `/tmp/nc-fog5.png`
+  capture (before the world-start fix) rendered the same scene at night, so both
+  ends of the cycle are observed. Recorded as D25, the approved shader
+  exception.
+- **NC-15.01.01** Creative mode is safe and persistent — VERIFIED — a creative
+  player cannot starve, burn, drown or take fall damage, breaks a block in one
+  click, places without spending the stack and has the palette in the inventory.
+  Acceptance: `creative_takes_no_fall_damage` shows the same 29-block drop
+  costing 0 health with `hurt=false` and 17 with `hurt=true`; `C` writes the mode
+  to `settings.txt` and `world.mode`, and a loaded world restores it. Evidence:
+  the creative path reuses `player_tick_mode`, `place_block` and the existing
+  palette; the hotbar labels the mode.
 
 ## VERIFIED (session 8)
 
@@ -83,10 +110,6 @@ Format: `ID — scope — status — acceptance — evidence`.
 
 ## IN_PROGRESS
 
-- **NC-08.02.01** Day/night sky colour and fog — PARTIAL — `sky_colour` already
-  tints the clear colour by time of day (dawn, day, dusk, night, checked every
-  frame in `sky_rgb`); the distance fade needs fragment-shader source, which
-  the master directive gates behind a recorded exception.
 - **NC-06.02.01** Mining feedback — PARTIAL — selection outline exists; crack
   progress and material-specific timing do not.
 - **NC-11.02.01** Crafting UI — PARTIAL — recipe table and tests exist; no

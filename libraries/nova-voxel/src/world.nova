@@ -394,6 +394,10 @@ fn world_spawn_search(store: Store) -> SpawnColumn {
     return SpawnColumn { x: spawn_x, z: spawn_z, score: best_score }
 }
 
+// A 12-minute day in 20 Hz ticks: 2400 is dawn, 3600 is morning, 12000 dusk.
+// A new world starts at 3600 so the first frame is daylight, not midnight.
+fn world_day_start() -> Int { return 3600 }
+
 fn world_new(name: String, seed: Int, preset: Int) -> GameWorld {
     var world = GameWorld {
         name: name,
@@ -401,7 +405,7 @@ fn world_new(name: String, seed: Int, preset: Int) -> GameWorld {
         store: store_new(),
         player: player_new(),
         inventory: inv_starter(),
-        time: 0,
+        time: world_day_start(),
         mode: 0,
         generator: worldgen_version() + preset * 1000,
     }

@@ -1,0 +1,173 @@
+import "../../../libraries/nova-voxel/src/voxel.nova"
+import "../../../libraries/nova-voxel/src/world.nova"
+import "../../../libraries/nova-voxel/src/player.nova"
+import "../../../libraries/nova-voxel/src/survival.nova"
+
+// NC-12.02.01 acceptance: lava, cactus and deep water hurt, creative mode does
+// not, and death deliberately costs the run's inventory.
+
+fn same(actual: Int, expected: Int) {
+    if actual != expected {
+        panic("expected ${expected}, got ${actual}")
+    }
+}
+
+fn is_true(value: Bool) {
+    if !value {
+        panic("expected true")
+    }
+}
+
+fn is_false(value: Bool) {
+    if value {
+        panic("expected false")
+    }
+}
+
+// A stone floor at y=40 over the whole chunk, so a player can stand anywhere.
+fn floor_store() -> Store {
+    var chunk = chunk_new(0, 0)
+    var x = 0
+    while x < 16 {
+        var z = 0
+        while z < 16 {
+            chunk = chunk_set_block(chunk, x, 40, z, block_stone())
+            z = z + 1
+        }
+        x = x + 1
+    }
+    var store = store_new()
+    return store_put(store, chunk)
+}
+
+fn place(store: Store, x: Int, y: Int, z: Int, id: Int) -> Store {
+    return store_set_block(store, x, y, z, id)
+}
+
+// Feet at y=41, a little way along the chosen column.
+fn standing(x10: Int, z: Int) -> Player {
+    let p = player_with_position(player_new(), fx(x10) + fx_ratio(7, 10), fx(41), fx(z) + 32768)
+    return player_with_vitals(p, 100, 100)
+}
+
+fn run_hazard(store: Store, p: Player, steps: Int) -> SurvivalHazard {
+    var player = p
+    var state = survival_new()
+    var last = SurvivalHazard { player: player, state: state, hazard: hazard_none(), damaged: false }
+    var i = 0
+    while i < steps {
+        last = survival_hazard_tick(store, player, state, 50)
+        player = last.player
+        state = last.state
+        i = i + 1
+    }
+    return last
+}
+
+@test
+fn a_cactus_hurts_a_player_who_touches_it() {
+    var store = floor_store()
+    store = place(store, 10, 41, 8, block_cactus())
+    // Standing against the cactus cell: 2 s of contact is four points.
+    let hurt = run_hazard(store, standing(9, 8), 40)
+    same(hurt.player.health, 96)
+    same(hurt.hazard, hazard_cactus())
+    is_true(hurt.damaged)
+    // A step away from it is safe.
+    let safe = run_hazard(store, standing(8, 8), 40)
+    same(safe.player.health, 100)
+    is_false(safe.damaged)
+}
+
+@test
+fn lava_burns_faster_than_a_cactus() {
+    var store = floor_store()
+    store = place(store, 10, 41, 8, block_cactus())
+    var lava_store = floor_store()
+    lava_store = place(lava_store, 5, 41, 5, block_lava())
+    lava_store = place(lava_store, 5, 42, 5, block_lava())
+    let burned = run_hazard(lava_store, standing(5, 5), 40)
+    let cut = run_hazard(store, standing(9, 8), 40)
+    // Four points every half second against one.
+    same(burned.player.health, 84)
+    same(burned.hazard, hazard_lava())
+    is_true(burned.player.health < cut.player.health)
+}
+
+@test
+fn a_submerged_player_runs_out_of_air_and_drowns() {
+    var store = floor_store()
+    var y = 41
+    while y <= 44 {
+        store = place(store, 8, y, 8, block_water())
+        y = y + 1
+    }
+    var player = standing(8, 8)
+    var state = survival_new()
+    var i = 0
+    // Twenty seconds under: twelve seconds of breath, then 1 point a second.
+    while i < 400 {
+        let step = survival_hazard_tick(store, player, state, 50)
+        player = step.player
+        state = step.state
+        i = i + 1
+    }
+    same(state.air_ms, 0)
+    same(player.health, 92)
+    // Surfacing refills the breath in three seconds and costs nothing more.
+    let surfaced = standing(2, 2)
+    var air_state = state
+    var out = surfaced
+    i = 0
+    while i < 60 {
+        let step = survival_hazard_tick(store, out, air_state, 50)
+        out = step.player
+        air_state = step.state
+        i = i + 1
+    }
+    same(air_state.air_ms, survival_air_max_ms())
+    // Surfacing costs nothing: the fresh player is still whole.
+    same(out.health, 100)
+}
+
+@test
+fn a_hazard_free_spot_hurts_nobody() {
+    let store = floor_store()
+    let calm = run_hazard(store, standing(2, 2), 100)
+    same(calm.player.health, 100)
+    same(calm.state.air_ms, survival_air_max_ms())
+    is_false(calm.damaged)
+}
+
+@test
+fn death_costs_the_inventory_and_leaves_an_apple() {
+    var inv = inv_new()
+    inv = inv_add(inv, block_cobblestone(), 64)
+    inv = inv_add(inv, block_planks(), 12)
+    inv = inv_add(inv, item_apple(), 2)
+    let after = survival_after_death()
+    same(inv_count(after, block_cobblestone()), 0)
+    same(inv_count(after, block_planks()), 0)
+    same(inv_count(after, item_apple()), 1)
+    // The old inventory is untouched by the rule; the app replaces it on death.
+    same(inv_count(inv, block_cobblestone()), 64)
+}
+
+@test
+fn creative_takes_no_fall_damage() {
+    let store = floor_store()
+    let high = player_with_position(player_new(), fx(4) + 32768, fx(70), fx(4) + 32768)
+    var hurt = high
+    var safe = high
+    var i = 0
+    while i < 120 {
+        hurt = player_tick_mode(store, hurt, player_no_input(), fx_ratio(1, 20), fx(0 - 28), true)
+        safe = player_tick_mode(store, safe, player_no_input(), fx_ratio(1, 20), fx(0 - 28), false)
+        i = i + 1
+    }
+    // Both land at the same place; only the survival player is hurt by it.
+    same(fx_floor_int(safe.y), 41)
+    same(fx_floor_int(hurt.y), 41)
+    same(safe.health, 100)
+    is_true(hurt.health < 100)
+}

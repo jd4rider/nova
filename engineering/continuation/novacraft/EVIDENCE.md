@@ -526,3 +526,71 @@ rendered capture, but no hand or scripted click has yet eaten an apple or
 pressed Respawn inside a live window; the click handlers call the same tested
 functions. Hunger pacing is deliberately slow (about 12 minutes of sprinting to
 empty), and the only damage source besides starvation is still fall damage.
+
+## Session 9 — hazards, distance fog, creative mode (2026-11-30)
+
+Milestones: NC-12.02.01, NC-08.02.01, NC-15.01.01. Version 0.3.7.
+
+### Tests
+
+```
+$ ../../examples/nova-tool/target/nova/nova-tool test
+46 passed, 0 failed
+```
+
+Six new `tests/hazard_test.nova` cases: cactus contact (96 health after 2 s,
+100 one step away), lava (84, and lower than the cactus result), drowning (air 0
+and 92 health after 20 s under; full air after 3 s surfaced with no extra
+damage), a hazard-free control, the death kit (no blocks, exactly one apple, the
+source inventory untouched) and creative fall safety (both players land at y=41,
+100 versus 83 health).
+
+### Latent bugs found while wiring
+
+- `sky_rgb` (and the first fog call) used handle 0, but `NOVA_METAL_SESSION` is
+  1: neither the day/night tint nor the fog ever reached a frame. Both now take
+  the real handle. A fresh world also started at time 0, which maps to midnight,
+  so `world_new` starts at `world_day_start()` (3600, morning).
+- Fall damage computed `fx_floor_int((drop - fx(12)) * 100 / fx(10))` on a
+  Q16.16 drop, which is always below 1 and floored to 0. It is now
+  `fx_floor_int(drop) - 12` (one point per block past the free twelve), and the
+  landing test is the airborne-to-grounded transition instead of a y comparison
+  that misses a snap exactly onto a block top.
+
+### Fog capture
+
+```
+$ NOVACRAFT_CAPTURE=/tmp/nc-fog6.png NOVACRAFT_WORLD=/tmp/nc-fog6.world NOVACRAFT_AUTOPLAY=fog-check ./target/nova/novacraft
+novacraft: ready chunks=25 vertices=422322 world_seed=1007501628
+novacraft: capture=true composited=true frame=2 verts=422322 chunks=25
+```
+
+Inspected: the horizon hills on both sides fade into the sky while the ground
+under the player keeps its full brightness; the clock reads "day 3m". The
+earlier `/tmp/nc-fog5.png` rendered the same seed at night before the world-start
+fix, so both ends of the day cycle were observed.
+
+### Death screen
+
+```
+$ NOVACRAFT_CAPTURE=/tmp/nc-dead2.png NOVACRAFT_CAPTURE_SCREEN=dead …
+novacraft: screen=dead saved=true
+```
+
+Inspected: the updated subtitle names lava, cactus spines and deep water, and the
+Respawn button stays legible over the dimmed world.
+
+### Install
+
+```
+$ ./install-macos.sh
+installed /Applications/NovaCraft.app (0.3.7)
+```
+
+### Known limits
+
+The air bar, the "ate apple · +25 hunger" toast and the hunger-bar highlight are
+covered by the functions and tests they call but were not seen in a rendered
+frame (the headless capture has full air and no eating). Fog is a colour fade
+tuned for radius 2, not height or volumetric fog. Creative mode has no
+spawn/platform tools and no menu switch for an existing world's saved mode.
