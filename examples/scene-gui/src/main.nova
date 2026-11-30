@@ -31,7 +31,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.19.0"
+    return "0.20.0"
 }
 
 fn menu_h() -> Int {
@@ -5599,6 +5599,13 @@ fn collider_box_text(app: App) -> String {
 
 // Where the fitted box centre sits relative to the entity origin. A model
 // modelled standing on its origin needs a positive Y offset.
+// The half extents the sweep uses: the authored box scaled by the entity, or
+// half the entity scale when the collider follows the scale.
+fn collider_half_text(app: App) -> String {
+    let half = world_collider_half(app.world, app.selected)
+    return "${fixed2(half.x)}, ${fixed2(half.y)}"
+}
+
 fn collider_offset_text(app: App) -> String {
     let offset = world_collider_offset(app.world, app.selected)
     return "${fixed2(offset.x)}, ${fixed2(offset.y)}"
@@ -9108,7 +9115,7 @@ fn main() {
                 let ball_at = world_position(app.world, ball_entity)
                 ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
             }
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_offset=${collider_offset_text(app)} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_half=${collider_half_text(app)} collider_offset=${collider_offset_text(app)} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} scene_path=${app.scene.path}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }

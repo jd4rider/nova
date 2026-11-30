@@ -852,20 +852,47 @@ fn world_collider_offset(world: World, id: EntityId) -> Vec3 {
     return vec3(world.coll_ox[index], world.coll_oy[index], 0)
 }
 
+fn world_abs(value: Int) -> Int {
+    if value < 0 {
+        return 0 - value
+    }
+    return value
+}
+
 // The half extents the sweep actually uses: the fitted box when there is one,
-// otherwise the entity's half scale.
+// otherwise the entity's half scale. A fitted box is authored in the model's
+// own metres, so the entity scale applies to it: scaling a model has to scale
+// the body drawn around it, or a scaled prop keeps the collider it was fitted
+// at before the edit.
 fn world_half_x(world: World, index: Int) -> Int {
     if world.coll_hw[index] > 0 {
-        return world.coll_hw[index]
+        return fx_mul(world.coll_hw[index], world_abs(world.sx[index]))
     }
     return world.sx[index] / 2
 }
 
 fn world_half_y(world: World, index: Int) -> Int {
     if world.coll_hh[index] > 0 {
-        return world.coll_hh[index]
+        return fx_mul(world.coll_hh[index], world_abs(world.sy[index]))
     }
     return world.sy[index] / 2
+}
+
+// Where the fitted box centre sits in world metres. The offset is model-space
+// data too, so a scaled or mirrored entity moves it with its geometry; a
+// scale-sized body has no offset at all, matching `world_collider_offset`.
+fn world_offset_x(world: World, index: Int) -> Int {
+    if world.coll_hw[index] > 0 {
+        return fx_mul(world.coll_ox[index], world.sx[index])
+    }
+    return 0
+}
+
+fn world_offset_y(world: World, index: Int) -> Int {
+    if world.coll_hh[index] > 0 {
+        return fx_mul(world.coll_oy[index], world.sy[index])
+    }
+    return 0
 }
 
 fn world_collider_half(world: World, id: EntityId) -> Vec3 {
@@ -1193,7 +1220,7 @@ fn world_tick(world: World, dt: Int) -> World {
             if world.coll[i] != 2 {
                 vy[i] = vy[i] + fx_mul(world.gravity, dt)
                 if world.coll[i] == 1 {
-                    let mover = bbox(px[i] + world.coll_ox[i], py[i] + world.coll_oy[i], world_half_x(world, i), world_half_y(world, i))
+                    let mover = bbox(px[i] + world_offset_x(world, i), py[i] + world_offset_y(world, i), world_half_x(world, i), world_half_y(world, i))
                     let dx = fx_mul(vx[i], dt)
                     let dy = fx_mul(vy[i], dt)
                     var best = bbox_miss()
@@ -1201,7 +1228,7 @@ fn world_tick(world: World, dt: Int) -> World {
                     var j = 0
                     while j < world.pool.alive.len() {
                         if world.pool.alive[j] && world.coll[j] == 2 {
-                            let wall = bbox(px[j] + world.coll_ox[j], py[j] + world.coll_oy[j], world_half_x(world, j), world_half_y(world, j))
+                            let wall = bbox(px[j] + world_offset_x(world, j), py[j] + world_offset_y(world, j), world_half_x(world, j), world_half_y(world, j))
                             let when = bbox_sweep(mover, dx, dy, wall)
                             if when < best {
                                 best = when
@@ -1211,10 +1238,10 @@ fn world_tick(world: World, dt: Int) -> World {
                         j = j + 1
                     }
                     if hit >= 0 && best < bbox_miss() {
-                        let wall = bbox(px[hit] + world.coll_ox[hit], py[hit] + world.coll_oy[hit], world_half_x(world, hit), world_half_y(world, hit))
+                        let wall = bbox(px[hit] + world_offset_x(world, hit), py[hit] + world_offset_y(world, hit), world_half_x(world, hit), world_half_y(world, hit))
                         let bounced = bbox_resolve(mover, dx, dy, wall, world.coll_bounce[i])
-                        px[i] = bounced.x - world.coll_ox[i]
-                        py[i] = bounced.y - world.coll_oy[i]
+                        px[i] = bounced.x - world_offset_x(world, i)
+                        py[i] = bounced.y - world_offset_y(world, i)
                         vx[i] = bounced.vx
                         vy[i] = bounced.vy
                     } else {
@@ -1246,16 +1273,16 @@ fn world_tick(world: World, dt: Int) -> World {
                     if world.coll_bounce[b] < bounce {
                         bounce = world.coll_bounce[b]
                     }
-                    let box_a = bbox(px[a] + world.coll_ox[a], py[a] + world.coll_oy[a], world_half_x(world, a), world_half_y(world, a))
-                    let box_b = bbox(px[b] + world.coll_ox[b], py[b] + world.coll_oy[b], world_half_x(world, b), world_half_y(world, b))
+                    let box_a = bbox(px[a] + world_offset_x(world, a), py[a] + world_offset_y(world, a), world_half_x(world, a), world_half_y(world, a))
+                    let box_b = bbox(px[b] + world_offset_x(world, b), py[b] + world_offset_y(world, b), world_half_x(world, b), world_half_y(world, b))
                     let pair = bbox_pair(box_a, box_b, vx[a], vy[a], vx[b], vy[b], bounce)
                     if pair.hit {
-                        px[a] = pair.ax - world.coll_ox[a]
-                        py[a] = pair.ay - world.coll_oy[a]
+                        px[a] = pair.ax - world_offset_x(world, a)
+                        py[a] = pair.ay - world_offset_y(world, a)
                         vx[a] = pair.avx
                         vy[a] = pair.avy
-                        px[b] = pair.bx - world.coll_ox[b]
-                        py[b] = pair.by - world.coll_oy[b]
+                        px[b] = pair.bx - world_offset_x(world, b)
+                        py[b] = pair.by - world_offset_y(world, b)
                         vx[b] = pair.bvx
                         vy[b] = pair.bvy
                     }

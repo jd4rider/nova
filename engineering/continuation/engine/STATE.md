@@ -1,6 +1,6 @@
 # Nova Engine checkpoint
 
-Updated: 2026-11-29 (signals, materials, imported OBJ models and Studio authoring)
+Updated: 2026-11-30 (fitted colliders follow the entity scale)
 Branch: `main`
 Master directive: owner-supplied 2026-11-26; tracked by `ROADMAP.md`.
 Working tree: uncommitted. Unrelated browser/GUI changes were present before
@@ -55,9 +55,11 @@ the eight material cells, an Inspector Model row with a native `.obj` picker,
 an Assets menu and a Blender showcase scene, plus `nova-mesh 1` cache assets
 with bounds, per-corner `vn` smooth normals and mesh-fitted box colliders in
 `nova-scene 8` with a bounds-centre offset so a model that stands on its
-origin collides where it is drawn; arbitrary-polygon colliders are still
-missing); **ENG-11.006 DONE** (authored material column and the Inspector
-swatch picker, `nova-scene 8`). Studio 0.19.0.
+origin collides where it is drawn, and both the box and the offset are
+model-space data scaled by the entity at tick time, so scaling a model scales
+its body; arbitrary-polygon colliders are still missing); **ENG-11.006 DONE**
+(authored material column and the Inspector swatch picker, `nova-scene 8`).
+Studio 0.20.0.
 
 ## Verified this session
 
@@ -75,6 +77,7 @@ swatch picker, `nova-scene 8`). Studio 0.19.0.
 | Studio install | `sh examples/scene-gui/install-macos.sh` | `/Applications/Nova Engine Studio.app` 0.19.0, `codesign --verify --strict` clean; the installed binary renders a 2880×1800 offscreen showcase with `meshes=3 mesh_assets=3 material=0` |
 | Imported models | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` | `66 passed, 0 failed`, including quad fan-triangulation, `v/vt/vn` corners, negative indices, decimal/exponent numbers, whole-file rejection, `usemtl` name-to-cell mapping (case-insensitive, unknown names fall back), per-corner `vn` smooth normals with bounds and half extents, `nova-mesh 1` write/read with bounds rejection, mesh-fitted collider boxes (`0.50` vs `0.00` resting height), a fitted box centred on the model's bounds (`-0.50` resting origin for a figure standing on Y 0, offset `0.00, 1.00`) and material+model+collider round trips through `nova-scene 8` with version 7 and 6 fallbacks |
 | Blender showcase | `sh examples/scene-gui/tests/shell.sh` | exit 0: `meshes=3 mesh_assets=3 model=builtin:player.obj material=0`, a blue shirt pixel and a wood boot pixel from the OBJ's `usemtl` groups, a wood-crate probe, a pressed material swatch turning shirt and boots red (`material=5`), a typed `assets/models/camera.obj` surviving save/reopen (`mesh_assets=1 material=4`), a `player wide.obj` path stored as `%20` and reopening, the native picker importing `assets/models/lamp.obj` (`mesh_assets=4`) and cancelling without a change, and builtin models reloading as `meshes=3`. The camera import writes `assets/models/camera.obj.novamesh` (`nova-mesh 1` + `bounds`) and the reopen reports `mesh_source=6779`; Component > Fit Mesh Collider on the player gives `mesh_bounds=0.40, 0.86, 0.24 collider_box=0.40, 0.86 collider_offset=0.00, 0.86` (the model stands on Y 0, so its body is centred half its height up), a 27-field `nova-scene 8` line whose last four columns are the box and offset, and a reopen with the collider still fitted, still offset and still 3D |
+| Fitted collider scale | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `68 passed, 0 failed` with `mesh_collider_follows_the_entity_scale`; shell exit 0 with `collider_box=0.40, 0.86 collider_half=0.80, 1.72` after scaling the fitted showcase player to `2, 2, 1`, the authored box unchanged and the scene file still `nova-scene 8` |
 
 Rows for the Metal lab, soak and codegen are carried from earlier sessions;
 this session did not touch `runtime/metal.m`, `metal.nova` or the physics
@@ -123,7 +126,7 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   rects, bounded editor draw list, offscreen frame and shared BGRA buffer.
 - `examples/metal-lab` — quad, colour cube, lit cube and physics-camera
   acceptances with captures and sampled pixels.
-- `examples/scene-gui` — Studio 0.18.0: Unity-first panels plus a Godot-style
+- `examples/scene-gui` — Studio 0.20.0: Unity-first panels plus a Godot-style
   document strip (scene tabs with dirty dots and close boxes), per-tab World /
   selection / camera / history / scripts, Scene/Game/Script views, a real
   script editor (caret, ⇧ selection, ⌘A, click placement, PageUp/PageDown and
@@ -143,10 +146,12 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   a `nova-mesh 1` sidecar (`<obj>.novamesh`) that later loads prefer when its
   source length still matches, and Component > Fit Mesh Collider sizes a static
   body from the model's bounds, offset to the bounds centre so a model standing
-  on its origin gets a body where it is drawn. The showcase's player (head, hair, hands,
+  on its origin gets a body where it is drawn. The fitted box and offset are
+  model-space data and the tick scales them by the entity, so a scaled model
+  keeps its body fitted to the drawn size. The showcase's player (head, hair, hands,
   backpack, boots), tripod camera and desk lamp are modelled OBJ assets kept as
   text in `src/models.nova` and mirrored in `assets/models/`.
-- `examples/engine-lab` — 41-test engine suite; `examples/engine-soak` — 10k
+- `examples/engine-lab` — 68-test engine suite; `examples/engine-soak` — 10k
   measured run.
 
 ## Exact next action
@@ -154,8 +159,8 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
 1. Add signal-style NovaScript hooks (area entered, timer) beyond the tick,
    then prefab references and overrides on top of Instance Scene, and tile
    painting.
-3. Finish 3D asset import (ENG-07.001): triangle-level colliders. A box offset
-   for models not centred on their origin shipped in `nova-scene 8`.
+3. Finish 3D asset import (ENG-07.001): triangle-level colliders. The fitted
+   box now offsets to the bounds centre and follows the entity scale.
 4. 2D menu designer (ENG-08.001): panel/label/button component columns, a menu
    scene kind and Game-view pointer routing.
 5. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
@@ -223,8 +228,8 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   be pushed back into a wall by its partner for one tick. The physics field is
   a 2D X/Y plane at fixed Z. A mesh-fitted collider is the model's X/Y bounds:
   its centre is the model's bounds centre, so a model that stands on its
-  origin is boxed where it is drawn; there is no per-triangle shape, and the
-  box does not follow a later scale edit.
+  origin is boxed where it is drawn, and the tick scales it by the entity so a
+  later scale edit resizes the body. There is no per-triangle shape.
 - One directional light and one texture slot; no shadows, multiple lights,
   smooth normals or material system.
 - The Metal host owns exactly one session; no MSAA, GPU timing, mipmaps or

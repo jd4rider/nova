@@ -597,16 +597,22 @@ draggable/reorderable scene tabs remain later editor work.
   matches; and mesh-fitted box colliders (`World.coll_hw/coll_hh` plus the
   `coll_ox/coll_oy` bounds-centre offset, `world_set_collider_box`,
   `world_collider_offset`, `nova-scene 8` writing the extents and offset after
-  the entity id, Component > Fit Mesh Collider). Acceptance: engine
+  the entity id, Component > Fit Mesh Collider). A fitted box and its offset
+  are model-space data, so the tick scales both by the entity: scaling a model
+  now scales its body instead of leaving it at the pre-edit size. Acceptance: engine
   `mesh_obj_smooth_normals_and_bounds`, `mesh_asset_roundtrip_and_rejects`,
   `mesh_collider_fits_model_bounds` (a fitted body rests at `0.50` where a
   scale collider rests at `0.00`, with a version 6 fallback) and
   `mesh_collider_offset_centres_the_fitted_box` (a figure standing on Y 0 gets
   offset `0.00, 1.00` and rests at `-0.50` instead of sinking 1 m, with a
-  version 7 fallback); `shell.sh` writes and reads `camera.obj.novamesh`
+  version 7 fallback) and `mesh_collider_follows_the_entity_scale` (a box of
+  `1 x 2` model metres on a `2, 2, 1` entity sweeps `2 x 4` and rests feet-on
+  at `-0.50` where unscaled extents would sink it 3 m, while a plain collider
+  still scales once); `shell.sh` writes and reads `camera.obj.novamesh`
   (`mesh_source=6779`), fits `collider_box=0.40, 0.86 collider_offset=0.00,
-  0.86` on the player, saves 27-field `nova-scene 8` entities and reopens them
-  still fitted, still offset and still 3D. Missing: triangle-level colliders.
+  0.86` on the player, requires `collider_half=0.80, 1.72` after scaling it to
+  `2, 2, 1`, saves 27-field `nova-scene 8` entities and reopens them still
+  fitted, still offset and still 3D. Missing: triangle-level colliders.
 - **ENG-08.001 — Menu designer in the 2D scene.** OPEN. Scope: 2D UI components
   (panel, label, button) as World component columns with rects in Q16.16, a
   `menu` scene kind whose template is a NovaScript menu controller, a designer

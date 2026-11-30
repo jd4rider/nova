@@ -88,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.19.0"
+echo "$OUT" | grep -q "version=0.20.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -1043,7 +1043,14 @@ echo "$COLLIDER_OPEN" | grep -q "collider_box=0.40, 0.86"
 echo "$COLLIDER_OPEN" | grep -q "collider_offset=0.00, 0.86"
 # A fitted collider on a 3D prop must not make Open switch to the 2D workspace.
 echo "$COLLIDER_OPEN" | grep -q "dim=3d"
-echo "shell: a model's bounds fitted a mesh collider that survived save and reopen"
+# The box is authored in the model's metres, so scaling the entity scales the
+# body with the drawn model instead of leaving the fitted box behind.
+COLLIDER_SCALED=$(NOVA_SCENE_SHOWCASE=1 NOVA_SCENE_LAYOUT="$SHOWCASE_LAYOUT" NOVA_SCENE_ENTITY=Player NOVA_SCENE_EDIT=scale NOVA_SCENE_TEXT="2, 2, 1" NOVA_SCENE_MENU="5:4" NOVA_SCENE_SHOT=target/mesh-collider-scaled.png ./target/nova/scene-gui)
+echo "$COLLIDER_SCALED"
+echo "$COLLIDER_SCALED" | grep -q "scale=2.00, 2.00, 1.00"
+echo "$COLLIDER_SCALED" | grep -q "collider_box=0.40, 0.86"
+echo "$COLLIDER_SCALED" | grep -q "collider_half=0.80, 1.72"
+echo "shell: a scaled model kept its fitted collider fitted to the drawn size"
 
 # The showcase's builtin models travel in the binary, so they also survive a
 # save/open cycle without the asset directory.

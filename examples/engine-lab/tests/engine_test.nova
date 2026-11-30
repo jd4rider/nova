@@ -1592,6 +1592,68 @@ fn mesh_collider_offset_centres_the_fitted_box() {
 }
 
 @test
+fn mesh_collider_follows_the_entity_scale() {
+    // A figure modelled standing on Y 0: 2 m wide, 4 m tall, so its bounds
+    // centre is 2 m up and its half extents are 1 x 2 model metres.
+    let mesh = mesh_parse_obj("v -1 0 -1\nv 1 0 -1\nv 1 4 1\nv -1 4 1\nf 1 2 3 4\n")
+    assert(mesh.ok)
+    let half = mesh_half_extents(mesh)
+    let center = mesh_center(mesh)
+    same(half.y, fx(2))
+    same(center.y, fx(2))
+
+    var world = world_new(fx(0 - 10))
+    let floor = world_spawn(world, 1)
+    world = floor.world
+    world = world_set_position(world, floor.id, vec3(0, fx(0 - 1), 0))
+    world = world_set_scale(world, floor.id, vec3(fx(4), fx(1), fx(1)))
+    world = world_set_collider(world, floor.id, 2, 0)
+
+    // Doubling the entity doubles the model the author sees, so the fitted box
+    // must double with it: 1 x 2 model metres become 2 x 4 world metres, and
+    // the 2 m offset becomes 4 m.
+    let body = world_spawn(world, 3)
+    world = body.world
+    world = world_set_position(world, body.id, vec3(0, fx(12), 0))
+    world = world_set_scale(world, body.id, vec3(fx(2), fx(2), fx(1)))
+    world = world_set_collider_box(world, body.id, 1, 0, half.x, half.y, center.x, center.y)
+    // The authored box stays in model metres; only the sweep scales it.
+    same(world_collider_box(world, body.id).y, fx(2))
+    same(world_collider_offset(world, body.id).y, fx(2))
+    same(world_collider_half(world, body.id).x, fx(2))
+    same(world_collider_half(world, body.id).y, fx(4))
+
+    // A plain collider still follows the scale exactly once, not twice.
+    let plain = world_spawn(world, 3)
+    world = plain.world
+    world = world_set_scale(world, plain.id, vec3(fx(2), fx(2), fx(0 - 1)))
+    world = world_set_collider(world, plain.id, 1, 0)
+    same(world_collider_half(world, plain.id).x, fx(1))
+    // Out of the simulation again, so it cannot push the fitted body.
+    world = world_clear_collider(world, plain.id)
+
+    var step = 0
+    while step < 300 {
+        world = world_tick(world, fx_ratio(1, 60))
+        step = step + 1
+    }
+    // Floor top -0.50 and the scaled box spans [origin, origin + 8], so the
+    // feet stay on the floor at -0.50. Ignoring the scale would have left a
+    // 2 m box and ignored the offset, sinking the model 3 m into the floor.
+    assert(near(world_position(world, body.id).y, fx_ratio(0 - 1, 2), 64))
+
+    // Extents and offset are still written in model metres, so the file format
+    // and every older scene keep their meaning.
+    let text = scene_write(world, uuid_new(61, 61), "", [])
+    assert(text.contains("nova-scene 8"))
+    let loaded = scene_read(text)
+    assert(loaded.ok)
+    same(world_collider_box(loaded.world, body.id).y, fx(2))
+    same(world_collider_half(loaded.world, body.id).y, fx(4))
+    assert(scene_write(loaded.world, loaded.id, loaded.atlas, loaded.scripts) == text)
+}
+
+@test
 fn mesh_collider_fits_model_bounds() {
     let mesh = mesh_parse_obj("v -1 0 -1\nv 1 0 -1\nv 1 2 1\nv -1 2 1\nf 1 2 3 4\n")
     assert(mesh.ok)

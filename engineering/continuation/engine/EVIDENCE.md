@@ -1415,3 +1415,34 @@ exit 0
 | `nova-scene 7` line (no offset columns) | loads with box `1.00` and offset `0.00` |
 | Component > Fit Mesh Collider on the showcase player | `collider_box=0.40, 0.86 collider_offset=0.00, 0.86`; saved line has 27 fields with `$27 > 0` |
 | reopen that scene | `collider_offset=0.00, 0.86`, `dim=3d` |
+
+## Fitted collider follows the entity scale (2026-11-30)
+
+```
+$ cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test
+68 passed, 0 failed
+
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: a scaled model kept its fitted collider fitted to the drawn size
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| figure mesh `y 0..4`, entity scale `2, 2, 1`, fitted box `1 x 2` model metres with offset `0, 2` | stored box `1, 2` and offset `2` unchanged; sweep half extents `2 x 4` |
+| that body on a floor with top `-0.50`, 300 steps | origin rests at `-0.50` because the box spans `[origin, origin+8]`; unscaled extents and offset would sink the model 3 m |
+| plain `world_set_collider` on a scale `2` entity | half extents `1`: scaled once, not twice |
+| `nova-scene 8` write/reopen | box and offset stay in model metres and the second write is byte-identical |
+| Component > Fit Mesh Collider after scaling the showcase player to `2, 2, 1` | `collider_box=0.40, 0.86 collider_half=0.80, 1.72 collider_offset=0.00, 0.86 colliders=1` |
+
+The authored box and offset remain model-space data, so the scene format is
+unchanged at `nova-scene 8`. `world_half_x/y` apply the entity's absolute
+scale to a fitted box, and the new `world_offset_x/y` apply its signed scale
+to the offset, so every mover, wall and pair box in the tick uses the size the
+model is drawn at. The trace gained `collider_half=` beside `collider_box=` to
+report what the sweep actually uses.
+
+Limits recorded in STATE: a fitted collider is still the model's X/Y bounds
+with no per-triangle shape, so triangle-level colliders remain the only
+recorded ENG-07.001 gap.
