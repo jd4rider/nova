@@ -500,6 +500,19 @@ reproducible acceptance check before it is marked done. Stable identifiers are  
   `material=5 collider_kind=3 scripts=1` on the copy while the transform
   snapshot still governs position; and a Prefabs-tab Unlink saves a document
   with no `prefab` line and `prefabs=0` while `entities=8`.
+- **ENG-04.016 — Tile palette and erase brush.** DONE. The 2D paint mode draws
+  a four-chip palette under the PAINT badge: Brick, Crate and Ball place a 1 m
+  collider tile with that atlas cell, and Erase deletes the tile under the
+  pointer. Painted tiles are tag 8 (`Tile`), so the eraser only removes the
+  brush's own work and never an authored crate that happens to stand on the
+  grid. The painter and the hit test share `paint_palette_x`/`paint_palette_y`/
+  `paint_palette_w`, a chip press goes through `paint_set_brush`, and the cell
+  rounds the pointer's world position because a 1 m tile is centred on whole
+  coordinates. The trace reports `brush=`, `tiles=` and `tile_sprite=` at the
+  end of the capture line. Acceptance: with paint armed, the Crate chip paints
+  two cells (`brush=crate tiles=2 tile_sprite=4`, `entities=10 colliders=10
+  sprites=10`), and the Erase chip then deletes one (`brush=erase tiles=1`,
+  `entities=9 colliders=9`) while the other tile and every demo entity stay.
 - **ENG-04.011 — Scenes of anything: open, save and instance any entity.**
   DONE. Every hierarchy row is a scene document: double-clicking it, or
   right-click > Open Scene, opens a tab containing that entity with every

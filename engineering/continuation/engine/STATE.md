@@ -1,6 +1,6 @@
 # Nova Engine checkpoint
 
-Updated: 2026-11-30 (collider row and Prefabs panel)
+Updated: 2026-11-30 (tile palette and erase brush)
 Branch: `main`
 Master directive: owner-supplied 2026-11-26; tracked by `ROADMAP.md`.
 Working tree: uncommitted. Unrelated browser/GUI changes were present before
@@ -71,7 +71,10 @@ reopen and an edited transform group stays an override); **ENG-04.015 DONE**
 (the Inspector authors collider kind 0/2/3 with Off/Solid/Trigger chips, the
 
 drawer has a Prefabs tab with Unlink and Update All, and Update Prefabs also
-refreshes orientation, components and the prefab's own scripts). Studio 0.25.0.
+refreshes orientation, components and the prefab's own scripts);
+**ENG-04.016 DONE** (the 2D paint mode draws a Brick/Crate/Ball/Erase palette
+under the PAINT badge, and painted tiles are tag 8 so the eraser deletes only
+the brush's own work). Studio 0.26.0.
 
 ## Verified this session
 
@@ -95,6 +98,7 @@ refreshes orientation, components and the prefab's own scripts). Studio 0.25.0.
 | Trigger areas | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `71 passed, 0 failed` with `area_triggers_report_bodies_without_blocking`; shell exit 0 with `areas=0 contacts=0` and `position=20.00, 2.00, 2.00`, where the area's enter counter reached 1, the static runner crossed it, the exit counter reached 1, and the area pair is gone by the capture |
 | Prefab links | `cd examples/engine-lab && ../../examples/nova-tool/target/nova/nova-tool test` and `sh examples/scene-gui/tests/shell.sh` | `72 passed, 0 failed` with `prefab_links_survive_a_scene_roundtrip`; shell exit 0 with a save holding `nova-scene 9` and `prefab scenes/Player.nova 1`, `instance=2.00, 1.40, 1.00 scale=3.00, 3.00, 3.00`, then a fresh process reopening it (`prefabs=1`) with the prefab's x moved to 1.00 and reaching `instance=1.00, 1.40, 1.00 scale=3.00, 3.00, 3.00` |
 | Collider row, prefab panel and refresh | `sh examples/scene-gui/tests/shell.sh` | exit 0: a real click on the Inspector's Trigger chip reports `collider_kind=3` and reopens as kind 3; editing a prefab's material, collider and script then Edit > Update Prefabs reaches `instance=0.00, 1.40, 1.00 scale=0.80, 1.70, 0.80 material=5 collider_kind=3 scripts=1`; the Prefabs tab's Unlink saves `prefabs=0` with `entities=8` and no `prefab` line, and a fresh reopen is still `prefabs=0` |
+| Tile palette and erase | `sh examples/scene-gui/tests/shell.sh` | exit 0: with paint armed, the Crate palette chip paints two cells (`brush=crate tiles=2 tile_sprite=4`, `entities=10 colliders=10 sprites=10`) and the Erase chip then deletes one (`brush=erase tiles=1`, `entities=9 colliders=9`) while the second tile and every demo entity stay |
 
 Rows for the Metal lab, soak and codegen are carried from earlier sessions;
 this session did not touch `runtime/metal.m`, `metal.nova` or the physics
@@ -144,7 +148,7 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   rects, bounded editor draw list, offscreen frame and shared BGRA buffer.
 - `examples/metal-lab` — quad, colour cube, lit cube and physics-camera
   acceptances with captures and sampled pixels.
-- `examples/scene-gui` — Studio 0.25.0: Unity-first panels plus a Godot-style
+- `examples/scene-gui` — Studio 0.26.0: Unity-first panels plus a Godot-style
   document strip (scene tabs with dirty dots and close boxes), per-tab World /
   selection / camera / history / scripts, Scene/Game/Script views, a real
   script editor (caret, ⇧ selection, ⌘A, click placement, PageUp/PageDown and
@@ -172,16 +176,19 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   Entity card authors collider kind with Off/Solid/Trigger chips, the drawer's
   Prefabs tab lists Instance Scene links with Unlink and Update All, and Update
   Prefabs also refreshes orientation, components and the prefab's own scripts.
+  The 2D paint mode has a Brick/Crate/Ball palette and an Erase brush; painted
+  tiles are tag 8 (`Tile`), so the eraser leaves authored entities alone.
 - `examples/engine-lab` — 72-test engine suite; `examples/engine-soak` — 10k
   measured run.
 
 ## Exact next action
 
-1. Add tile painting erase and a tile palette, then a 2D menu designer.
+1. 2D menu designer (ENG-08.001): panel/label/button component columns, a menu
+   scene kind and Game-view pointer routing.
 2. Finish 3D asset import (ENG-07.001): triangle-level colliders. The fitted
    box now offsets to the bounds centre and follows the entity scale.
-3. 2D menu designer (ENG-08.001): panel/label/button component columns, a menu
-   scene kind and Game-view pointer routing.
+3. Tilemap assets and layers: paint into `nova-tiles 1` rather than only
+   spawning entities, with a flood fill and a per-document brush palette.
 4. Keep `runtime/metal.m` to Int handles/scalars; no callback or event struct
    should cross the ABI.
 
@@ -216,8 +223,10 @@ Studio installer. Replacing `bootstrap/nova` remains the BOOT-02 gate
   position/velocity/scale plus read-only `time`, `step`, `dt`/`delta` and
   `gravity`; there is no rotation, tag or component write.
 - Tile painting places one 1 m collider tile per click on the 2D grid as an
-  ordinary entity; there is no erase, palette, flood fill or layer model, and
-  the brush does not paint into tilemap assets.
+  ordinary entity. The palette offers the atlas's brick, crate and ball cells
+  plus an Erase brush that deletes painted tiles (tag 8) under the pointer;
+  there is no flood fill, no layer model and the brush does not paint into
+  tilemap assets.
 - The 3D pass samples eight host-built material cells. An entity's authored
   material cell wins, then the older sprite-slot convention, then the tag
   default; there is no material asset or texture assignment. OBJ import reads

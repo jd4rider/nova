@@ -31,7 +31,7 @@ fn window_h() -> Int {
 }
 
 fn app_version() -> String {
-    return "0.25.0"
+    return "0.26.0"
 }
 
 fn menu_h() -> Int {
@@ -405,8 +405,10 @@ struct ToolState {
     snap: Bool,
     grid: Bool,
     // Tile painting: a left click in the 2D workspace spawns a 1x1 collider
-    // tile with the atlas's brick cell instead of selecting.
+    // tile with the palette's cell instead of selecting. `brush` indexes the
+    // palette (0 brick, 1 crate, 2 ball) and 3 is the erase brush.
     paint: Bool,
+    brush: Int,
     space: Int,
     dim: Int,
     menu: Int,
@@ -454,6 +456,7 @@ fn default_tool() -> ToolState {
         snap: true,
         grid: true,
         paint: false,
+        brush: 0,
         space: 0,
         dim: 0,
         menu: 0 - 1,
@@ -2439,7 +2442,7 @@ fn tool_toggle_paint(app: App) -> App {
     tool.paint = !tool.paint
     var notice = "Paint off · click selects"
     if tool.paint {
-        notice = "Paint on · click the 2D grid to place 1 m collider tiles · B toggles"
+        notice = "Paint on · pick a palette tile, then click the 2D grid · B toggles"
     }
     return app_set_notice(app_set_tool(app, tool), notice)
 }
@@ -5616,6 +5619,9 @@ fn tag_name(tag: Int) -> String {
     if tag == 7 {
         return "Sprite"
     }
+    if tag == 8 {
+        return "Tile"
+    }
     return "Entity"
 }
 
@@ -7424,6 +7430,11 @@ fn draw_viewport(app: App, theme: gui.Theme) {
     if editor && app.tool.paint {
         gui.round_rect(x + 14 + gui.text_width(view_name, 10) + 10, y + 7, 74, 16, 8, theme.accent)
         gui.text(x + 14 + gui.text_width(view_name, 10) + 18, y + 10, "PAINT", 9, theme.bg)
+        var chip = 0
+        while chip < 4 {
+            draw_collider_chip(x + paint_palette_x(chip), y + paint_palette_y(), paint_palette_w(), paint_brush_label(chip), app.tool.brush == chip, theme)
+            chip = chip + 1
+        }
     }
     var projection = "Perspective"
     if app.tool.dim == 1 {
@@ -8189,6 +8200,114 @@ fn scene_pick(app: App, x: Int, y: Int) -> EntityId {
     return best
 }
 
+// ---------- tile brush ----------
+
+// The palette offers the atlas cells a tile can wear. Cell 0 of the sheet is
+// the empty sprite slot, so the palette uses brick, crate and ball; brush 3 is
+// the eraser, which deletes painted tiles instead of placing one.
+fn paint_brush_label(brush: Int) -> String {
+    if brush == 1 {
+        return "Crate"
+    }
+    if brush == 2 {
+        return "Ball"
+    }
+    if brush == 3 {
+        return "Erase"
+    }
+    return "Brick"
+}
+
+fn paint_brush_name(brush: Int) -> String {
+    if brush == 1 {
+        return "crate"
+    }
+    if brush == 2 {
+        return "ball"
+    }
+    if brush == 3 {
+        return "erase"
+    }
+    return "brick"
+}
+
+fn paint_brush_from_name(name: String) -> Int {
+    if name == "crate" {
+        return 1
+    }
+    if name == "ball" {
+        return 2
+    }
+    if name == "erase" || name == "eraser" {
+        return 3
+    }
+    return 0
+}
+
+fn paint_brush_cell(app: App, brush: Int) -> Int {
+    if brush == 1 {
+        return atlas_cell(app.scene.atlas, "crate")
+    }
+    if brush == 2 {
+        return atlas_cell(app.scene.atlas, "ball")
+    }
+    return atlas_cell(app.scene.atlas, "brick")
+}
+
+fn paint_palette_x(index: Int) -> Int {
+    return 14 + index * 62
+}
+
+fn paint_palette_y() -> Int {
+    return 30
+}
+
+fn paint_palette_w() -> Int {
+    return 58
+}
+
+// The palette sits under the PAINT badge; the painter and the hit test share
+// these helpers so a chip is clickable where it is drawn.
+fn paint_palette_at(app: App, x: Int, y: Int) -> Int {
+    if !app.tool.paint || app.tool.dim != 1 {
+        return 0 - 1
+    }
+    let top = view_y() + paint_palette_y()
+    if y < top || y >= top + 18 {
+        return 0 - 1
+    }
+    var i = 0
+    while i < 4 {
+        let chip_x = centre_x(app.panels) + paint_palette_x(i)
+        if x >= chip_x && x < chip_x + paint_palette_w() {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn paint_set_brush(app: App, brush: Int) -> App {
+    var tool = app.tool
+    var value = brush
+    if value < 0 || value > 3 {
+        value = 0
+    }
+    tool.brush = value
+    var note = "Brush: ${paint_brush_label(value)} · click the 2D grid to place tiles"
+    if value == 3 {
+        note = "Erase brush · click a painted tile to delete it · B toggles paint"
+    }
+    return app_set_notice(app_set_tool(app, tool), note)
+}
+
+// Tiles are centred on whole coordinates (a 1 m tile spans -0.5..0.5), so the
+// pointer's world position rounds to the tile it is over for both painting and
+// erasing.
+fn paint_cell_of(value: Int) -> Int {
+    return fx_round_int(value)
+}
+
 // A left click on the 2D plane maps back through the orthographic projection
 // (two reference points give the screen-to-world scale) and snaps to the cell
 // under the pointer, so painting follows the grid the workspace draws.
@@ -8204,38 +8323,122 @@ fn paint_at_screen(app: App, x: Int, y: Int) -> App {
     }
     let wx = (x - origin.x) * 65536 / span_x
     let wy = (y - origin.y) * 65536 / span_y
-    return paint_tile(app, wx / 65536, wy / 65536)
+    if app.tool.brush == 3 {
+        return paint_erase_cell(app, paint_cell_of(wx), paint_cell_of(wy))
+    }
+    return paint_tile(app, paint_cell_of(wx), paint_cell_of(wy), app.tool.brush)
 }
 
-fn paint_tile(app: App, cell_x: Int, cell_y: Int) -> App {
-    let spawned = world_spawn(app.world, 1)
+// A painted tile is tag 8, so the eraser only ever deletes the brush's own
+// work and never an authored crate that happens to stand on the grid.
+fn paint_tile(app: App, cell_x: Int, cell_y: Int, brush: Int) -> App {
+    let spawned = world_spawn(app.world, 8)
     var world = spawned.world
     world = world_set_position(world, spawned.id, vec3(fx(cell_x), fx(cell_y), 0))
     world = world_set_scale(world, spawned.id, vec3(fx(1), fx(1), fx_ratio(4, 10)))
     world = world_set_collider(world, spawned.id, 1, 0)
-    if app.scene.atlas.ok {
-        let brick = atlas_cell(app.scene.atlas, "brick")
-        if brick >= 0 {
-            world = world_set_sprite(world, spawned.id, brick)
-        }
+    let cell = paint_brush_cell(app, brush)
+    if cell > 0 {
+        world = world_set_sprite(world, spawned.id, cell)
     }
     var next = app_set_selected(app_set_world(app, world), spawned.id)
     var scene = next.scene
     scene.dirty = true
     next = app_set_scene(next, scene)
-    return app_set_notice(next, "Painted tile at ${cell_x}, ${cell_y} · ${world_collider_count(world)} colliders")
+    return app_set_notice(next, "Painted ${paint_brush_label(brush)} tile at ${cell_x}, ${cell_y} · ${world_collider_count(world)} colliders")
 }
 
-// `0,0;1,0` paints cells directly, for acceptance and scripted map edits.
+fn paint_erase_cell(app: App, cell_x: Int, cell_y: Int) -> App {
+    var world = app.world
+    var removed = 0
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] {
+            let id = EntityId { index: i, generation: world.pool.generations[i] }
+            if world_tag(world, id) == 8 {
+                let at = world_position(world, id)
+                if paint_cell_of(at.x) == cell_x && paint_cell_of(at.y) == cell_y {
+                    world = world_despawn(world, id)
+                    removed = removed + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    if removed == 0 {
+        return app_set_notice(app, "No painted tile at ${cell_x}, ${cell_y}")
+    }
+    var next = app
+    if !world_has(world, app.selected) {
+        next = app_set_selected(next, entity_none())
+    }
+    next = app_set_world(next, world)
+    var scene = next.scene
+    scene.dirty = true
+    next = app_set_scene(next, scene)
+    return app_set_notice(next, "Erased ${removed} tile at ${cell_x}, ${cell_y} · ${world_collider_count(world)} colliders")
+}
+
+fn paint_tile_count(world: World) -> Int {
+    var count = 0
+    var i = 0
+    while i < world_capacity(world) {
+        if world.pool.alive[i] && world.tags[i] == 8 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
+}
+
+// `0,0;1,0` paints cells; `palette=1` or `brush=erase` picks a brush through
+// the same hit test and setter the pointer uses, for acceptance.
 fn paint_test(app: App, spec: String) -> App {
     var next = app
     for part in spec.split(";") {
-        let pair = part.trim().split(",")
-        if pair.len() == 2 {
-            next = paint_tile(next, parse_int(pair[0].trim()), parse_int(pair[1].trim()))
+        let token = part.trim()
+        let setting = token.split("=")
+        if setting.len() == 2 {
+            let key = setting[0].trim()
+            let value = setting[1].trim()
+            if key == "palette" {
+                next = paint_palette_test(next, parse_int(value))
+            } else if key == "brush" {
+                next = paint_set_brush(next, paint_brush_from_name(value))
+            }
+        } else if token == "paint" {
+            // The same setter the B shortcut uses, so a palette pick only goes
+            // through the hit test while the brush is actually armed.
+            next = tool_toggle_paint(next)
+        } else {
+            let pair = token.split(",")
+            if pair.len() == 2 {
+                let cell_x = parse_int(pair[0].trim())
+                let cell_y = parse_int(pair[1].trim())
+                if next.tool.brush == 3 {
+                    next = paint_erase_cell(next, cell_x, cell_y)
+                } else {
+                    next = paint_tile(next, cell_x, cell_y, next.tool.brush)
+                }
+            }
         }
     }
     return next
+}
+
+// Pick a palette chip by index through its screen rectangle, so a chip painted
+// in one place and hit-tested in another fails acceptance instead of passing.
+fn paint_palette_test(app: App, index: Int) -> App {
+    if index < 0 || index > 3 {
+        return app_set_notice(app, "Palette has no chip ${index}")
+    }
+    let x = centre_x(app.panels) + paint_palette_x(index) + paint_palette_w() / 2
+    let y = view_y() + paint_palette_y() + 9
+    let chip = paint_palette_at(app, x, y)
+    if chip != index {
+        return app_set_notice(app, "Palette chip ${index} missed its hit test")
+    }
+    return paint_set_brush(app, chip)
 }
 
 fn handle_key(app: App, code: Int, mods: Int) -> App {
@@ -9060,9 +9263,14 @@ fn handle_mouse_down_button(app: App, x: Int, y: Int, button: Int, mods: Int, cl
     if x >= centre_x(app.panels) && x < centre_x(app.panels) + centre_w(app.panels) && y >= view_y() && y < view_y() + view_h(app.panels) {
         // The object explorer sits over the viewport, so its rows take the
         // press before the scene pick can select through them.
-        // Paint mode owns a left press in the 2D workspace: the click places a
+        // Paint mode owns a left press in the 2D workspace: a click on the
+        // palette picks the brush and a click on the grid paints or erases a
         // tile instead of selecting the entity under it.
         if app.tool.paint && button == 1 && app.tool.dim == 1 {
+            let chip = paint_palette_at(app, x, y)
+            if chip >= 0 {
+                return paint_set_brush(app, chip)
+            }
             return paint_at_screen(app, x, y)
         }
         let explorer_row = explorer_row_at(app, x, y)
@@ -9664,7 +9872,7 @@ fn main() {
                 let ball_at = world_position(app.world, ball_entity)
                 ball_text = "${fixed2(ball_at.x)},${fixed2(ball_at.y)},${fixed2(ball_at.z)}"
             }
-            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_kind=${world_coll_kind(app.world, app.selected)} collider_half=${collider_half_text(app)} collider_offset=${collider_offset_text(app)} contacts=${contacts} areas=${world_area_pairs(app.world).len() / 4} prefab=${prefab_path} instance=${prefab_copy} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} prefabs=${app.scene.prefabs.len()} scene_path=${app.scene.path}")
+            println("scene-gui: shell=captured saved=${saved} entities=${world_live_count(app.world)} selected=${app.selected.index}:${app.selected.generation} tab=${tab_label} viewport=${viewport} drawer=console history=${app.history_at}/${app.history.len()} position=${fixed2(position.x)}, ${fixed2(position.y)}, ${fixed2(position.z)} rotation=${fixed2(rotation.w)}, ${fixed2(rotation.x)}, ${fixed2(rotation.y)}, ${fixed2(rotation.z)} scale=${fixed2(scale.x)}, ${fixed2(scale.y)}, ${fixed2(scale.z)} camera=${fixed2(camera_eye.x)}, ${fixed2(camera_eye.y)}, ${fixed2(camera_eye.z)} target=${fixed2(camera_target.x)}, ${fixed2(camera_target.y)}, ${fixed2(camera_target.z)} camera_distance=${fixed2(camera_distance)} layout=${app.panels.left},${app.panels.right},${app.panels.drawer} h=${bool_value(app.panels.hierarchy)} i=${bool_value(app.panels.inspector)} d=${bool_value(app.panels.drawer_open)} tool=${tool_mode_name(app.tool.mode)} paint=${bool_value(app.tool.paint)} snap=${bool_value(app.tool.snap)} grid=${bool_value(app.tool.grid)} playing=${bool_value(app.playing)} step=${world_step(app.world)} menu=${app.tool.menu} backing=${gui.scale()} selected_count=${selection_count(app)} dim=${dim_label} space=${space_label} group=${group_text} version=${app_version()} cameras=${world_camera_count(app.world)} colliders=${world_collider_count(app.world)} sprites=${world_sprite_count(app.world)} atlas=${app.scene.atlas.image} meshes=${world_mesh_count(app.world)} mesh_assets=${app.scene.meshes.len()} model=${mesh_path_decode(world_mesh(app.world, app.selected))} material=${world_material(app.world, app.selected)} mesh_bounds=${mesh_bounds_text(app)} collider_box=${collider_box_text(app)} collider_kind=${world_coll_kind(app.world, app.selected)} collider_half=${collider_half_text(app)} collider_offset=${collider_offset_text(app)} contacts=${contacts} areas=${world_area_pairs(app.world).len() / 4} prefab=${prefab_path} instance=${prefab_copy} mesh_source=${mesh_source_text(app)} ball=${ball_text} scene=${app.scene.name} scene_id=${app.scene.id} dirty=${bool_value(app.scene.dirty)} confirm=${app.scene.confirm} docs=${app.docs.len()} active=${app.active} scene_kind=${app.scene.kind} script=${script_label} script_ok=${script_ok} script_error=${app_script_error(app)} script_log=${app.scene.script_log} script_caret=${script_caret} script_anchor=${script_anchor} script_selected=${script_selected} script_scroll=${script_scroll} script_lines=${script_scroll_lines} script_line=${script_line} script_col=${script_col} script_at=${app.scene.script_at} script_pills=${app.scene.scripts.len()} script_vim=${script_trace_mode(app)} script_suggest=${script_trace_suggest(app)} script_undo=${script_trace_undo(app)} scripts=${app.scene.scripts.len()} prefabs=${app.scene.prefabs.len()} scene_path=${app.scene.path} brush=${paint_brush_name(app.tool.brush)} tiles=${paint_tile_count(app.world)} tile_sprite=${world_sprite(app.world, app.selected)}")
             if app.metal != 0 {
                 metal_shutdown(app.metal)
             }

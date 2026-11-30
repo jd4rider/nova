@@ -1637,3 +1637,38 @@ is no per-component override (only the three transform groups have one); the
 panel lists at most four links with a "+ N more" line and has no rename,
 replace or per-link refresh; Unlink is not undoable through the editor history;
 and prefab files are still read from the document's working directory.
+
+## Tile palette and erase brush (2026-11-30)
+
+ENG-04.016. The 2D paint mode now draws its palette under the PAINT badge:
+Brick, Crate, Ball and Erase. `paint_brush_cell` maps a palette entry to an
+atlas cell, `paint_tile` spawns the 1 m collider tile with that sprite, and
+painted tiles carry tag 8 (`Tile`) so `paint_erase_cell` only deletes the
+brush's own work. `paint_set_brush` is shared by a chip press, the `brush=`
+test token and the erase brush. The palette rectangles come from
+`paint_palette_x`/`paint_palette_y`/`paint_palette_w`, so the painter and
+`paint_palette_at` cannot drift apart. Cells round the pointer's world
+position because a tile is centred on whole coordinates, which also fixes
+painting into negative cells. The trace ends with `brush=`, `tiles=` and
+`tile_sprite=`.
+
+```
+$ cd examples/scene-gui && sh tests/shell.sh
+shell: the tile palette painted crate tiles into the 2D grid
+shell: the erase brush removed one tile and kept the other
+... checks passed
+exit 0
+```
+
+| Case | Required |
+|---|---|
+| arm paint, press the Crate chip, paint 0,0 and 1,0 | `brush=crate tiles=2 tile_sprite=4`, `entities=10 colliders=10 sprites=10`, `dim=2d paint=1` |
+| press the Erase chip, then click 0,0 | `brush=erase tiles=1`, `entities=9 colliders=9`; the tile at 1,0 and every demo entity stay |
+
+`tile_sprite` reports the World's sprite cell, which is the atlas index plus
+one (`world_set_sprite` stores `cell + 1`), so the crate is 4.
+
+Recorded limits: the palette is the atlas's three non-empty cells rather than
+an editable tile set; there is no flood fill, no layers, no undo for a paint or
+erase stroke, and the brush still spawns entities instead of writing a
+`nova-tiles 1` asset.

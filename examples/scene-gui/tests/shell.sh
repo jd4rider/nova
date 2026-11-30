@@ -88,7 +88,7 @@ rm -f "$TRACE" "$LAYOUT" "$LAYOUT_PERSIST" "$CAM_LAYOUT" "$GIZMO_LAYOUT"
 OUT=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_GUI_TRACE="$TRACE" NOVA_SCENE_SHOT="$SHOT" ./target/nova/scene-gui)
 echo "$OUT"
 echo "$OUT" | grep -q "shell=captured saved=true entities=7 selected=3:1 tab=scene viewport=metal"
-echo "$OUT" | grep -q "version=0.25.0"
+echo "$OUT" | grep -q "version=0.26.0"
 echo "$OUT" | grep -q "docs=1 active=0"
 echo "$OUT" | grep -q "cameras=1 colliders=0 sprites=0 atlas=sprites.png"
 echo "$OUT" | grep -q "scene=Demo Scene scene_id= dirty=1"
@@ -989,15 +989,26 @@ echo "$EXPLORER_OUT"
 echo "$EXPLORER_OUT" | grep -q "selected=1:1"
 echo "shell: the object explorer selected by row"
 
-# Tile painting: B arms the brush in the 2D workspace, and a painted cell is a
-# 1 m collider tile with the atlas brick, saved as ordinary entities.
-PAINT_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:1" NOVA_SCENE_PAINT="0,0;1,0" NOVA_SCENE_SHOT=target/paint.png ./target/nova/scene-gui)
+# Tile painting: B arms the brush in the 2D workspace. The palette's Crate chip
+# is a real hit test, and a painted cell is a 1 m collider tile with that
+# sprite, saved as ordinary entities.
+PAINT_OUT=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:1" NOVA_SCENE_PAINT="paint;palette=1;0,0;1,0" NOVA_SCENE_SHOT=target/paint.png ./target/nova/scene-gui)
 echo "$PAINT_OUT"
 echo "$PAINT_OUT" | grep -q "entities=10"
 echo "$PAINT_OUT" | grep -q "colliders=10"
 echo "$PAINT_OUT" | grep -q "sprites=10"
 echo "$PAINT_OUT" | grep -q "dim=2d"
-echo "shell: painted 2D cells became collider tiles"
+echo "$PAINT_OUT" | grep -q "paint=1"
+echo "$PAINT_OUT" | grep -q "brush=crate tiles=2 tile_sprite=4"
+echo "shell: the tile palette painted crate tiles into the 2D grid"
+# The Erase chip is the fourth palette entry: after two crate tiles it deletes
+# only the cell under the pointer and leaves the other tile standing.
+PAINT_ERASE=$(NOVA_SCENE_LAYOUT="$TAB_LAYOUT" NOVA_SCENE_MENU="0:1" NOVA_SCENE_PAINT="paint;palette=1;0,0;1,0;palette=3;0,0" NOVA_SCENE_SHOT=target/paint-erase.png ./target/nova/scene-gui)
+echo "$PAINT_ERASE"
+echo "$PAINT_ERASE" | grep -q "brush=erase tiles=1"
+echo "$PAINT_ERASE" | grep -q "entities=9"
+echo "$PAINT_ERASE" | grep -q "colliders=9"
+echo "shell: the erase brush removed one tile and kept the other"
 rm -rf scenes
 
 # The script component is scene data: Save writes a version 6 script block and
@@ -1173,4 +1184,4 @@ LIVE=$(NOVA_SCENE_LAYOUT="$LAYOUT" NOVA_SCENE_FRAMES=5 ./target/nova/scene-gui)
 echo "$LIVE"
 echo "$LIVE" | grep -q "live=stopped frames=5 viewport=metal"
 
-echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders, contact edges, trigger areas, prefab links, the collider Inspector row, component/script refresh and the Prefabs panel checks passed"
+echo "shell: 13 panel checks, toolbar/menu/drag, Scene camera, Game camera, gizmo, group undo, 2D workspace, tilemap/collision, sprite atlas, layout, scene save/open, camera component, scene tabs, NovaScript, script-editor, syntax/completion/Vim, imported models with per-part colours and smooth normals, the nova-mesh cache, OBJ picker, mesh colliders, contact edges, trigger areas, prefab links, the collider Inspector row, component/script refresh, the Prefabs panel, the tile palette and the erase brush checks passed"
