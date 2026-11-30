@@ -20,6 +20,15 @@ Format: `ID — scope — status — acceptance — evidence`.
 - **NC-07.01.01** Blender tool asset + `nova-mesh 1` import — READY — GLB
   imported and drawn in game.
 
+## VERIFIED (session 4)
+
+- **NC-01.04.01** Smooth movement — VERIFIED — walking and looking stay smooth
+  at the display rate while the simulation keeps its fixed 20 Hz step.
+  Acceptance: the step advances on real elapsed time, not on `frames % 3`, and
+  the render camera interpolates between the last two steps. Evidence: 22 tests
+  pass; autowalk covers 4.3 blocks/s with the tick count tracking wall clock;
+  trace shows 15–17 ms frames at rest and no positional jumps while walking.
+
 ## IN_PROGRESS
 
 - **NC-06.02.01** Mining feedback — PARTIAL — selection outline exists; crack

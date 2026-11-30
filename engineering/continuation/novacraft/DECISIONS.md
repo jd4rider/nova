@@ -60,4 +60,14 @@
   drops the texture and light along with the vertices, so the app never calls
   it directly between worlds; `reset_arena` resets, rebinds the atlas and
   restores the light. This is what made a freshly created world render grey.
+- **D20 — The fixed step runs on real time, and the camera interpolates.** The
+  20 Hz simulation used to advance on `frames % 3`, which tied its cadence to
+  the frame rate and made the camera hold one position for three uneven
+  frames. `sim_accum` now collects the monotonic milliseconds since the last
+  frame, runs up to five 50 ms steps, and `player_interpolated` draws the
+  position partway between the last two steps (`alpha = accum / 50 ms`). Look
+  angles come from the newest step because the mouse is applied per frame.
+  One click still places one block even when a slow frame ran several steps,
+  and the frame loop sleeps only the rest of a 16 ms budget instead of a flat
+  14 ms on top of the previous frame's cost.
 

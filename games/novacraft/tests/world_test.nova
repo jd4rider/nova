@@ -248,6 +248,22 @@ fn trim_keeps_only_nearby_chunks() {
     is_true(after >= 4)
 }
 
+// The render camera sits between two simulation steps, so movement is smooth
+// at the display rate, while the look angles stay on the newest step.
+@test
+fn interpolation_between_steps_keeps_the_look() {
+    let previous = player_with_position(player_new(), fx(2), fx(40), fx(3))
+    let current = player_with_look(player_with_position(previous, fx(3), fx(40), fx(3)), 10000, 5000)
+    let half = player_interpolated(previous, current, 32768)
+    is_true(fx_abs(half.x - fx_ratio(5, 2)) <= 2)
+    same(half.y, fx(40))
+    same(half.z, fx(3))
+    same(half.yaw, 10000)
+    same(half.pitch, 5000)
+    same(player_interpolated(previous, current, 0).x, fx(2))
+    same(player_interpolated(previous, current, 65536).x, fx(3))
+}
+
 // Click-to-place used to test the wrong button number, so nothing ever
 // happened. This walks the same place/break path the mouse drives, with the
 // ray aimed straight along -z (yaw 0, pitch 0) at a block two cells ahead.

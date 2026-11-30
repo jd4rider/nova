@@ -181,3 +181,72 @@ $ ../../examples/nova-tool/target/nova/nova-tool test
 21 passed, 0 failed
 ```
 
+
+## Session 4 — movement was stepped every third frame
+
+### The jerk
+
+`main.nova` advanced the player with `if frames % 3 == 0 { player_tick(...) }`.
+At ~60 fps that is a 20 Hz simulation drawn as three identical frames, so the
+camera jumped 0.21 blocks at uneven intervals while the look stayed smooth.
+Frame spacing also swung with whatever the previous frame cost (`gui.sleep(14)`
+on top of the work), so the jump intervals were not even either.
+
+### The fix
+
+- `elapsed_ms = now_ms() - last_frame_ms` (clamped to 250 ms) feeds
+  `sim_accum`; whole `sim_step_ms()` (50 ms) steps run in a `while`, at most
+  five per frame so a long stall cannot fast-forward the player.
+- `player_interpolated(previous, current, alpha)` in
+  `libraries/nova-voxel/src/player.nova` lerps only the position; yaw and pitch
+  come from `current`, so mouse look has no added latency.
+- Paused or uncaptured frames reset `sim_accum` and the interpolation anchor.
+- A right click is consumed by the first step it lands in, so a slow frame
+  never places two blocks.
+- Streaming is spread out: at most one chunk generated and one chunk meshed per
+  step (was two generated and the whole ring meshed at once).
+- The loop sleeps `16 - spent_ms` instead of a flat 14 ms at the end.
+
+### Measurements
+
+```
+$ NOVACRAFT_AUTOWALK=600 NOVACRAFT_PRESET=1 NOVACRAFT_WORLD=/tmp/nc-flat.novacraft ./target/nova/novacraft
+novacraft: walk t=60  x=-12 y=51 z=-25 grounded=true water=false
+novacraft: walk t=120 x=-12 y=51 z=-38 grounded=true water=false
+novacraft: walk t=180 x=-12 y=51 z=-51 grounded=true water=false
+novacraft: walk t=240 x=-12 y=51 z=-64 grounded=true water=false
+novacraft: quit saved=true frames=600 ticks=295 seed=1059657057
+```
+
+295 ticks over 600 frames is 20 Hz on the wall clock, and 52 blocks in 240
+ticks is 4.3 blocks/s. `NOVA_GUI_TRACE` present timings:
+
+```
+at rest (Continue, no input):  frames=… min=15.0ms avg≈16.5ms  (≈60 fps)
+walking, streaming chunks:     frames=599 min=19.0ms avg=30.3ms max=987ms
+                               over25ms=21 over35ms=9
+```
+
+The 987 ms outlier is the first play-ready frame, which builds all 25 chunk
+meshes; the 21 slow frames are chunk generation, and since the camera
+interpolates they read as a brief slowdown rather than a positional jump.
+Present itself is 2.2–2.7 ms.
+
+### Interaction still exact
+
+```
+$ NOVACRAFT_AUTOCLICK="640,356" NOVACRAFT_AUTOHOLD=40 NOVACRAFT_AUTOPLACE=140 NOVACRAFT_FRAMES=220 …
+novacraft: broke -7,93,7 sand
+novacraft: placed -7,7
+placed_count=1
+```
+
+### Tests
+
+`interpolation_between_steps_keeps_the_look` checks the 0/50/100 % positions
+and that yaw and pitch stay on the newest step.
+
+```
+$ ../../examples/nova-tool/target/nova/nova-tool test
+22 passed, 0 failed
+```

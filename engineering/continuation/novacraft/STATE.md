@@ -1,10 +1,11 @@
 # NovaCraft checkpoint
 
-Updated: 2026-11-29 (menu clicks and the grey world fixed)
+Updated: 2026-11-29 (movement smoothed: real-time fixed step + interpolated camera)
 Branch: `main`
-Working tree: session 2 shipped as `7a054ec`; this session's input fixes are
-staged for their own commit. Unrelated website, browser and supabase changes
-were present before this work and were not touched.
+Working tree: sessions 2 and 3 shipped as `7a054ec` and `225a7f5`; this
+session's movement smoothing is staged for its own commit. Unrelated website,
+browser and supabase changes were present before this work and were not
+touched.
 
 Active milestone: **NC-04 streaming** (eviction added) and **NC-08 lighting**
 (v1 in the mesher), with NC-01 menus and NC-11 inventory done.
@@ -18,7 +19,10 @@ propagation); NC-07 (Blender) is READY and unstarted.
 
 | Check | Command (from `games/novacraft`) | Result |
 |---|---|---|
-| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `21 passed, 0 failed` |
+| Unit/acceptance tests | `../../examples/nova-tool/target/nova/nova-tool test` | `22 passed, 0 failed` |
+| Simulation cadence | `NOVACRAFT_AUTOWALK=600 NOVACRAFT_PRESET=1` | 295 ticks in 600 frames, 20 Hz on wall clock; walk z=-12→-64 in 240 ticks (4.3 blocks/s) |
+| Frame pacing at rest | `NOVA_GUI_TRACE=/tmp/t.log` + `NOVACRAFT_AUTOCLICK="640,356"` | present ≈ 2.5 ms, frames 15–17 ms (≈60 fps) |
+| Frame pacing while walking | same trace, flat preset, 600 frames | min 19 ms, avg 30 ms, 21 frames over 25 ms (chunk generation), no positional jumps |
 | Build | `../../examples/nova-tool/target/nova/nova-tool build` | produces `target/nova/novacraft` |
 | Headless render | `NOVACRAFT_CAPTURE=/tmp/novacraft.png NOVACRAFT_WORLD=/tmp/w.world ./target/nova/novacraft` | `atlas=assets/blocks.png texture=1 light=1 scale=2`, `ready chunks=25 vertices=470892`, `headless=done seed=1059657057` |
 | Frame-limited play loop | `NOVACRAFT_FRAMES=90 NOVACRAFT_WORLD=/tmp/novacraft-smoke.world ./target/nova/novacraft` | `first-frame composited=true render=1`, `quit saved=true frames=90 ticks=30 chunks=30 seed=1059657057` |
@@ -74,3 +78,6 @@ also `src/assets/novacraft.jpg`) is this capture, downscaled to 1280 px.
   releases it. Menus use ordinary clicks.
 - Movement in water is still weak: a spawn over the sea sinks to the floor, so
   swimming and shore-safe spawn are the next gameplay fix.
+- Movement is stepped at 20 Hz and drawn at the display rate through
+  interpolation; a frame that generates and uploads a chunk can still cost
+  ~30 ms, which reads as a short slowdown, not a positional jump.

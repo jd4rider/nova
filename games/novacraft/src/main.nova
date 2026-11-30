@@ -353,15 +353,17 @@ fn bench_nearby(world: GameWorld, p: Player) -> Bool {
 
 // ---------- streaming and meshing ----------
 
-fn mesh_sync(handle: Int, world: GameWorld, radius: Int, meshed: List<Int>) -> List<Int> {
+// `limit` caps how many chunks go to the GPU in one frame, so walking into new
+// terrain costs a little every frame instead of a visible stall.
+fn mesh_sync(handle: Int, world: GameWorld, radius: Int, meshed: List<Int>, limit: Int) -> List<Int> {
     var keys = meshed
     let pcx = vox_chunk_of(fx_floor_int(world.player.x))
     let pcz = vox_chunk_of(fx_floor_int(world.player.z))
     var updated = 0
     var cz = pcz - radius
-    while cz <= pcz + radius {
+    while cz <= pcz + radius && updated < limit {
         var cx = pcx - radius
-        while cx <= pcx + radius {
+        while cx <= pcx + radius && updated < limit {
             let key = vox_chunk_key(cx, cz)
             if world_has_chunk(world, cx, cz) && !list_has(keys, key) {
                 if upload_chunk(handle, world.store, cx, cz) >= 0 {
@@ -385,6 +387,18 @@ fn radians(degrees: Int) -> Int {
 
 fn now_ms() -> Int {
     return nova_gui_now_ms()
+}
+
+// Length of one simulation step in milliseconds. Motion is stepped on real
+// elapsed time so the game keeps 20 Hz no matter how fast the display runs.
+fn sim_step_ms() -> Int {
+    return 50
+}
+
+// Draws at most this many frames per second, which keeps frame intervals even
+// instead of sleeping a fixed amount on top of whatever the last frame cost.
+fn frame_budget_ms() -> Int {
+    return 16
 }
 
 fn fov_degrees(settings: Settings) -> Int {
@@ -1130,7 +1144,7 @@ fn draw_inventory(width: Int, height: Int, inv: Inventory, held: Stack, world: G
 fn main() {
     let capture = gui.env("NOVACRAFT_CAPTURE")
     let headless = capture.len() > 0
-    var version = "0.3.1"
+    var version = "0.3.2"
     var settings = settings_load()
     var world = empty_world()
     var player = world.player
@@ -1159,6 +1173,11 @@ fn main() {
     var message_until = 0
     var frames = 0
     var ticks = 0
+    // Time left over after whole simulation steps, plus the position at the
+    // previous step, both used to interpolate the render camera.
+    var sim_accum = 0
+    var sim_prev = player
+    var last_frame_ms = now_ms()
     var last_space_ms = -1000
     var save_ms = now_ms()
     var dirty = false
@@ -1354,6 +1373,8 @@ fn main() {
         let height = gui.height()
         let time = now_ms()
         let time_int = time
+        let elapsed_ms = clamp_int(time - last_frame_ms, 0, 250)
+        last_frame_ms = time
         var click_x = 0 - 1
         var click_y = 0 - 1
         var right_click = false
@@ -1863,9 +1884,15 @@ fn main() {
                 up: key_held(keys, 32),
                 down: ctrl_down,
             }
-            if frames % 3 == 0 {
+            sim_accum = clamp_int(sim_accum + elapsed_ms, 0, 200)
+            var stepped = 0
+            while sim_accum >= sim_step_ms() && stepped < 5 {
+                let previous = player
                 player = player_tick(world.store, player, input, fx_ratio(1, 20), fx(0 - 28))
+                sim_prev = previous
+                sim_accum = sim_accum - sim_step_ms()
                 ticks = ticks + 1
+                stepped = stepped + 1
                 world = world_tick_time(world, 1)
                 world = world_set_player(world, player)
 
@@ -1903,6 +1930,9 @@ fn main() {
                     mining_active = false
                 }
                 if right_click {
+                    // One placement per click, even when a slow frame ran
+                    // several simulation steps.
+                    right_click = false
                     let action = place_block(world, player, inventory, creative)
                     if !action.changed {
                         let hit2 = target_block(world.store, player)
@@ -1923,9 +1953,9 @@ fn main() {
                 }
 
                 let before = store_used(world.store)
-                world = stream_generate(world, settings.distance, 2)
+                world = stream_generate(world, settings.distance, 1)
                 if store_used(world.store) != before {
-                    meshed = mesh_sync(handle, world, settings.distance, meshed)
+                    meshed = mesh_sync(handle, world, settings.distance, meshed, 1)
                     verts = mesh_info(handle, 0)
                 }
 
@@ -1947,14 +1977,19 @@ fn main() {
                     meshed = mesh_prune(handle, world, meshed, settings.distance)
                     verts = mesh_info(handle, 0)
                 }
-                if auto_walk > 0 && frames % 60 == 0 {
+                if auto_walk > 0 && ticks % 60 == 0 {
                     println("novacraft: walk t=${ticks} x=${fx_floor_int(player.x)} y=${fx_floor_int(player.y)} z=${fx_floor_int(player.z)} grounded=${player.grounded} water=${player.in_water}")
                 }
-                if auto_walk > 0 && frames >= auto_walk && frames % 3 == 0 {
-                    println("novacraft: autowalk end x=${fx_floor_int(player.x)} z=${fx_floor_int(player.z)} chunks=${store_used(world.store)} meshed=${meshed.len()} ticks=${ticks}")
-                    running = false
-                }
             }
+            if auto_walk > 0 && frames >= auto_walk {
+                println("novacraft: autowalk end x=${fx_floor_int(player.x)} z=${fx_floor_int(player.z)} chunks=${store_used(world.store)} meshed=${meshed.len()} ticks=${ticks}")
+                running = false
+            }
+        } else {
+            // Paused or uncaptured: drop the backlog so resuming does not
+            // fast-forward, and keep the interpolation anchor current.
+            sim_accum = 0
+            sim_prev = player
         }
         if scroll_delta != 0 && screen == screen_play() {
             var slot = inventory.selected - scroll_delta / 10
@@ -2000,10 +2035,16 @@ fn main() {
         }
 
         // ---- render ----
+        // Between simulation steps the camera sits at the interpolated position,
+        // so the world advances on every frame instead of only on ticks.
+        var render_player = player
+        if sim_accum > 0 && sim_accum < sim_step_ms() {
+            render_player = player_interpolated(sim_prev, player, sim_accum * 65536 / sim_step_ms())
+        }
         var composited = false
         var frame_ok = 0
         if screen != screen_title() && screen != screen_create() && screen != screen_settings() && has_world {
-            let mvp = camera_mvp(player, settings, metal_w, metal_h)
+            let mvp = camera_mvp(render_player, settings, metal_w, metal_h)
             mesh_camera(handle, mvp)
             sky_rgb(world)
             frame_ok = metal_render_frame(handle, metal_w * scale, metal_h * scale)
@@ -2093,7 +2134,12 @@ fn main() {
         if frames == 1 {
             println("novacraft: first-frame composited=${composited} render=${frame_ok}")
         }
-        gui.sleep(14)
+        // Sleep only what is left of the frame budget, so frame intervals stay
+        // even instead of varying with how long the previous frame took.
+        let spent_ms = now_ms() - time
+        if spent_ms < frame_budget_ms() {
+            gui.sleep(frame_budget_ms() - spent_ms)
+        }
     }
 
     if has_world {

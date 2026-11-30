@@ -157,6 +157,22 @@ fn player_with_look(p: Player, yaw: Int, pitch: Int) -> Player {
     }
 }
 
+// Render-only: a position between the last two simulation steps, so a 20 Hz
+// simulation still draws smoothly at the display rate. Look angles come from
+// `current`, because the mouse is applied every frame, not every step.
+fn player_interpolated(previous: Player, current: Player, alpha: Int) -> Player {
+    if alpha <= 0 {
+        return player_with_position(current, previous.x, previous.y, previous.z)
+    }
+    if alpha >= 65536 {
+        return current
+    }
+    let x = previous.x + fx_mul(current.x - previous.x, alpha)
+    let y = previous.y + fx_mul(current.y - previous.y, alpha)
+    let z = previous.z + fx_mul(current.z - previous.z, alpha)
+    return player_with_position(current, x, y, z)
+}
+
 // ---------- collision ----------
 
 fn player_blocks_cell(store: Store, x: Int, y: Int, z: Int) -> Bool {
