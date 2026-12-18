@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   package:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,6 +26,29 @@ jobs:
           node-version: 22.23.4
           cache: npm
           cache-dependency-path: editor/package-lock.json
+
+      - name: Resolve package version from the checked-out source
+        id: candidate
+        shell: bash
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+        run: |
+          version="$(node -p "require('./editor/package.json').version")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]
+          ref="${REQUESTED_REF#refs/tags/}"
+          case "$ref" in
+            v[0-9]*) test "$ref" = "v$version" ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Rebuild the compiler from the checked-out source
+        working-directory: examples/nova-tool
+        run: ../../bootstrap/nova build
+
+      - name: Package and test the rebuilt compiler
+        env:
+          NOVA_VERSION: ${{ steps.candidate.outputs.version }}
+        run: bash scripts/package-macos-cli.sh "$NOVA_VERSION" examples/nova-tool/target/nova/nova-tool release-assets
 
       - name: Install Studio dependencies
         working-directory: editor
@@ -53,15 +76,11 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | grep "Sealed Resources version="
 
-      - name: Build CLI archive and source archive
+      - name: Collect Studio and source archives
+        env:
+          NOVA_VERSION: ${{ steps.candidate.outputs.version }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          mkdir -p "release-assets/nova-${version}-aarch64-apple-darwin"
-          cp bootstrap/nova "release-assets/nova-${version}-aarch64-apple-darwin/nova"
-          cp -R runtime "release-assets/nova-${version}-aarch64-apple-darwin/runtime"
-          cp README.md "release-assets/nova-${version}-aarch64-apple-darwin/README.md"
-          tar -C release-assets -czf "release-assets/nova-${version}-aarch64-apple-darwin.tar.gz" \
-            "nova-${version}-aarch64-apple-darwin"
+          version="$NOVA_VERSION"
           cp "editor/release/Nova-Studio-${version}-arm64.dmg" release-assets/
           cp "editor/release/Nova-Studio-${version}-arm64.zip" release-assets/
           cp "editor/release/Nova-Studio-${version}-x64-setup.exe" release-assets/
