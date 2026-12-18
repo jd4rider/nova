@@ -17,6 +17,8 @@ Nova is a **self-hosted native language toolchain**: source is lexed, parsed, ty
 
 ## Install
 
+**New: [self-hosted Apple Silicon CLI preview](https://github.com/jd4rider/nova/releases/tag/v0.3.0-preview.1).** This is a CLI-only prerelease; the Studio installers below are unchanged. [Verify and install the preview](INSTALL.md#self-hosted-apple-silicon-cli-preview).
+
 ### Homebrew: Studio + language together
 
 The macOS cask depends on the language formula, so one command installs both:
