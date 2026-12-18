@@ -2,6 +2,7 @@ import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
 import sitemap from '@astrojs/sitemap'
 import { readFileSync } from 'node:fs'
+import { pageviewIntegration } from './scripts/pageview-integration.mjs'
 
 const rawBase = process.env.BASE_PATH ?? '/'
 const base = rawBase === '/' ? '/' : `/${rawBase.replace(/^\/+|\/+$/g, '')}`
@@ -46,6 +47,7 @@ export default defineConfig({
         { label: 'Project', items: [{ slug: 'status' }, { slug: 'contributing' }, { slug: 'cookbook' }, { slug: 'website' }] }
       ]
     }),
-    sitemap()
+    sitemap(),
+    ...(site === 'https://jd4rider.github.io' && base === '/nova' ? [pageviewIntegration()] : [])
   ]
 })

@@ -1,0 +1,5 @@
+project_id = "nova-website"
+
+[functions.record-nova-pageview]
+# Anonymous page loads send the public site key; the handler verifies it.
+verify_jwt = false
