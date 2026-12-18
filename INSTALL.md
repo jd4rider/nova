@@ -2,6 +2,7 @@
 
 Nova currently ships **unsigned macOS arm64** and **unsigned Windows x64** preview installers, a macOS CLI archive and a VS Code extension. No Intel Mac, Linux desktop or signed/notarized package is published yet.
 
+- [Self-hosted Apple Silicon CLI preview](#self-hosted-apple-silicon-cli-preview)
 - [Homebrew: Studio + language](#homebrew-studio--language)
 - [macOS DMG](#macos-dmg)
 - [Windows EXE](#windows-exe)
@@ -9,6 +10,20 @@ Nova currently ships **unsigned macOS arm64** and **unsigned Windows x64** previ
 - [Install from source](#install-from-source)
 - [Verify a download](#verify-a-download)
 - [Uninstall](#uninstall)
+
+## Self-hosted Apple Silicon CLI preview
+
+[Nova v0.3.0-preview.1](https://github.com/jd4rider/nova/releases/tag/v0.3.0-preview.1) is the first downloadable preview built by Nova's own compiler without the Rust seed. It is CLI-only: Nova Studio, the existing release downloads, and the default Homebrew formula are unchanged. The archive was tested on macOS 15 (Apple Silicon). Native builds use Apple Clang from the Xcode Command Line Tools.
+
+Download the [CLI archive](https://github.com/jd4rider/nova/releases/download/v0.3.0-preview.1/nova-0.3.0-preview.1-aarch64-apple-darwin.tar.gz) and [SHA256SUMS](https://github.com/jd4rider/nova/releases/download/v0.3.0-preview.1/SHA256SUMS) into the same directory, then run:
+
+```sh
+shasum -a 256 -c SHA256SUMS
+tar -xzf nova-0.3.0-preview.1-aarch64-apple-darwin.tar.gz
+./nova-0.3.0-preview.1-aarch64-apple-darwin/nova --version
+```
+
+Keep the extracted `runtime/` directory beside the `nova` executable.
 
 ## Homebrew: Studio + language
 
