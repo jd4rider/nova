@@ -40,6 +40,7 @@ const required = [
   'docs/index.html',
   'blog/index.html',
   'blog/building-nova-in-rust/index.html',
+  'blog/nova-now-builds-itself/index.html',
   'website/index.html',
   'roadmap/index.html',
   'benchmarks/index.html',
