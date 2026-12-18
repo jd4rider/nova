@@ -46,9 +46,12 @@ jobs:
         run: ../../bootstrap/nova build
 
       - name: Package and test the rebuilt compiler
-        env:
-          NOVA_VERSION: ${{ steps.candidate.outputs.version }}
-        run: bash scripts/package-macos-cli.sh "$NOVA_VERSION" examples/nova-tool/target/nova/nova-tool release-assets
+        shell: bash
+        run: |
+          compiler='examples/nova-tool/target/nova/nova-tool'
+          version="$("$compiler" --version)"
+          [[ "$version" == nova\ * ]]
+          bash scripts/package-macos-cli.sh "${version#nova }" "$compiler" release-assets
 
       - name: Install Studio dependencies
         working-directory: editor

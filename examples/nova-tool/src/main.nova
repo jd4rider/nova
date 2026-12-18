@@ -1263,8 +1263,12 @@ fn nt_clean_command() -> Int {
     return 0
 }
 
+fn nt_cli_version() -> String {
+    return "0.3.0-preview.1"
+}
+
 fn nt_doctor_command() -> Int {
-    println("Nova 0.2.0")
+    println("Nova " + nt_cli_version())
     println("Executable: nova-tool")
     println("Runtime ABI: 1")
     let clang = gui.run("clang --version", gui.cwd()).trim()
@@ -1497,7 +1501,7 @@ fn nt_repl_command() -> Int {
 fn main() {
     let argc = gui.args_count()
     if argc >= 2 && (gui.arg(1) == "--version" || gui.arg(1) == "-V") {
-        println("nova 0.2.0")
+        println("nova " + nt_cli_version())
         return
     }
     if argc >= 2 && gui.arg(1) == "lsp" {

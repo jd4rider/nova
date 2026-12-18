@@ -1,0 +1,116 @@
+name: Apple Silicon CLI preview
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/nova-cli-preview.yml
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nova-cli-preview.yml
+
+permissions:
+  contents: read
+
+env:
+  PREVIEW_VERSION: 0.3.0-preview.1
+  ARCHIVE: nova-0.3.0-preview.1-aarch64-apple-darwin.tar.gz
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and package the native compiler
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          (cd examples/nova-tool && ../../bootstrap/nova build)
+          bash scripts/package-macos-cli.sh "$PREVIEW_VERSION" \
+            examples/nova-tool/target/nova/nova-tool preview-assets
+          (cd preview-assets && shasum -a 256 "$ARCHIVE" > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nova-apple-silicon-preview
+          path: preview-assets/
+          if-no-files-found: error
+
+  fresh-mac:
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nova-apple-silicon-preview
+      - name: Verify and run the downloaded archive without a checkout
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(cat SHA256SUMS)" = "$(shasum -a 256 "$ARCHIVE")"
+          temp="$(mktemp -d)"
+          trap 'rm -rf -- "$temp"' EXIT
+          mkdir "$temp/work" "$temp/home" "$temp/tmp"
+          tar -xzf "$ARCHIVE" -C "$temp"
+          nova="$temp/${ARCHIVE%.tar.gz}/nova"
+          clean=(/usr/bin/env -i "HOME=$temp/home" "TMPDIR=$temp/tmp" PATH=/usr/bin:/bin:/usr/sbin:/sbin)
+          cd "$temp/work"
+          test "$("${clean[@]}" "$nova" --version)" = "nova $PREVIEW_VERSION"
+          cat > hello.nova <<'NOVA'
+          import std.io { println }
+          fn main() {
+              println("Hello from Nova")
+          }
+          NOVA
+          "${clean[@]}" "$nova" build hello.nova "$temp/work/hello"
+          test "$("${clean[@]}" ./hello)" = 'Hello from Nova'
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jd4rider/nova'
+    needs: fresh-mac
+    runs-on: ubuntu-latest
+    concurrency:
+      group: nova-cli-preview-0.3.0-preview.1
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nova-apple-silicon-preview
+      - name: Publish the verified archive as a GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="v$PREVIEW_VERSION"
+          test "$tag" = v0.3.0-preview.1
+          test "$(cat SHA256SUMS)" = "$(shasum -a 256 "$ARCHIVE")"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag already exists; refusing to replace an existing release." >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code --refs "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag"; then
+            echo "$tag already exists; refusing to reuse an existing tag." >&2
+            exit 1
+          else
+            test "$?" = 2
+          fi
+          cat > "${RUNNER_TEMP}/nova-preview-notes" <<'EOF'
+          First Apple Silicon preview of the self-hosted Nova CLI. This is a CLI-only prerelease, not a new Nova Studio release. It requires macOS on Apple Silicon and the Xcode Command Line Tools (Clang) for native builds.
+
+          Built by the Nova bootstrap, then tested using the exact downloadable archive on a fresh Apple Silicon runner. The Rust seed is not used in this build. Download the archive and `SHA256SUMS`, put them together, and run `shasum -a 256 -c SHA256SUMS` before extracting. Keep the `runtime/` directory beside `nova`.
+
+          EOF
+          printf 'Source commit: `%s`\n\nBuild and verification: %s/%s/actions/runs/%s\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "${RUNNER_TEMP}/nova-preview-notes"
+          gh release create "$tag" "$ARCHIVE" SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --prerelease --latest=false \
+            --title "Nova $PREVIEW_VERSION (Apple Silicon CLI)" --notes-file "${RUNNER_TEMP}/nova-preview-notes"
+          mkdir "${RUNNER_TEMP}/nova-release-download"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$ARCHIVE" --pattern SHA256SUMS --dir "${RUNNER_TEMP}/nova-release-download"
+          cmp "$ARCHIVE" "${RUNNER_TEMP}/nova-release-download/$ARCHIVE"
+          cmp SHA256SUMS "${RUNNER_TEMP}/nova-release-download/SHA256SUMS"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false

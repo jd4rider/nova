@@ -14,7 +14,10 @@ jobs:
       - name: Smoke-test a fresh macOS CLI archive
         shell: bash
         run: |
-          version="$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]+)".*$/\1/p' editor/package.json)"
+          compiler='examples/nova-tool/target/nova/nova-tool'
+          version="$("$compiler" --version)"
+          [[ "$version" == nova\ * ]]
+          version="${version#nova }"
           bash scripts/package-macos-cli.sh "$version" examples/nova-tool/target/nova/nova-tool "$RUNNER_TEMP/nova-cli"
 
       - name: Compiler suites
