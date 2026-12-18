@@ -1,0 +1,39 @@
+---
+import SiteLayout from '../../layouts/SiteLayout.astro'
+import { href } from '../../lib/url'
+
+const evidence = 'https://github.com/jd4rider/nova/blob/7cd405b346bd62ce502c24a04da512fa7bf2a112/engineering/continuation/'
+const steps = `Nova-built bootstrap → compiler 1
+Compiler 1          → compiler 2
+Compiler 2          → compiler 3`
+---
+<SiteLayout
+  title="Nova now builds itself. Here’s how we checked."
+  path="blog/nova-now-builds-itself"
+  description="Nova’s compiler builds itself on Apple Silicon. Here is what matched across three compiler generations, what Rust removal means, and what still needs a release test."
+>
+  <article class="prose blog-post">
+    <header class="page-hero">
+      <span class="eyebrow"><span class="status-dot"></span> Compiler notes · December 2026</span>
+      <h1>Nova now builds itself.</h1>
+      <p class="lede">The best part wasn’t getting one build to work. It was getting the next compiler to build itself and watching its output come out the same.</p>
+    </header>
+
+    <section class="wrap">
+      <div class="section">
+        <h2>What actually ran</h2>
+        <p>On Apple Silicon, we started with the checked-in compiler, which was itself built by Nova. It built the compiler from the Nova source tree. The compiler it produced then took over and built the next one.</p>
+        <pre><code>{steps}</code></pre>
+        <p>The <a href={evidence + 'PARITY.md'}>compiler parity log</a> records that all three generations compiled and ran the native sample, passed the language-server test, and emitted byte-identical LLVM IR. Their final executable files were not byte-identical: the log records a small difference in linker metadata. So the claim is precise: the compiler’s generated IR matched, not every byte in the linked executable.</p>
+
+        <h2>What “without Rust” means here</h2>
+        <p>The <a href={evidence + 'sessions/2026-11-26.md'}>Rust-removal log</a> records a clean-directory rebuild after the Cargo workspace and Rust sources were removed. The current bootstrap and compiler don’t need Cargo or <code>rustc</code> for that build. Nova still uses Clang to link native programs and a small C and Objective-C runtime for platform work. The browser playground is also separate: it uses checked-in WebAssembly, not a new Nova-built Wasm backend.</p>
+        <p>That’s enough to call the native compiler self-hosted on the tested path. It isn’t a claim that every feature or platform is ready.</p>
+
+        <h2>The next milestone is an install someone else can repeat</h2>
+        <p>The source tree is ahead of the public preview. The next check is straightforward: take an installer built from a pinned post-removal commit, install it on a clean Apple Silicon Mac, and compile and run a small Nova project with no Rust tools installed. Then we can point the docs and Homebrew at the same verified build.</p>
+        <p>Want to try the current source path? Start with the <a href={href('getting-started/installation/')}>installation guide</a>. For the bigger picture, the <a href={href('blog/building-nova-in-rust/')}>original migration note</a> explains how the compiler and language server got here.</p>
+      </div>
+    </section>
+  </article>
+</SiteLayout>
