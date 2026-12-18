@@ -78,7 +78,7 @@ import { projects } from '../data/projects'
 
     const offsetOf = (slide: HTMLElement) => slide.offsetLeft - track.offsetLeft
 
-    function paint() {
+    const paint = () => {
       dots.forEach((dot, i) => dot.setAttribute('aria-selected', i === index ? 'true' : 'false'))
       slides.forEach((slide, i) => slide.toggleAttribute('data-active', i === index))
       prev.disabled = index === 0
@@ -89,13 +89,13 @@ import { projects } from '../data/projects'
       }
     }
 
-    function go(target: number, smooth = true) {
+    const go = (target: number, smooth = true) => {
       index = Math.max(0, Math.min(slides.length - 1, target))
       track.scrollTo({ left: offsetOf(slides[index]), behavior: smooth ? 'smooth' : 'auto' })
       paint()
     }
 
-    function nearest() {
+    const nearest = () => {
       const left = track.scrollLeft
       let best = 0
       let bestGap = Infinity
