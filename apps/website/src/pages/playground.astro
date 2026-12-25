@@ -3,18 +3,18 @@ import SiteLayout from '../layouts/SiteLayout.astro'
 import { href } from '../lib/url'
 import { playgroundExamples } from '../data/playground'
 ---
-<SiteLayout title="Playground" path="playground" description="Write Nova in the browser with the WebAssembly checker and formatter.">
+<SiteLayout title="Playground" path="playground" description="Check and format Nova source in a browser using a frozen WebAssembly checker snapshot. No native program execution or installation required.">
   <section class="page-hero playground-hero">
     <div class="wrap">
-      <span class="eyebrow"><span class="status-dot"></span> WebAssembly front end · no server</span>
+      <span class="eyebrow"><span class="status-dot"></span> WebAssembly checker snapshot · check and format</span>
       <h1>Write Nova.<br /><span style="color: var(--yellow)">Check it instantly.</span></h1>
-      <p>The playground runs the same lexer, parser, type checker and formatter as the native toolchain. Edit an example, press <kbd>Ctrl</kbd> + <kbd>Enter</kbd>, and explore real diagnostics.</p>
+      <p>Check and format Nova examples in your browser using bundled WebAssembly modules. The checker is a snapshot from the former compiler and may lag the current native toolchain. Edit an example, press <kbd>Ctrl</kbd> + <kbd>Enter</kbd>, and explore real diagnostics.</p>
       <div class="hero-actions" style="margin-top: 26px;">
         <button class="button primary" id="playground-run" type="button" disabled>Check code <span aria-hidden="true">⌘↵</span></button>
         <button class="button" id="playground-format" type="button" disabled>Format</button>
-        <a class="button" href={href('install')}>Install the compiler</a>
+        <a class="button" href={href('install/#cli-preview')}>Try the native CLI</a>
       </div>
-      <div class="playground-badge"><span>Checked and formatted in WebAssembly. Runs in your tab.</span></div>
+      <div class="playground-badge"><span>Source is checked and formatted locally in your tab. Native execution is not included.</span></div>
     </div>
   </section>
 
@@ -77,8 +77,8 @@ import { playgroundExamples } from '../data/playground'
       <div class="playground-notes">
         <article class="card">
           <div class="kicker">What is real</div>
-          <h3>One front end, two targets.</h3>
-          <p>The WASM build links the same <code>nova-lexer</code>, <code>nova-parser</code> and <code>nova-sema</code> crates used by the CLI and language server. Diagnostics, formatting and source positions are not mocked.</p>
+          <h3>A real checker, frozen in time.</h3>
+          <p>The checker uses a checked-in WebAssembly build of the former Rust front end. Diagnostics and source positions are real; formatting uses the bundled formatter. For current compiler behavior, use the native CLI. An <a href={href('install/#cli-preview')}>Apple Silicon CLI preview</a> is available.</p>
           <div class="meta">No network request contains your source</div>
         </article>
         <article class="card">
@@ -90,7 +90,7 @@ import { playgroundExamples } from '../data/playground'
         <article class="card">
           <div class="kicker">What comes next</div>
           <h3>Language depth is tracked.</h3>
-          <p>Dynamic traits, generic structs/methods, user modules, HTTPS and a package ecosystem are not implemented yet. The <a href={href('status/')}>status page</a> and <a href={href('roadmap')}>roadmap</a> keep those gaps visible.</p>
+          <p>The frozen checker does not track every native language change. The <a href={href('status/')}>feature status</a> and <a href={href('roadmap/')}>roadmap</a> distinguish implemented native behavior from experimental and planned work. Read the <a href={href('toolchain/playground/')}>playground guide</a> for the snapshot’s exact scope.</p>
           <div class="meta">No placeholder libraries or fake runners</div>
         </article>
       </div>

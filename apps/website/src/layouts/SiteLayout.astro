@@ -7,13 +7,16 @@ interface Props {
   title?: string
   description?: string
   path?: string
+  ogType?: 'website' | 'article'
 }
-const { title, description = siteDescription, path } = Astro.props
-const pageTitle = title ? `${title} — ${siteName}` : `${siteName} — a native language and IDE`
+const { title, description = siteDescription, path, ogType = 'website' } = Astro.props
+const pageTitle = title ? `${title} — ${siteName}` : `${siteName} — self-hosted native programming language`
 const canonicalPath = path ?? Astro.url.pathname
 const canonicalRoute = canonicalPath.replace(import.meta.env.BASE_URL, '').replace(/\/+$/, '')
 const canonical = new URL(href(canonicalRoute ? `${canonicalRoute}/` : ''), Astro.site)
-const ogImage = new URL(href('og.svg'), Astro.site)
+const ogImage = new URL(href('og.png'), Astro.site)
+const ogAlt = 'Nova — a statically typed, native-compiled language with a self-hosted Apple Silicon CLI preview and a real Hello from Nova source example.'
+const websiteSchema = JSON.stringify({ '@context': 'https://schema.org', '@type': 'WebSite', name: siteName, url: canonical.toString(), description })
 const current = Astro.url.pathname
 const nav = [
   ['Language', 'language'],
@@ -37,16 +40,23 @@ const isCurrent = (target: string) => current === href(target) || (target !== ''
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
     <meta name="theme-color" content="#1d2021" />
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:site_name" content={siteName} />
     <meta property="og:title" content={pageTitle} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
     <meta property="og:image" content={ogImage} />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={ogAlt} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={pageTitle} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={ogAlt} />
+    {canonicalRoute === '' && <script type="application/ld+json" set:html={websiteSchema} is:inline />}
     <link rel="icon" href={href('favicon.svg')} type="image/svg+xml" />
     <link rel="sitemap" href={href('sitemap-index.xml')} />
     <meta name="generator" content={Astro.generator} />
@@ -96,7 +106,7 @@ const isCurrent = (target: string) => current === href(target) || (target !== ''
         <div class="footer-grid">
           <div>
             <a class="brand" href={href('')}><span class="brand-mark" aria-hidden="true">N</span><span>Nova</span></a>
-            <p style="max-width: 300px; margin: 12px 0 0;">A native-compiled language and a keyboard-first desktop IDE. Early vertical slice; status is documented, not implied.</p>
+            <p style="max-width: 300px; margin: 12px 0 0;">A statically typed, native-compiled language. The self-hosted compiler is available as an Apple Silicon CLI preview; the wider toolchain is still growing.</p>
           </div>
           <div>
             <h3>Product</h3>

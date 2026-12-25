@@ -1,6 +1,7 @@
 ---
 import SiteLayout from '../../layouts/SiteLayout.astro'
 import { href } from '../../lib/url'
+import { cliPreview } from '../../data/site'
 
 const evidence = 'https://github.com/jd4rider/nova/blob/7cd405b346bd62ce502c24a04da512fa7bf2a112/engineering/continuation/'
 const steps = `Nova-built bootstrap → compiler 1
@@ -10,7 +11,8 @@ Compiler 2          → compiler 3`
 <SiteLayout
   title="Nova now builds itself. Here’s how we checked."
   path="blog/nova-now-builds-itself"
-  description="Nova’s compiler builds itself on Apple Silicon. Here is what matched across three compiler generations, what Rust removal means, and what still needs a release test."
+  description="Nova’s compiler builds itself on Apple Silicon. See what matched across three compiler generations and how the first self-hosted CLI archive was verified."
+  ogType="article"
 >
   <article class="prose blog-post">
     <header class="page-hero">
@@ -27,12 +29,18 @@ Compiler 2          → compiler 3`
         <p>The <a href={evidence + 'PARITY.md'}>compiler parity log</a> records that all three generations compiled and ran the native sample, passed the language-server test, and emitted byte-identical LLVM IR. Their final executable files were not byte-identical: the log records a small difference in linker metadata. So the claim is precise: the compiler’s generated IR matched, not every byte in the linked executable.</p>
 
         <h2>What “without Rust” means here</h2>
-        <p>The <a href={evidence + 'sessions/2026-11-26.md'}>Rust-removal log</a> records a clean-directory rebuild after the Cargo workspace and Rust sources were removed. The current bootstrap and compiler don’t need Cargo or <code>rustc</code> for that build. Nova still uses Clang to link native programs and a small C and Objective-C runtime for platform work. The browser playground is also separate: it uses checked-in WebAssembly, not a new Nova-built Wasm backend.</p>
+        <p>The <a href={evidence + 'sessions/2026-11-26.md'}>Rust-removal log</a> records a clean-directory rebuild after the Cargo workspace and Rust sources were removed. The current bootstrap and compiler don’t need Cargo or <code>rustc</code> for that build. Nova still uses Clang to link native programs and a small C and Objective-C runtime for platform work. The browser playground is also separate: its checked-in WebAssembly checker comes from the former Rust front end and may lag the native compiler. Its bundled formatter and checker do not execute native programs.</p>
         <p>That’s enough to call the native compiler self-hosted on the tested path. It isn’t a claim that every feature or platform is ready.</p>
 
-        <h2>The next milestone is an install someone else can repeat</h2>
-        <p>The source tree is ahead of the public preview. The next check is straightforward: take an installer built from a pinned post-removal commit, install it on a clean Apple Silicon Mac, and compile and run a small Nova project with no Rust tools installed. Then we can point the docs and Homebrew at the same verified build.</p>
-        <p>Want to try the current source path? Start with the <a href={href('getting-started/installation/')}>installation guide</a>. For the bigger picture, the <a href={href('blog/building-nova-in-rust/')}>original migration note</a> explains how the compiler and language server got here.</p>
+        <h2>December 18: a verified CLI archive is available</h2>
+        <p>The first CLI-only prerelease, <a href={cliPreview.release} rel="noreferrer">{cliPreview.version}</a>, was built from <a href={cliPreview.source} rel="noreferrer">a pinned post-removal commit</a> using the Nova-built bootstrap. The build workflow checked the archive's SHA-256, extracted it on a fresh Apple Silicon macOS 15 runner with no source checkout, verified the compiler version, then used it to build and run a small program that prints <code>Hello from Nova</code>. The published download was compared with the tested archive before the release went public.</p>
+        <p>See the <a href={cliPreview.verification} rel="noreferrer">recorded build and verification</a>. This verified path still needs the native platform toolchain. It doesn't establish broader platform support, a completely Rust-free browser playground, or a new Studio release.</p>
+        <p>The opt-in Homebrew formula uses the separate <code>nova-preview</code> command. The older default <code>nova</code> and Studio packages remain unchanged.</p>
+        <div class="cta" style="margin-top: 25px;">
+          <div><div class="kicker">Try the verified path</div><h2 style="margin: 0; font-size: 24px;">Compile your first native program.</h2><p>Use the preview formula or verify the direct archive, then follow the exact smoke-test example.</p></div>
+          <a class="button primary" href={href('install/#cli-preview')}>Get the CLI preview →</a>
+        </div>
+        <p>For the bigger picture, the <a href={href('blog/building-nova-in-rust/')}>original migration note</a> explains how the compiler and language server got here. The <a href={href('getting-started/installation/#self-hosted-cli-preview')}>installation guide</a> has the current command and checksum steps.</p>
       </div>
     </section>
   </article>

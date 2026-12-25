@@ -8,6 +8,8 @@ const rawBase = process.env.BASE_PATH ?? '/'
 const base = rawBase === '/' ? '/' : `/${rawBase.replace(/^\/+|\/+$/g, '')}`
 const site = process.env.SITE_URL ?? 'http://localhost:4321'
 const github = process.env.PUBLIC_GITHUB_URL ?? 'https://github.com/jd4rider/nova'
+const shareImage = new URL(`${base === '/' ? '' : base}/og.png`, site).href
+const shareAlt = 'Nova — a statically typed, native-compiled language with a self-hosted Apple Silicon CLI preview and a real Hello from Nova source example.'
 const novaGrammar = JSON.parse(
   readFileSync(new URL('../../grammar/nova.tmLanguage.json', import.meta.url), 'utf8')
 )
@@ -27,7 +29,16 @@ export default defineConfig({
     starlight({
       title: 'Nova',
       description:
-        'A native-compiled language with readable syntax, explicit semantics and a professional desktop IDE.',
+        'A statically typed, native-compiled language with a verified self-hosted Apple Silicon CLI preview.',
+      head: [
+        { tag: 'meta', attrs: { property: 'og:image', content: shareImage } },
+        { tag: 'meta', attrs: { property: 'og:image:type', content: 'image/png' } },
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: shareAlt } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: shareImage } },
+        { tag: 'meta', attrs: { name: 'twitter:image:alt', content: shareAlt } }
+      ],
       favicon: '/favicon.svg',
       disable404Route: true,
       customCss: ['./src/styles/starlight.css'],

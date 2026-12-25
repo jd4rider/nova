@@ -3,6 +3,8 @@ title: Hello, world
 description: Compile and run a complete Nova program.
 ---
 
+If you installed the separate self-hosted CLI preview, start with the [exact archive smoke test](../installation/#the-exact-first-program). Homebrew exposes that release as `nova-preview`; the older default `nova` command is unchanged. The project examples below use the standard `nova` command.
+
 This complete program is compiled in the website's snippet check on every CI run.
 
 ```nova check title="src/main.nova"

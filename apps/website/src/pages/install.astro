@@ -1,7 +1,7 @@
 ---
 import SiteLayout from '../layouts/SiteLayout.astro'
 import { href } from '../lib/url'
-import { links } from '../data/site'
+import { cliPreview, links } from '../data/site'
 
 const release = 'v0.2.0'
 const dmg = `https://github.com/jd4rider/nova/releases/download/${release}/Nova-Studio-0.2.0-arm64.dmg`
@@ -10,41 +10,79 @@ const cli = `https://github.com/jd4rider/nova/releases/download/${release}/nova-
 const vsix = `https://github.com/jd4rider/nova/releases/download/${release}/nova-language-0.2.0.vsix`
 const sums = `https://github.com/jd4rider/nova/releases/download/${release}/SHA256SUMS`
 ---
-<SiteLayout title="Install" path="install" description="Install Nova Studio and the Nova language with Homebrew, macOS DMG, Windows EXE, VS Code extension or from source.">
+<SiteLayout title="Install Nova CLI and Studio" path="install" description="Download the verified Apple Silicon self-hosted Nova CLI v0.3.0-preview.1, use Homebrew, verify the archive checksum, or find the separate older Nova Studio installers.">
   <section class="page-hero">
     <div class="wrap">
-      <span class="eyebrow"><span class="status-dot"></span> v0.2.0 preview · unsigned installers</span>
-      <h1>Install Nova.</h1>
-      <p>Get the native-compiled Nova language and Nova Studio together with one Homebrew command, use a direct installer, install the VS Code extension, or build the whole toolchain from source.</p>
+      <span class="eyebrow"><span class="status-dot"></span> Apple Silicon CLI preview · {cliPreview.version}</span>
+      <h1>Choose your Nova toolchain.</h1>
+      <p>The verified self-hosted CLI is a separate prerelease for Apple Silicon. Start there if you want the new native compiler; the default Homebrew formula and older Studio installers remain separate.</p>
       <div class="hero-actions" style="margin-top: 26px;">
-        <a class="button primary" href="#homebrew">Install with Homebrew</a>
-        <a class="button" href="#vscode">VS Code extension</a>
-        <a class="button" href={href('getting-started/installation/')}>Read the detailed guide</a>
+        <a class="button primary" href="#cli-preview">Get the self-hosted CLI preview ↓</a>
+        <a class="button" href="#homebrew">Studio and older installs ↓</a>
+        <a class="button ghost" href={href('playground/')}>Try in your browser →</a>
       </div>
     </div>
   </section>
 
-  <section class="section" id="cli-preview" style="padding-top: 18px;">
+  <section class="section" id="cli-preview" style="padding-top: 24px;">
     <div class="wrap">
-      <article class="card">
-        <div class="kicker">Apple Silicon · v0.3.0-preview.1</div>
-        <h2>Try the self-hosted Nova CLI.</h2>
-        <p>Built by Nova without the Rust seed, and tested from the exact archive on macOS 15. This prerelease is CLI-only; Nova Studio and the older installers haven’t changed. Native builds require Apple Clang from the Xcode Command Line Tools.</p>
-        <div class="hero-actions">
-          <a class="button primary" href="https://github.com/jd4rider/nova/releases/download/v0.3.0-preview.1/nova-0.3.0-preview.1-aarch64-apple-darwin.tar.gz" rel="noreferrer">Download CLI archive</a>
-          <a class="button" href="https://github.com/jd4rider/nova/releases/download/v0.3.0-preview.1/SHA256SUMS" rel="noreferrer">SHA-256 checksum</a>
+      <div class="preview-banner">
+        <div>
+          <div class="kicker"><span class="status-dot"></span> Verified CLI-only prerelease</div>
+          <h2>Try the self-hosted Nova CLI.</h2>
+          <p class="section-intro">Built by Nova without the Rust seed. The exact downloadable archive was checked, extracted and used to compile and run a Hello World program on a fresh macOS 15 Apple Silicon runner. This is not a new Nova Studio release.</p>
         </div>
-        <p>Verify the archive with <code>shasum -a 256 -c SHA256SUMS</code>, then extract it and keep <code>runtime/</code> beside <code>nova</code>.</p>
+        <div class="preview-version"><strong>{cliPreview.version}</strong><span>Apple Silicon · macOS 15 tested</span><a href={cliPreview.verification} rel="noreferrer">Build and verification ↗</a></div>
+      </div>
+      <div class="grid-2 preview-install-grid">
+        <article class="card preview-install-card prose" style="max-width: none;">
+          <div class="kicker">Option 1 · Homebrew</div>
+          <h3>Install the separate preview command.</h3>
+          <p>The opt-in formula targets Apple Silicon and macOS Sequoia (15) or newer. It installs the <code>nova-preview</code> command without replacing your default <code>nova</code> binary or Studio.</p>
+          <pre><code>brew install jd4rider/tap/nova-preview
+nova-preview --version</code></pre>
+          <p>Native builds require Apple Clang from the Xcode Command Line Tools. If it is missing, install it with <code>xcode-select --install</code>.</p>
+          <a class="button ghost" href={cliPreview.formula} rel="noreferrer">View the preview formula ↗</a>
+        </article>
+        <article class="card preview-install-card prose" style="max-width: none;">
+          <div class="kicker">Option 2 · Direct download</div>
+          <h3>Verify the archive before extracting.</h3>
+          <div class="hero-actions">
+            <a class="button primary" href={cliPreview.archive} rel="noreferrer">Download CLI archive ↓</a>
+            <a class="button" href={cliPreview.checksums} rel="noreferrer">SHA-256 checksum ↓</a>
+          </div>
+          <p>Save both files to the same folder, then run:</p>
+          <pre><code>shasum -a 256 -c SHA256SUMS
+tar -xzf nova-0.3.0-preview.1-aarch64-apple-darwin.tar.gz
+cd nova-0.3.0-preview.1-aarch64-apple-darwin
+./nova --version</code></pre>
+          <p>Keep <code>runtime/</code> beside <code>nova</code>. The archive does not contain Studio. The published SHA-256 checksum checks integrity, not developer signing.</p>
+        </article>
+      </div>
+      <article class="card preview-smoke prose" style="max-width: none;">
+        <div>
+          <div class="kicker">A verified first run</div>
+          <h3>Compile the same small program used in CI.</h3>
+          <p>Save the source as <code>hello.nova</code>. The archive and Homebrew formula both use this build-and-run example. If using the extracted archive, replace <code>nova-preview</code> below with <code>./nova</code>.</p>
+          <a class="button" href={href('getting-started/installation/#self-hosted-cli-preview')}>Detailed preview instructions →</a>
+        </div>
+        <div>
+          <pre><code>{cliPreview.hello}</code></pre>
+          <pre><code>nova-preview build hello.nova hello
+./hello
+# Hello from Nova</code></pre>
+        </div>
       </article>
+      <p class="notice" style="margin-top: 20px;"><strong>Scope:</strong> the exact archive's build/run was verified on Apple Silicon macOS 15. No Windows, Linux or Intel Mac CLI installer is published for this prerelease. The bundled runtime and host Clang are still part of native compilation. <a href={cliPreview.release} rel="noreferrer">Release notes ↗</a></p>
     </div>
   </section>
 
   <section class="section" id="homebrew" style="padding-top: 18px;">
     <div class="wrap grid-2" style="align-items: start;">
       <div class="prose" style="max-width: none;">
-        <div class="kicker">Recommended · macOS arm64</div>
+        <div class="kicker">Older default Homebrew channel · macOS arm64</div>
         <h2>Studio and language, together.</h2>
-        <p>The public Homebrew tap installs both the <code>nova</code> compiler/CLI and Nova Studio. The Studio cask declares the language formula as a dependency, so one command gets both.</p>
+        <p>The existing default Homebrew tap installs the older <code>nova</code> compiler/CLI and Nova Studio (both pinned to 0.1.0). The Studio cask declares the older language formula as a dependency. Use the separate <a href="#cli-preview">preview formula</a> above for the self-hosted CLI.</p>
         <pre><code>brew install --cask jd4rider/tap/nova-studio
 nova --version
 open -a "Nova Studio"</code></pre>
@@ -59,14 +97,14 @@ open -a "Nova Studio"</code></pre>
         <div class="kicker">What the cask installs</div>
         <table class="status-table">
           <tbody>
-            <tr><td>Nova language</td><td><code>nova</code> CLI + compiler from the tap</td></tr>
-            <tr><td>Nova Studio</td><td><code>/Applications/Nova Studio.app</code></td></tr>
+            <tr><td>Nova language</td><td><code>nova</code> 0.1.0 CLI + compiler from the tap</td></tr>
+            <tr><td>Nova Studio</td><td>0.1.0 · <code>/Applications/Nova Studio.app</code></td></tr>
             <tr><td>Architecture</td><td>macOS arm64</td></tr>
             <tr><td>Signing</td><td><span class="badge planned">unsigned</span></td></tr>
             <tr><td>Updates</td><td>Manual <code>brew upgrade</code> / new DMG</td></tr>
           </tbody>
         </table>
-        <p class="section-intro" style="font-size: 13px; margin-top: 16px;">The cask does not bypass Gatekeeper. If macOS blocks first launch, right-click → Open, or clear quarantine for the app only.</p>
+        <p class="section-intro" style="font-size: 13px; margin-top: 16px;">The older apps are unsigned and not notarized. Review the source and checksums before choosing to launch an unsigned build.</p>
       </aside>
     </div>
   </section>
@@ -75,9 +113,9 @@ open -a "Nova Studio"</code></pre>
     <div class="wrap">
       <div class="section-head">
         <div>
-          <div class="kicker">Direct installers</div>
+          <div class="kicker">Older v0.2.0 direct installers</div>
           <h2>DMG and NSIS EXE.</h2>
-          <p class="section-intro">These are real artifacts built from the tagged source by electron-builder. They are preview-quality and unsigned.</p>
+          <p class="section-intro">These are the existing v0.2.0 assets, not the self-hosted CLI prerelease described above. They are preview-quality and unsigned.</p>
         </div>
         <a class="button" href={sums} rel="noreferrer">SHA-256 checksums ↗</a>
       </div>
@@ -98,7 +136,7 @@ open -a "Nova Studio"</code></pre>
         </article>
         <article class="card">
           <div class="card-icon" aria-hidden="true">fn</div>
-          <h3>macOS CLI archive</h3>
+          <h3>Older macOS CLI archive</h3>
           <p>Standalone <code>nova</code> 0.2.0 binary for Apple silicon, with a README and no installer. Verify with the release checksums.</p>
           <a class="button" href={cli} rel="noreferrer">Download CLI ↓</a>
           <div class="meta">macOS arm64 · 852 KB</div>
@@ -144,8 +182,8 @@ nova --version</code></pre>
     <div class="wrap grid-2" style="align-items: start;">
       <div class="prose" style="max-width: none;">
         <div class="kicker">Build from source</div>
-        <h2>No binaries required.</h2>
-        <p>You need the checked-in Nova bootstrap and Clang. Node 20+ is only needed for Studio or the website.</p>
+        <h2>Rebuild from the Nova bootstrap.</h2>
+        <p>You need the checked-in Nova-built bootstrap binary and Clang. The verified native rebuild path is macOS arm64. Node is only needed for Studio or the website.</p>
         <pre><code>git clone https://github.com/jd4rider/nova.git
 cd nova
 (cd examples/nova-tool && ../../bootstrap/nova build)
@@ -167,12 +205,12 @@ NOVA_BIN="$PWD/../bootstrap/nova" npm run dev</code></pre>
           <tbody>
             <tr><td>macOS arm64</td><td>DMG / brew</td><td><span class="badge tested">built + mounted</span></td></tr>
             <tr><td>Windows x64</td><td>NSIS EXE</td><td><span class="badge implemented">built</span></td></tr>
-            <tr><td>macOS arm64</td><td>CLI archive</td><td><span class="badge tested">smoke-tested</span></td></tr>
+            <tr><td>Apple Silicon macOS 15</td><td>{cliPreview.version} CLI</td><td><span class="badge tested">archive smoke-tested</span></td></tr>
             <tr><td>macOS x64</td><td>source only</td><td><span class="badge planned">no prebuilt</span></td></tr>
             <tr><td>Linux</td><td>source only</td><td><span class="badge planned">no prebuilt</span></td></tr>
           </tbody>
         </table>
-        <p class="section-intro" style="font-size: 13px; margin-top: 16px;">Windows Studio was cross-built and structurally verified; it has not been launched on a Windows host. No Intel/Linux installer is published.</p>
+        <p class="section-intro" style="font-size: 13px; margin-top: 16px;">Windows Studio v0.2.0 was cross-built and structurally verified; it has not been launched on a Windows host. There is no verified end-to-end native Intel Mac, Linux or Windows CLI path.</p>
         <a class="button" href={links.releases} rel="noreferrer">All release assets ↗</a>
       </aside>
     </div>

@@ -5,45 +5,121 @@ import ProjectCarousel from '../components/ProjectCarousel.astro'
 import { href } from '../lib/url'
 import { highlightNova } from '../lib/highlight'
 import { features } from '../data/maturity'
-import helloSource from '../../../../examples/hello/src/main.nova?raw'
+import { cliPreview, links } from '../data/site'
 
-const highlighted = await highlightNova(helloSource.replace(/\n$/, ''))
-const statusRows = features.slice(0, 6)
+// Exact program used in the published CLI archive's fresh-Mac verification.
+const highlighted = await highlightNova(cliPreview.hello)
+const statusRows = features.slice(0, 7)
 ---
 <SiteLayout path="">
-  <section class="hero">
+  <section class="hero home-hero">
     <div class="wrap hero-grid">
-      <div>
-        <span class="eyebrow"><span class="status-dot"></span> Early vertical slice · macOS arm64</span>
-        <h1>Native speed.<br /><span class="accent">Readable code.</span></h1>
+      <div class="home-hero-copy">
+        <a class="release-label" href={cliPreview.release} rel="noreferrer">
+          <span class="status-dot"></span> {cliPreview.version} <span class="release-sep">·</span> Apple Silicon CLI
+          <span aria-hidden="true">↗</span>
+        </a>
+        <h1>Readable code.<br /><span class="accent">Real native binaries.</span></h1>
         <p class="lede">
-          Nova is a statically typed language with Python-like ergonomics, a Nova compiler that
-          emits real native executables, and a growing Nova toolchain. Predictable semantics, precise
-          diagnostics, no hidden conversions.
+          Nova is a statically typed, native-compiled programming language. Its compiler builds itself
+          in Nova and emits LLVM IR, which the host Clang turns into real executables. The first
+          self-hosted CLI preview is verified on Apple Silicon.
         </p>
         <div class="hero-actions">
-          <a class="button primary" href={href('getting-started/installation/')}>Get started <span aria-hidden="true">→</span></a>
-          <a class="button" href={href('playground')}>Try the playground</a>
-          <a class="button ghost" href="#projects">See what we shipped <span aria-hidden="true">↓</span></a>
+          <a class="button primary" href={href('install/#cli-preview')}>Try the CLI preview <span aria-hidden="true">→</span></a>
+          <a class="button" href={href('playground/')}>Check code in the browser</a>
         </div>
-        <ul class="proof">
-          <li>Nova compiler</li>
-          <li>LLVM native backend</li>
-          <li>Static docs, no live server</li>
-        </ul>
-        <div class="hero-pill" style="margin-top: 20px;"><span>Self-hosted Nova compiler + LSP · Nova formatter and Boxes</span></div>
+        <p class="home-main-note">Apple Silicon · macOS 15 tested · CLI-only prerelease. <a href={href('language/tour/')}>Explore the language tour</a> or <a href={links.github} rel="noreferrer">read the source</a>.</p>
       </div>
-      <div class="code-card">
-        <div class="code-head">
-          <span class="window-dot"></span><span class="window-dot"></span><span class="window-dot"></span>
-          <span class="code-file">examples/hello/src/main.nova</span>
+      <div class="home-code-wrap">
+        <div class="code-card home-code">
+          <div class="code-head">
+            <span class="window-dot"></span><span class="window-dot"></span><span class="window-dot"></span>
+            <span class="code-file">hello.nova</span><span class="code-tag">REAL NOVA SOURCE</span>
+          </div>
+          <Fragment set:html={highlighted} />
+          <div class="code-out">
+            <span class="code-out-label">Fresh Mac archive smoke test</span>
+            <pre><span class="code-prompt">$</span> ./nova --version
+nova 0.3.0-preview.1
+<span class="code-prompt">$</span> ./nova build hello.nova hello
+<span class="code-prompt">$</span> ./hello
+<span class="output-highlight">Hello from Nova</span></pre>
+          </div>
+          <a class="code-proof" href={cliPreview.verification} rel="noreferrer"><span aria-hidden="true">✓</span> Verified build and run record <span aria-hidden="true">↗</span></a>
         </div>
-        <Fragment set:html={highlighted} />
-        <div class="code-out">
-          <span class="code-out-label">Actual output · nova run</span>
-          <pre>Hello, Nova!
-Ada is 36
-6</pre>
+        <span class="home-code-caption">Published archive verification · expected terminal transcript</span>
+      </div>
+    </div>
+    <div class="wrap home-signals" aria-label="Nova compiler facts">
+      <div><strong>Nova → Nova</strong><span>Self-hosted native compiler</span></div>
+      <div><strong>LLVM + Clang</strong><span>Native executable pipeline</span></div>
+      <div><strong>Check + format</strong><span>Browser snapshot, no execution</span></div>
+    </div>
+  </section>
+
+  <section class="section home-choose" id="start">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <div class="kicker">Choose your starting point</div>
+          <h2>Three ways to explore Nova.</h2>
+          <p class="section-intro">Try the compiler, learn the syntax without installing anything, or explore the editor. The release channels are intentionally separate.</p>
+        </div>
+        <a class="button ghost" href={href('getting-started/installation/')}>Read the installation guide →</a>
+      </div>
+      <div class="grid-3 start-grid">
+        <article class="card start-card start-card-primary">
+          <div class="start-top"><span class="card-icon" aria-hidden="true">⌘</span><span class="start-tag">VERIFIED PREVIEW</span></div>
+          <h3>Native CLI</h3>
+          <p>Compile a real executable with the first Apple Silicon prerelease of the self-hosted compiler. Requires Apple Clang.</p>
+          <div class="command-line"><code>brew install jd4rider/tap/nova-preview</code></div>
+          <a class="button primary" href={href('install/#cli-preview')}>Install the CLI preview →</a>
+          <span class="meta">{cliPreview.version} · separate <code>nova-preview</code> command</span>
+        </article>
+        <article class="card start-card">
+          <div class="start-top"><span class="card-icon" aria-hidden="true">{'{ }'}</span><span class="start-tag">NO INSTALL</span></div>
+          <h3>Browser playground</h3>
+          <p>Edit and check sample code, see real diagnostics and format it in your browser. The checker is a frozen WebAssembly snapshot; native programs do not run here.</p>
+          <a class="button" href={href('playground/')}>Open the playground →</a>
+          <span class="meta">Check / format · experimental</span>
+        </article>
+        <article class="card start-card">
+          <div class="start-top"><span class="card-icon" aria-hidden="true">▤</span><span class="start-tag">OLDER BUILD</span></div>
+          <h3>Studio and VS Code</h3>
+          <p>Explore Nova's desktop workbench or the VS Code language extension with the existing installers. These are not the new self-hosted CLI archive.</p>
+          <a class="button" href={href('install/#homebrew')}>Explore editor installs →</a>
+          <span class="meta">Default Homebrew 0.1.0 · direct 0.2.0 assets</span>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section home-evidence">
+    <div class="wrap">
+      <div class="evidence-grid">
+        <div>
+          <div class="kicker">Compiler milestone</div>
+          <h2>The compiler that builds itself.</h2>
+          <p class="section-intro">
+            The repository records three generations of the native compiler producing matching LLVM IR,
+            and a clean rebuild after the old Rust seed and Cargo workspace were removed. It still
+            uses Clang and C/Objective-C runtime support.
+          </p>
+          <p class="section-intro">The downloadable CLI preview separately passed an exact-archive native build and run on a fresh Apple Silicon runner. That is a tested path, not a cross-platform claim.</p>
+          <div class="hero-actions" style="margin-top: 24px;">
+            <a class="button primary" href={href('blog/nova-now-builds-itself/')}>Read the engineering story →</a>
+            <a class="button ghost" href={cliPreview.verification} rel="noreferrer">Release verification ↗</a>
+          </div>
+        </div>
+        <div class="pipeline-card" aria-label="Recorded native compiler generations">
+          <div class="pipeline-label"><span class="status-dot"></span> RECORDED NATIVE BOOTSTRAP PATH</div>
+          <div class="pipeline-stage"><span>01</span><div><strong>Nova-built bootstrap</strong><small>Builds the compiler source</small></div></div>
+          <div class="pipeline-arrow" aria-hidden="true">↓</div>
+          <div class="pipeline-stage"><span>02</span><div><strong>Compiler 1 → compiler 2</strong><small>Next generation builds itself</small></div></div>
+          <div class="pipeline-arrow" aria-hidden="true">↓</div>
+          <div class="pipeline-stage"><span>03</span><div><strong>Compiler 3</strong><small>Matching emitted LLVM IR</small></div></div>
+          <div class="pipeline-foot">Matching IR, not claimed byte-identical linked binaries. <a href={href('blog/nova-now-builds-itself/')}>See the evidence.</a></div>
         </div>
       </div>
     </div>
@@ -55,53 +131,30 @@ Ada is 36
     <div class="wrap">
       <div class="section-head">
         <div>
-          <div class="kicker">Engineering posture</div>
-          <h2>Boring where it counts.</h2>
-          <p class="section-intro">The compiler is a self-hosted Nova pipeline, the backend is LLVM through the host Clang, and the package manager, formatter and language server are Nova. Unfinished features are rejected or labeled, never simulated.</p>
+          <div class="kicker">Learn by building</div>
+          <h2>A language you can read.</h2>
+          <p class="section-intro">Start small, follow concrete examples, and use the feature matrix to tell implemented behavior from planned syntax.</p>
         </div>
       </div>
-      <div class="grid-3">
-        <article class="card">
-          <div class="card-icon" aria-hidden="true">fn</div>
-          <h3>Explicit language</h3>
-          <p>Immutable <code>let</code>, mutable <code>var</code>, checked integer arithmetic, bounds checks, no implicit truthiness or null. Types are inferred locally, never guessed across the whole program.</p>
-          <div class="meta">Scalars · strings · lists · structs · Option · Result</div>
-        </article>
-        <article class="card">
-          <div class="card-icon" aria-hidden="true">IR</div>
-          <h3>Native pipeline</h3>
-          <p>Lexing, parsing, semantic checking, typed IR, textual LLVM IR and a small C runtime. The LLVM verifier runs; programs link with the platform toolchain.</p>
-          <div class="meta">codegen.sh 248/248 · diff.sh 18/18</div>
-        </article>
-        <article class="card">
-          <div class="card-icon" aria-hidden="true">▤</div>
-          <h3>Studio, honestly</h3>
-          <p>Monaco, Gruvbox, LSP diagnostics and real build/run tasks in an Electron workbench. FreeBuff chat is disabled because the installed CLI exposes only an interactive terminal.</p>
-          <div class="meta">TypeScript strict · production build passes</div>
-        </article>
-      </div>
-      <p class="section-intro" style="margin-top: 22px;">Prefer your own editor? The <a href={href('toolchain/vscode/')}>Nova Language extension</a> brings the shared grammar and the Nova language server into VS Code.</p>
-    </div>
-  </section>
-
-  <section class="section">
-    <div class="wrap grid-2" style="align-items: start;">
-      <div>
-        <div class="kicker">Native apps</div>
-        <h2 style="font-size: clamp(28px, 3.6vw, 42px); margin-bottom: 14px;">A terminal in Nova,<br />not a wrapper.</h2>
-        <p class="section-intro">
-          Nova Terminal owns the pty lifecycle, the VT parser and every cell it draws:
-          real tabs, Powerline prompts, selection, a command palette and an installer
-          that produces a signed app bundle. Type into it and the composed text goes
-          straight to the shell. No Electron and no embedded terminal.
-        </p>
-        <div class="hero-actions" style="margin-top: 22px;">
-          <a class="button primary" href={href('apps/nova-term/')}>Open the terminal page <span aria-hidden="true">→</span></a>
-        </div>
-      </div>
-      <div class="card" style="padding: 10px;">
-        <img src={href('images/nova-term.png')} alt="Nova Terminal running a zsh prompt with Powerline segments, one tab and a status bar" style="width: 100%; display: block; border-radius: 6px;" />
-        <p class="meta" style="margin: 10px 4px 2px;">25 scripted assertions · live typing verified · installed at <code>/Applications/Nova Terminal.app</code></p>
+      <div class="grid-3 home-learn">
+        <a class="card learn-card" href={href('getting-started/hello-world/')}>
+          <span class="card-icon" aria-hidden="true">01</span>
+          <h3>Hello, world</h3>
+          <p>Read a complete Nova program, create a project, and produce a native executable.</p>
+          <span class="learn-link">Write your first program →</span>
+        </a>
+        <a class="card learn-card" href={href('language/tour/')}>
+          <span class="card-icon" aria-hidden="true">fn</span>
+          <h3>Language tour</h3>
+          <p>Explore typed variables, structs, functions, Option and Result with concrete examples.</p>
+          <span class="learn-link">Learn the syntax →</span>
+        </a>
+        <a class="card learn-card" href={href('toolchain/cli/')}>
+          <span class="card-icon" aria-hidden="true">$_</span>
+          <h3>CLI reference</h3>
+          <p>Check, build, run, format and test projects with the native toolchain.</p>
+          <span class="learn-link">Explore the commands →</span>
+        </a>
       </div>
     </div>
   </section>
@@ -109,12 +162,15 @@ Ada is 36
   <section class="section">
     <div class="wrap grid-2" style="align-items: start;">
       <div>
-        <div class="kicker">Verified today</div>
-        <h2 style="font-size: clamp(28px, 3.6vw, 42px); margin-bottom: 12px;">Status before promises.</h2>
-        <p class="section-intro" style="margin-bottom: 22px;">Every row below is backed by tests or a recorded manual check. Planned syntax is documented as planned and is not shown as runnable.</p>
-        <a class="button" href={href('roadmap')}>Read the full roadmap <span aria-hidden="true">→</span></a>
+        <div class="kicker">Evidence first</div>
+        <h2>Status before promises.</h2>
+        <p class="section-intro" style="margin-bottom: 22px;">The feature matrix reports tests, implementation notes and experimental work. No performance comparison is claimed without a reproducible benchmark.</p>
+        <div class="hero-actions">
+          <a class="button" href={href('status/')}>Full feature status →</a>
+          <a class="button ghost" href={href('roadmap/')}>Roadmap →</a>
+        </div>
       </div>
-      <div class="card" style="padding: 8px 18px;">
+      <div class="card" style="padding: 8px 14px;">
         <table class="status-table">
           <thead><tr><th>Area</th><th>Status</th></tr></thead>
           <tbody>
@@ -129,13 +185,13 @@ Ada is 36
 
   <section class="section">
     <div class="wrap">
-      <div class="cta">
+      <div class="cta home-final-cta">
         <div>
-          <div class="kicker">Start with what works</div>
-          <h2>Install the toolchain, compile a native binary.</h2>
-          <p>Install Studio and the language together with Homebrew, or download the unsigned macOS DMG / Windows EXE. Read the <a href={href('blog/building-nova-in-rust/')}>migration note</a> for the full story.</p>
+          <div class="kicker">Ready to try Nova?</div>
+          <h2>Write a little Nova. Build something real.</h2>
+          <p>Install the separate Apple Silicon CLI preview, or explore the source examples and documented limitations.</p>
         </div>
-        <a class="button primary" href={href('install')}>Install Nova <span aria-hidden="true">→</span></a>
+        <a class="button primary" href={href('install/#cli-preview')}>Get the CLI preview →</a>
       </div>
     </div>
   </section>
