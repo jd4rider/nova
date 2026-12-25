@@ -60,7 +60,9 @@ const required = [
   'status/index.html',
   'pagefind/pagefind.js',
   'sitemap-index.xml',
-  'robots.txt'
+  'robots.txt',
+  'og.png',
+  'google4145a4a2b65c9dc9.html'
 ]
 for (const file of required) {
   if (!existsSync(join(dist, file))) errors.push(`missing required output: ${file}`)
@@ -119,6 +121,49 @@ if (!robots.includes(`${base.replace(/\/$/, '')}/sitemap-index.xml`)) {
 const sitemap = readFileSync(join(dist, 'sitemap-0.xml'), 'utf8')
 if (!sitemap.includes(`${base}getting-started/hello-world/`)) {
   errors.push(`sitemap does not include the hello-world route under ${base}`)
+}
+
+// The social graphic must be a real raster image with the advertised size.
+const sharePath = join(dist, 'og.png')
+if (existsSync(sharePath)) {
+  const image = readFileSync(sharePath)
+  if (image.length < 24 || image.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
+      image.readUInt32BE(16) !== 1200 || image.readUInt32BE(20) !== 630) {
+    errors.push('og.png must be a 1200 × 630 PNG')
+  }
+}
+const expectedShareImage = new URL(`${base}og.png`, site).href
+const expectedArchive = 'https://github.com/jd4rider/nova/releases/download/v0.3.0-preview.1/nova-0.3.0-preview.1-aarch64-apple-darwin.tar.gz'
+const expectedChecksums = 'https://github.com/jd4rider/nova/releases/download/v0.3.0-preview.1/SHA256SUMS'
+const launchRoutes = ['index.html', 'install/index.html', 'playground/index.html', 'getting-started/installation/index.html', 'blog/nova-now-builds-itself/index.html']
+for (const route of launchRoutes) {
+  if (!existsSync(join(dist, route))) continue
+  const source = readFileSync(join(dist, route), 'utf8')
+  if (!source.includes(`property="og:image" content="${expectedShareImage}"`)) {
+    errors.push(`${route}: missing project-base social image`)
+  }
+  // Preserve the existing production-only counter integration.
+  const counter = source.match(/<script defer src="\/nova\/nova-pageviews\.js"><\/script>/g) ?? []
+  const expectCounter = site === 'https://jd4rider.github.io' && base === '/nova/'
+  if (counter.length !== (expectCounter ? 1 : 0)) errors.push(`${route}: unexpected pageview script count ${counter.length}`)
+}
+const home = readFileSync(join(dist, 'index.html'), 'utf8')
+const install = readFileSync(join(dist, 'install/index.html'), 'utf8')
+const guide = readFileSync(join(dist, 'getting-started/installation/index.html'), 'utf8')
+const playground = readFileSync(join(dist, 'playground/index.html'), 'utf8')
+if (!home.includes(`href="${base}install/#cli-preview"`) || !home.includes(`href="${base}playground/"`)) {
+  errors.push('home must link to the separate CLI preview and browser playground')
+}
+if (!install.includes('id="cli-preview"') || !guide.includes('id="self-hosted-cli-preview"')) {
+  errors.push('CLI preview anchor is missing from the install flow')
+}
+for (const [route, source] of [['install', install], ['installation guide', guide]]) {
+  if (!source.includes(expectedArchive) || !source.includes(expectedChecksums) || !source.includes('nova-preview')) {
+    errors.push(`${route}: missing exact CLI preview download, checksum or separate command`)
+  }
+}
+if (!playground.includes('former Rust front end') || !playground.includes('not an interpreter')) {
+  errors.push('playground must disclose checker snapshot and lack of execution')
 }
 
 if (errors.length) {

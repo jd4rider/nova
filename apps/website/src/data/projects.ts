@@ -43,7 +43,7 @@ export const projects: Project[] = [
     alt: 'Nova Terminal running a zsh prompt with Powerline segments, one tab and a status bar',
     glyph: 'NT',
     tone: 'yellow',
-    status: 'Shipped app'
+    status: 'Installed test build'
   },
   {
     slug: 'nova-writer',
@@ -57,7 +57,7 @@ export const projects: Project[] = [
     alt: 'Nova Writer showing a document with styled headings in a native window',
     glyph: 'NW',
     tone: 'purple',
-    status: 'Shipped app'
+    status: 'Installed test build'
   },
   {
     slug: 'engine-studio',

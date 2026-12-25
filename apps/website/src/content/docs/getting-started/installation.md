@@ -1,13 +1,71 @@
 ---
 title: Install Nova
-description: Install Nova Studio and the Nova language with Homebrew, DMG, Windows EXE, VS Code extension or source.
+description: Install the verified self-hosted Nova CLI preview on Apple Silicon, verify the archive checksum, or choose the separate older Nova Studio and Homebrew builds.
 ---
 
-**Status: v0.2.0 preview.** macOS arm64 installers and the CLI archive have been built and smoke-tested locally. The Windows x64 NSIS installer was cross-built and structurally verified, but has not been launched on Windows. No artifact is signed or notarized.
+Nova has two distinct public installation paths:
 
-## Homebrew: Studio + language
+- **Self-hosted CLI prerelease:** `v0.3.0-preview.1` is a separately verified native compiler archive for Apple Silicon macOS. It does not replace Nova Studio or the default `nova` command.
+- **Older default channel:** the Homebrew CLI formula and Studio cask still pin `v0.1.0`. Existing direct installers and VSIX are `v0.2.0` preview assets; the Windows Studio installer was cross-built, not launched on a Windows host.
 
-The public tap installs both packages together:
+## Self-hosted CLI preview
+
+The [Apple Silicon CLI prerelease](https://github.com/jd4rider/nova/releases/tag/v0.3.0-preview.1) was built by the Nova bootstrap without the old Rust seed. Its exact archive was verified and used to compile and run a small program on a fresh macOS 15 Apple Silicon runner. See the [release verification workflow](https://github.com/jd4rider/nova/actions/runs/50200484358). Native compilation still needs Apple Clang from the Xcode Command Line Tools and the bundled runtime.
+
+### Homebrew (separate command)
+
+The [opt-in preview formula](https://github.com/jd4rider/homebrew-tap/blob/main/Formula/nova-preview.rb) targets Apple Silicon and macOS Sequoia (15) or newer. It keeps the existing `nova` command and Studio unchanged.
+
+```sh
+brew install jd4rider/tap/nova-preview
+nova-preview --version
+```
+
+If Apple Clang is missing, install the Xcode Command Line Tools with `xcode-select --install`.
+
+### Direct archive
+
+1. Download [the CLI archive](https://github.com/jd4rider/nova/releases/download/v0.3.0-preview.1/nova-0.3.0-preview.1-aarch64-apple-darwin.tar.gz) and [SHA256SUMS](https://github.com/jd4rider/nova/releases/download/v0.3.0-preview.1/SHA256SUMS) into the same directory.
+2. Verify the checksum, then extract the archive and check the version:
+
+```sh
+shasum -a 256 -c SHA256SUMS
+tar -xzf nova-0.3.0-preview.1-aarch64-apple-darwin.tar.gz
+cd nova-0.3.0-preview.1-aarch64-apple-darwin
+./nova --version
+```
+
+Keep the `runtime/` directory beside the extracted `nova` binary. A checksum confirms file integrity, not developer signing or notarization.
+
+### The exact first program
+
+Save this source as `hello.nova`:
+
+```nova title="hello.nova"
+import std.io { println }
+fn main() {
+    println("Hello from Nova")
+}
+```
+
+From its directory, run the following if you installed the preview formula:
+
+```sh
+nova-preview build hello.nova hello
+./hello
+```
+
+With the extracted archive, use `./nova build hello.nova hello` from the archive directory (or use the absolute path to the extracted `nova` executable). The verified output is:
+
+```text
+Hello from Nova
+```
+
+This is the specific build-and-run smoke test for the prerelease, not a claim that every feature or platform is complete. The [Playground](../../playground/) is a separate browser check/format experience using an older WebAssembly checker snapshot; it does not execute programs.
+
+## Older default Homebrew: Studio + language
+
+The default tap still installs the older v0.1.0 compiler and Studio together; it is not the self-hosted CLI preview:
 
 ```sh
 brew install --cask jd4rider/tap/nova-studio
@@ -23,7 +81,7 @@ brew install jd4rider/tap/nova
 
 Nova invokes Clang to link native programs; install the Xcode Command Line Tools if needed (`xcode-select --install`).
 
-## Direct installers
+## Older v0.2.0 direct installers
 
 - [Nova Studio macOS arm64 DMG](https://github.com/jd4rider/nova/releases/download/v0.2.0/Nova-Studio-0.2.0-arm64.dmg) — drag to Applications.
 - [Nova Studio Windows x64 EXE](https://github.com/jd4rider/nova/releases/download/v0.2.0/Nova-Studio-0.2.0-x64-setup.exe) — NSIS installer.
@@ -50,7 +108,7 @@ If VS Code cannot find `nova`, set `nova.serverPath` to the binary's absolute pa
 - The checked-in Nova bootstrap (`bootstrap/nova`) for source builds
 - Clang or Apple Clang on `PATH` (tested with Apple clang 21)
 - Node.js 20+ and npm only if you want to build Nova Studio, the VS Code extension or the website
-- A 64-bit macOS, Linux or Windows host for local compilation; only macOS arm64 is currently tested
+- macOS arm64 for the verified native path; Intel Mac, Linux and Windows native compilation are not verified end to end
 
 You do **not** need a system LLVM installation. Nova emits textual LLVM IR and asks the host Clang to optimize, verify and link it. The backend tradeoff is recorded in ADR `0003-llvm-backend.md` in the repository.
 
